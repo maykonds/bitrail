@@ -1,0 +1,194 @@
+package contracts
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Gate1Report is Contract D (06-gate1.json), produced deterministically in Go.
+type Gate1Report struct {
+	SchemaVersion   int              `json:"schema_version"`
+	Pass            int              `json:"pass"`
+	Passed          bool             `json:"passed"`
+	ScopeViolations []ScopeViolation `json:"scope_violations"`
+	ProjectChecks   []ProjectCheck   `json:"project_checks"`
+}
+
+// ScopeViolation records a modified file outside the approved ChangePlan.
+type ScopeViolation struct {
+	Project string `json:"project"`
+	File    string `json:"file"`
+	Status  string `json:"status"`
+}
+
+// ProjectCheck records the result of a deterministic verification command.
+type ProjectCheck struct {
+	Project    string `json:"project"`
+	Command    string `json:"command"`
+	ExitCode   int    `json:"exit_code"`
+	DurationMs int64  `json:"duration_ms"`
+	OutputTail string `json:"output_tail"`
+}
+
+// ReviewReport is Contract D (07-review.json), produced by the Blind Critic.
+type ReviewReport struct {
+	SchemaVersion  int            `json:"schema_version"`
+	Pass           int            `json:"pass"`
+	Verdict        string         `json:"verdict"`
+	SpecCompliance SpecCompliance `json:"spec_compliance"`
+	Defects        []Defect       `json:"defects"`
+}
+
+// SpecCompliance summarizes whether the diff honored the spec's constraints and edge cases.
+type SpecCompliance struct {
+	PrioritiesRespected bool     `json:"priorities_respected"`
+	ConstraintsViolated []string `json:"constraints_violated"`
+	MissingEdgeCases    []string `json:"missing_edge_cases"`
+}
+
+// Defect represents a concrete issue identified by the Blind Critic.
+type Defect struct {
+	ID       string `json:"id"`
+	Severity string `json:"severity"`
+	Project  string `json:"project"`
+	File     string `json:"file"`
+	LineHint string `json:"line_hint"`
+	Issue    string `json:"issue"`
+	Expected string `json:"expected"`
+}
+
+// Validate enforces ReviewReport invariants and deterministically forces verdict="reject"
+// whenever any defect has severity "blocker" or "major".
+func (r *ReviewReport) Validate() error {
+	if r.SchemaVersion != 1 {
+		return fmt.Errorf("schema_version must be 1, got %d", r.SchemaVersion)
+	}
+	if r.Pass < 1 {
+		return fmt.Errorf("pass must be >= 1, got %d", r.Pass)
+	}
+	switch r.Verdict {
+	case "approve", "reject":
+	default:
+		return fmt.Errorf("invalid verdict %q: expected 'approve' or 'reject'", r.Verdict)
+	}
+
+	hasBlockingDefect := false
+	for i, d := range r.Defects {
+		if strings.TrimSpace(d.ID) == "" {
+			return fmt.Errorf("defects[%d]: id is required", i)
+		}
+		switch d.Severity {
+		case "blocker", "major":
+			hasBlockingDefect = true
+		case "minor":
+		default:
+			return fmt.Errorf("defects[%d] (%s): invalid severity %q", i, d.ID, d.Severity)
+		}
+		if strings.TrimSpace(d.Issue) == "" {
+			return fmt.Errorf("defects[%d] (%s): issue is required", i, d.ID)
+		}
+	}
+
+	// Invariant: Go forces verdict="reject" if any blocker/major defect exists.
+	if hasBlockingDefect {
+		r.Verdict = "reject"
+	}
+	return nil
+}
+
+// ConsolidationReport is Contract E (08-consolidation.json).
+type ConsolidationReport struct {
+	SchemaVersion int            `json:"schema_version"`
+	RunID         string         `json:"run_id"`
+	AsBuiltSpecs  []AsBuiltSpec  `json:"as_built_specs"`
+	MemoryUpdates []MemoryUpdate `json:"memory_updates"`
+}
+
+// AsBuiltSpec captures reconciled post-execution spec details for a project.
+type AsBuiltSpec struct {
+	Project            string   `json:"project"`
+	Filename           string   `json:"filename"`
+	IndexEntry         string   `json:"index_entry"`
+	DeviationsFromPlan []string `json:"deviations_from_plan"`
+	VerifiedContracts  []string `json:"verified_contracts"`
+	KnownFollowups     []string `json:"known_followups"`
+}
+
+// MemoryUpdate specifies a targeted update to a project's .koda/ memory file.
+type MemoryUpdate struct {
+	Project     string  `json:"project"`
+	File        string  `json:"file"`
+	Action      string  `json:"action"`
+	SectionOrID string  `json:"section_or_id"`
+	Supersedes  *string `json:"supersedes"`
+	Content     string  `json:"content"`
+	Reason      string  `json:"reason"`
+}
+
+// Validate enforces Contract E invariants.
+func (c *ConsolidationReport) Validate() error {
+	if c.SchemaVersion != 1 {
+		return fmt.Errorf("schema_version must be 1, got %d", c.SchemaVersion)
+	}
+	if strings.TrimSpace(c.RunID) == "" {
+		return fmt.Errorf("run_id is required")
+	}
+	for i, u := range c.MemoryUpdates {
+		if strings.TrimSpace(u.Project) == "" {
+			return fmt.Errorf("memory_updates[%d]: project is required", i)
+		}
+		switch u.File {
+		case ".koda/rules.md", ".koda/context.md", ".koda/decisions.md":
+		default:
+			return fmt.Errorf("memory_updates[%d]: invalid target file %q", i, u.File)
+		}
+		switch u.Action {
+		case "upsert_section", "append_adr", "supersede_adr", "noop":
+		default:
+			return fmt.Errorf("memory_updates[%d]: invalid action %q", i, u.Action)
+		}
+	}
+	return nil
+}
+
+// DeliveryReport is Contract F (09-delivery.json), produced deterministically in Go.
+type DeliveryReport struct {
+	SchemaVersion int            `json:"schema_version"`
+	RunID         string         `json:"run_id"`
+	DeliveredAt   string         `json:"delivered_at"`
+	Strategy      string         `json:"strategy"`
+	Repositories  []RepoDelivery `json:"repositories"`
+}
+
+// RepoDelivery records Git/PR delivery metadata for a single repository.
+type RepoDelivery struct {
+	Project         string       `json:"project"`
+	Branch          string       `json:"branch"`
+	BaseBranch      string       `json:"base_branch"`
+	Commits         []CommitInfo `json:"commits"`
+	Pushed          bool         `json:"pushed"`
+	PRURL           string       `json:"pr_url"`
+	WorktreeCleaned bool         `json:"worktree_cleaned"`
+}
+
+// CommitInfo records a single created git commit.
+type CommitInfo struct {
+	SHA     string `json:"sha"`
+	Message string `json:"message"`
+}
+
+// Validate enforces Contract F invariants.
+func (d *DeliveryReport) Validate() error {
+	if d.SchemaVersion != 1 {
+		return fmt.Errorf("schema_version must be 1, got %d", d.SchemaVersion)
+	}
+	if strings.TrimSpace(d.RunID) == "" {
+		return fmt.Errorf("run_id is required")
+	}
+	switch d.Strategy {
+	case "commit_push_pr", "commit_push", "commit_only", "discard":
+	default:
+		return fmt.Errorf("invalid strategy %q", d.Strategy)
+	}
+	return nil
+}

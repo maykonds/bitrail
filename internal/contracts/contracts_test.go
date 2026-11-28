@@ -1,0 +1,199 @@
+package contracts
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestExtractJSONMarkersAndFallback(t *testing.T) {
+	marked := "Resumo técnico\n<<<KODA_JSON_START>>>\n{\"schema_version\":1,\"ok\":true}\n<<<KODA_JSON_END>>>\nFim"
+	got, err := ExtractJSON(marked)
+	if err != nil {
+		t.Fatalf("ExtractJSON markers: %v", err)
+	}
+	if string(got) != `{"schema_version":1,"ok":true}` {
+		t.Fatalf("unexpected extracted payload: %s", string(got))
+	}
+
+	fenced := "Texto\n```json\n{\"first\":1}\n```\nMais texto\n```json\n{\"second\":2}\n```"
+	got, err = ExtractJSON(fenced)
+	if err != nil {
+		t.Fatalf("ExtractJSON fenced fallback: %v", err)
+	}
+	if string(got) != `{"second":2}` {
+		t.Fatalf("expected last fenced JSON block, got %s", string(got))
+	}
+
+	badMarked := "<<<KODA_JSON_START>>>\n{broken json\n<<<KODA_JSON_END>>>"
+	if _, err := ExtractJSON(badMarked); err == nil {
+		t.Fatal("expected error for invalid JSON inside markers")
+	}
+}
+
+func TestQuestionsReportInvariants(t *testing.T) {
+	// Valid ready_for_spec with 0 questions.
+	readyRaw := `<<<KODA_JSON_START>>>
+{
+  "schema_version": 1,
+  "run_id": "2026-11-28_01-test",
+  "status": "ready_for_spec",
+  "affected_projects": ["api"],
+  "discovered_files": [],
+  "referenced_past_specs": [],
+  "assumptions": [],
+  "questions": []
+}
+<<<KODA_JSON_END>>>`
+	q, err := ParseJSON(readyRaw, (*QuestionsReport).Validate)
+	if err != nil {
+		t.Fatalf("valid ready_for_spec failed: %v", err)
+	}
+	if q.Status != "ready_for_spec" {
+		t.Fatalf("unexpected status: %s", q.Status)
+	}
+
+	// Invalid: ready_for_spec with a question.
+	invalidReady := &QuestionsReport{
+		SchemaVersion: 1,
+		RunID:         "2026-11-28_01-test",
+		Status:        "ready_for_spec",
+		Questions: []Question{
+			{ID: "q1", Question: "?", WhyItMatters: "x", Type: "free_text"},
+		},
+	}
+	if err := invalidReady.Validate(); err == nil {
+		t.Fatal("expected error when status==ready_for_spec has questions")
+	}
+
+	// Invalid: > 5 questions.
+	tooMany := &QuestionsReport{
+		SchemaVersion: 1,
+		RunID:         "2026-11-28_01-test",
+		Status:        "needs_clarification",
+		Questions:     make([]Question, 6),
+	}
+	for i := range tooMany.Questions {
+		tooMany.Questions[i] = Question{ID: "q", Question: "?", WhyItMatters: "x", Type: "free_text"}
+	}
+	if err := tooMany.Validate(); err == nil {
+		t.Fatal("expected error when questions > 5")
+	}
+}
+
+func TestReviewReportForcesRejectOnBlockerOrMajor(t *testing.T) {
+	// Even if LLM returns verdict="approve", Go MUST force verdict="reject" on blocker/major.
+	raw := `<<<KODA_JSON_START>>>
+{
+  "schema_version": 1,
+  "pass": 1,
+  "verdict": "approve",
+  "spec_compliance": {
+    "priorities_respected": true,
+    "constraints_violated": [],
+    "missing_edge_cases": ["timeout"]
+  },
+  "defects": [
+    {
+      "id": "d1",
+      "severity": "major",
+      "project": "api",
+      "file": "handler.go",
+      "line_hint": "10-20",
+      "issue": "missing timeout handling",
+      "expected": "context timeout"
+    }
+  ]
+}
+<<<KODA_JSON_END>>>`
+
+	rev, err := ParseJSON(raw, (*ReviewReport).Validate)
+	if err != nil {
+		t.Fatalf("ParseJSON review: %v", err)
+	}
+	if rev.Verdict != "reject" {
+		t.Fatalf("expected verdict forced to 'reject' for major defect, got %q", rev.Verdict)
+	}
+
+	// Minor-only defects can remain approved.
+	minorOnly := &ReviewReport{
+		SchemaVersion: 1,
+		Pass:          1,
+		Verdict:       "approve",
+		Defects: []Defect{
+			{ID: "d1", Severity: "minor", Issue: "small naming polish"},
+		},
+	}
+	if err := minorOnly.Validate(); err != nil {
+		t.Fatalf("minor-only review validate: %v", err)
+	}
+	if minorOnly.Verdict != "approve" {
+		t.Fatalf("expected minor-only review to remain 'approve', got %q", minorOnly.Verdict)
+	}
+}
+
+func TestSpecValidateAndRenderMarkdown(t *testing.T) {
+	spec := &Spec{
+		SchemaVersion:  1,
+		RunID:          "2026-11-28_01-webhook",
+		Title:          "Idempotency on Webhook",
+		CommitType:     "fix",
+		BranchSlug:     "webhook-idempotency",
+		Objective:      "Enforce idempotency by event_id.",
+		Priorities:     []string{"1. Correctness", "2. Simplicity"},
+		Constraints:    []string{"No new dependencies"},
+		ExecutionOrder: []string{"api"},
+		ChangePlan: []ProjectChangePlan{
+			{
+				Project: "api",
+				Files: []FileChange{
+					{Path: "internal/webhook.go", Action: "modify", Intent: "check event_id before processing"},
+				},
+				VerificationCommands: []string{"go test ./..."},
+			},
+		},
+		DoneWhen: []string{"Gate 1 exit code 0"},
+	}
+
+	if err := spec.Validate(); err != nil {
+		t.Fatalf("Spec.Validate: %v", err)
+	}
+	md := spec.RenderMarkdown()
+	for _, want := range []string{"# SPEC — Idempotency on Webhook", "## OBJECTIVE", "## CHANGE PLAN", "`modify` `internal/webhook.go`"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("rendered markdown missing %q", want)
+		}
+	}
+}
+
+func TestConsolidationAndDeliveryValidation(t *testing.T) {
+	cons := &ConsolidationReport{
+		SchemaVersion: 1,
+		RunID:         "2026-11-28_01-test",
+		MemoryUpdates: []MemoryUpdate{
+			{Project: "api", File: ".koda/rules.md", Action: "noop", Reason: "trivial change"},
+		},
+	}
+	if err := cons.Validate(); err != nil {
+		t.Fatalf("ConsolidationReport.Validate: %v", err)
+	}
+
+	consBad := &ConsolidationReport{
+		SchemaVersion: 1,
+		RunID:         "2026-11-28_01-test",
+		MemoryUpdates: []MemoryUpdate{
+			{Project: "api", File: "README.md", Action: "upsert_section"},
+		},
+	}
+	if err := consBad.Validate(); err == nil {
+		t.Fatal("expected error for non-.koda target file")
+	}
+
+	deliv := &DeliveryReport{
+		SchemaVersion: 1,
+		RunID:         "2026-11-28_01-test",
+		Strategy:      "commit_push_pr",
+	}
+	if err := deliv.Validate(); err != nil {
+		t.Fatalf("DeliveryReport.Validate: %v", err)
+	}
+}

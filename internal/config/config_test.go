@@ -1,0 +1,145 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestInitHomeAndLoadDefaults(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".koda")
+
+	res, err := InitHome(home, false)
+	if err != nil {
+		t.Fatalf("InitHome: %v", err)
+	}
+	if len(res.Created) == 0 {
+		t.Fatal("expected InitHome to create template files")
+	}
+
+	// Default templates must pass strict validation.
+	cfgPath := filepath.Join(home, "config.yaml")
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig default: %v", err)
+	}
+	if cfg.ActiveAgent != "claude" || cfg.Guardrails.MaxFixPasses != 1 {
+		t.Fatalf("unexpected default config: %+v", cfg)
+	}
+
+	projPath := filepath.Join(home, "projects.yaml")
+	pf, err := LoadProjects(projPath)
+	if err != nil {
+		t.Fatalf("LoadProjects default: %v", err)
+	}
+	if len(pf.Projects) < 2 {
+		t.Fatalf("expected example projects in default projects.yaml, got %d", len(pf.Projects))
+	}
+
+	// Second call without force skips existing files.
+	res2, err := InitHome(home, false)
+	if err != nil {
+		t.Fatalf("InitHome second call: %v", err)
+	}
+	if len(res2.Created) != 0 || len(res2.Skipped) != len(res.Created) {
+		t.Fatalf("expected all files skipped on second init: created=%d skipped=%d", len(res2.Created), len(res2.Skipped))
+	}
+
+	// Round-trip atomic save.
+	cfg.ActiveAgent = "agy"
+	if err := SaveConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+	reloaded, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("reload config: %v", err)
+	}
+	if reloaded.ActiveAgent != "agy" {
+		t.Fatalf("expected active_agent agy, got %q", reloaded.ActiveAgent)
+	}
+}
+
+func TestConfigValidationInvariants(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".koda")
+	if _, err := InitHome(home, false); err != nil {
+		t.Fatalf("InitHome: %v", err)
+	}
+	cfgPath := filepath.Join(home, "config.yaml")
+
+	loadFresh := func() *Config {
+		c, err := LoadConfig(cfgPath)
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		return c
+	}
+
+	// Constraint: max_fix_passes <= 1.
+	c := loadFresh()
+	c.Guardrails.MaxFixPasses = 2
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected validation error when max_fix_passes > 1")
+	}
+
+	// Constraint: max_json_repair_retries <= 2.
+	c = loadFresh()
+	c.Guardrails.MaxJSONRepairRetries = 3
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected validation error when max_json_repair_retries > 2")
+	}
+
+	// Constraint: max_compaction_passes <= 1.
+	c = loadFresh()
+	c.Guardrails.MaxCompactionPasses = 2
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected validation error when max_compaction_passes > 1")
+	}
+
+	// Constraint: memory budget caps.
+	c = loadFresh()
+	c.MemoryBudgets.AgentsMDMaxLines = 81
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected validation error when agents_md_max_lines > 80")
+	}
+
+	// Constraint: active_agent must exist.
+	c = loadFresh()
+	c.ActiveAgent = "nonexistent"
+	if err := c.Validate(); err == nil {
+		t.Fatal("expected validation error for unknown active_agent")
+	}
+}
+
+func TestProjectsValidationAndSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "projects.yaml")
+
+	invalid := &ProjectsFile{
+		SchemaVersion: 1,
+		Projects: map[string]ProjectConfig{
+			"bad id!": {Path: "/tmp/repo"},
+		},
+	}
+	if err := SaveProjects(path, invalid); err == nil {
+		t.Fatal("expected error for invalid project id")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("invalid projects file should not be written")
+	}
+
+	valid := &ProjectsFile{
+		SchemaVersion: 1,
+		Projects: map[string]ProjectConfig{
+			"koda-core": {Path: "/tmp/koda", Stack: "go"},
+		},
+	}
+	if err := SaveProjects(path, valid); err != nil {
+		t.Fatalf("SaveProjects valid: %v", err)
+	}
+	loaded, err := LoadProjects(path)
+	if err != nil {
+		t.Fatalf("LoadProjects: %v", err)
+	}
+	if loaded.Projects["koda-core"].Stack != "go" {
+		t.Fatalf("unexpected loaded project: %+v", loaded.Projects["koda-core"])
+	}
+}

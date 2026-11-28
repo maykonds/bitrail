@@ -1,0 +1,336 @@
+package store
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// RunState represents the deterministic FSM state of a KODA run.
+type RunState string
+
+const (
+	StatePreflight                RunState = "PREFLIGHT"
+	StateDiscovery                RunState = "DISCOVERY"
+	StateAwaitingAnswers          RunState = "AWAITING_ANSWERS"
+	StateSpec                     RunState = "SPEC"
+	StateAwaitingSpecApproval     RunState = "AWAITING_SPEC_APPROVAL"
+	StateExecute                  RunState = "EXECUTE"
+	StateGate1                    RunState = "GATE1"
+	StateCritic                   RunState = "CRITIC"
+	StateConsolidate              RunState = "CONSOLIDATE"
+	StateAwaitingDeliveryApproval RunState = "AWAITING_DELIVERY_APPROVAL"
+	StateDelivery                 RunState = "DELIVERY"
+	StateEscalated                RunState = "ESCALATED"
+	StateCancelled                RunState = "CANCELLED"
+	StateDone                     RunState = "DONE"
+	StateError                    RunState = "ERROR"
+)
+
+// RunMeta is persisted at ~/.koda/runs/<run_id>/meta.json.
+type RunMeta struct {
+	SchemaVersion     int       `json:"schema_version"`
+	RunID             string    `json:"run_id"`
+	Prompt            string    `json:"prompt"`
+	State             RunState  `json:"state"`
+	Agent             string    `json:"agent,omitempty"`
+	OrchestratorModel string    `json:"orchestrator_model,omitempty"`
+	ExecutorModel     string    `json:"executor_model,omitempty"`
+	Projects          []string  `json:"projects"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// Store manages runs and atomic artifact persistence under ~/.koda.
+type Store struct {
+	baseDir string
+	now     func() time.Time
+}
+
+// New creates a Store rooted at baseDir (typically ~/.koda).
+func New(baseDir string) *Store {
+	return &Store{
+		baseDir: baseDir,
+		now:     time.Now,
+	}
+}
+
+// BaseDir returns the root directory of the store.
+func (s *Store) BaseDir() string {
+	return s.baseDir
+}
+
+// RunsDir returns the directory containing all run folders.
+func (s *Store) RunsDir() string {
+	return filepath.Join(s.baseDir, "runs")
+}
+
+// RunDir returns the directory for a specific run ID.
+func (s *Store) RunDir(runID string) string {
+	return filepath.Join(s.RunsDir(), runID)
+}
+
+// WriteFileAtomic writes data to a temporary file in the same directory and renames it atomically.
+func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create parent dir %s: %w", dir, err)
+	}
+
+	tmp, err := os.CreateTemp(dir, ".koda-tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temp file in %s: %w", dir, err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp file %s: %w", tmpPath, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp file %s: %w", tmpPath, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp file %s: %w", tmpPath, err)
+	}
+	if err := os.Chmod(tmpPath, perm); err != nil {
+		return fmt.Errorf("chmod temp file %s: %w", tmpPath, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return fmt.Errorf("rename temp file to %s: %w", path, err)
+	}
+	cleanup = false
+	return nil
+}
+
+// WriteJSONAtomic marshals v as indented JSON and writes it atomically.
+func WriteJSONAtomic(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal json for %s: %w", path, err)
+	}
+	data = append(data, '\n')
+	return WriteFileAtomic(path, data, 0o644)
+}
+
+// ReadJSON reads and unmarshals a JSON file into v.
+func ReadJSON(path string, v any) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("unmarshal %s: %w", path, err)
+	}
+	return nil
+}
+
+var (
+	mentionRe  = regexp.MustCompile(`(?:^|\s)@[a-zA-Z0-9_-]+`)
+	nonAlnumRe = regexp.MustCompile(`[^a-z0-9]+`)
+)
+
+// Slugify derives a short kebab-case slug from a prompt, ignoring @project mentions.
+func Slugify(prompt string) string {
+	cleaned := mentionRe.ReplaceAllString(prompt, " ")
+	cleaned = strings.ToLower(strings.TrimSpace(cleaned))
+	cleaned = nonAlnumRe.ReplaceAllString(cleaned, "-")
+	cleaned = strings.Trim(cleaned, "-")
+	if cleaned == "" {
+		return "demand"
+	}
+	const maxLen = 40
+	if len(cleaned) > maxLen {
+		cleaned = strings.TrimRight(cleaned[:maxLen], "-")
+		if cleaned == "" {
+			return "demand"
+		}
+	}
+	return cleaned
+}
+
+// CreateRun allocates a new sequential run ID (YYYY-MM-DD_NN-<slug>), creates its directory,
+// and writes meta.json atomically.
+func (s *Store) CreateRun(prompt string, projects []string, agent, orchModel, execModel string) (*RunMeta, error) {
+	if err := os.MkdirAll(s.RunsDir(), 0o755); err != nil {
+		return nil, fmt.Errorf("create runs dir: %w", err)
+	}
+
+	now := s.now().UTC()
+	datePrefix := now.Format("2006-01-02")
+	nextSeq, err := s.nextSequenceForDate(datePrefix)
+	if err != nil {
+		return nil, err
+	}
+
+	slug := Slugify(prompt)
+	runID := fmt.Sprintf("%s_%02d-%s", datePrefix, nextSeq, slug)
+	runDir := s.RunDir(runID)
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create run dir %s: %w", runDir, err)
+	}
+
+	projCopy := make([]string, len(projects))
+	copy(projCopy, projects)
+
+	meta := &RunMeta{
+		SchemaVersion:     1,
+		RunID:             runID,
+		Prompt:            prompt,
+		State:             StatePreflight,
+		Agent:             agent,
+		OrchestratorModel: orchModel,
+		ExecutorModel:     execModel,
+		Projects:          projCopy,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+
+	if err := s.SaveMeta(meta); err != nil {
+		return nil, err
+	}
+	return meta, nil
+}
+
+func (s *Store) nextSequenceForDate(datePrefix string) (int, error) {
+	entries, err := os.ReadDir(s.RunsDir())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 1, nil
+		}
+		return 0, fmt.Errorf("read runs dir: %w", err)
+	}
+
+	prefix := datePrefix + "_"
+	maxSeq := 0
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(name, prefix)
+		dashIdx := strings.IndexByte(rest, '-')
+		if dashIdx <= 0 {
+			continue
+		}
+		seq, err := strconv.Atoi(rest[:dashIdx])
+		if err != nil {
+			continue
+		}
+		if seq > maxSeq {
+			maxSeq = seq
+		}
+	}
+	return maxSeq + 1, nil
+}
+
+// SaveMeta updates UpdatedAt and writes meta.json atomically.
+func (s *Store) SaveMeta(meta *RunMeta) error {
+	if meta == nil || meta.RunID == "" {
+		return fmt.Errorf("invalid run meta: run_id is required")
+	}
+	meta.UpdatedAt = s.now().UTC()
+	return WriteJSONAtomic(filepath.Join(s.RunDir(meta.RunID), "meta.json"), meta)
+}
+
+// LoadMeta reads meta.json for runID.
+func (s *Store) LoadMeta(runID string) (*RunMeta, error) {
+	if err := validateSingleSegment(runID); err != nil {
+		return nil, fmt.Errorf("invalid run_id: %w", err)
+	}
+	var meta RunMeta
+	if err := ReadJSON(filepath.Join(s.RunDir(runID), "meta.json"), &meta); err != nil {
+		return nil, err
+	}
+	return &meta, nil
+}
+
+// WriteArtifact writes a named artifact file atomically inside the run directory.
+func (s *Store) WriteArtifact(runID, filename string, data []byte) error {
+	if err := validateSingleSegment(runID); err != nil {
+		return fmt.Errorf("invalid run_id: %w", err)
+	}
+	if err := validateSingleSegment(filename); err != nil {
+		return fmt.Errorf("invalid artifact filename: %w", err)
+	}
+	return WriteFileAtomic(filepath.Join(s.RunDir(runID), filename), data, 0o644)
+}
+
+// WriteJSONArtifact marshals v and writes it atomically into the run directory.
+func (s *Store) WriteJSONArtifact(runID, filename string, v any) error {
+	if err := validateSingleSegment(runID); err != nil {
+		return fmt.Errorf("invalid run_id: %w", err)
+	}
+	if err := validateSingleSegment(filename); err != nil {
+		return fmt.Errorf("invalid artifact filename: %w", err)
+	}
+	return WriteJSONAtomic(filepath.Join(s.RunDir(runID), filename), v)
+}
+
+// ReadArtifact reads a named artifact from the run directory.
+func (s *Store) ReadArtifact(runID, filename string) ([]byte, error) {
+	if err := validateSingleSegment(runID); err != nil {
+		return nil, fmt.Errorf("invalid run_id: %w", err)
+	}
+	if err := validateSingleSegment(filename); err != nil {
+		return nil, fmt.Errorf("invalid artifact filename: %w", err)
+	}
+	return os.ReadFile(filepath.Join(s.RunDir(runID), filename))
+}
+
+// ListRuns returns all runs ordered by UpdatedAt descending (tie-broken by RunID descending).
+func (s *Store) ListRuns() ([]RunMeta, error) {
+	entries, err := os.ReadDir(s.RunsDir())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read runs dir: %w", err)
+	}
+
+	runs := make([]RunMeta, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		meta, err := s.LoadMeta(entry.Name())
+		if err != nil {
+			continue
+		}
+		runs = append(runs, *meta)
+	}
+
+	sort.Slice(runs, func(i, j int) bool {
+		if !runs[i].UpdatedAt.Equal(runs[j].UpdatedAt) {
+			return runs[i].UpdatedAt.After(runs[j].UpdatedAt)
+		}
+		return runs[i].RunID > runs[j].RunID
+	})
+	return runs, nil
+}
+
+func validateSingleSegment(name string) error {
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("empty or relative segment %q", name)
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("path separators not allowed in %q", name)
+	}
+	return nil
+}

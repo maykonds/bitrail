@@ -2,17 +2,17 @@
 
 ## M0 — Bootstrap do Repositório KODA
 - [x] Criar `AGENTS.md`, `CLAUDE.md`, `.koda/{context.md,rules.md,decisions.md,specs/INDEX.md}`, `MILESTONES.md` e `templates/` usando `KODA_BOOTSTRAP.md`.
-- [ ] Commit inicial: `chore(koda): bootstrap architecture, contracts and milestones (M0)`.
+- [x] Commit inicial: `chore(koda): bootstrap architecture, contracts and milestones (M0)`.
 
 ## M1 — Fundação, Config, Contracts, Skills, Store e Pre-flight
 - **Pacotes:** `internal/config`, `internal/contracts`, `internal/skills`, `internal/preflight`, `internal/store`, `cmd/koda` (`init`, `preflight`).
 - **Entregas:**
-  - [ ] `go.mod` + `gopkg.in/yaml.v3` + `//go:embed` dos templates para `koda init`.
-  - [ ] Load/validate/save atômico de `~/.koda/config.yaml` e `~/.koda/projects.yaml`.
-  - [ ] Structs Go dos Contratos B–F + extrator `<<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>` + validação de invariantes (`len(questions) <= 5`, `verdict` forçado para `reject` em `blocker`/`major`).
-  - [ ] `store`: criação de run `YYYY-MM-DD_NN-<slug>`, `meta.json`, escrita atômica (`tmp + rename`) e listagem ordenada.
-  - [ ] `skills`: composição das 4 camadas (`global -> stack -> project -> phase`).
-  - [ ] `preflight`: parser de `@([a-zA-Z0-9_-]+)`, coleta de `git status`, branch, `.koda/` do repo, `key_files` e árvore enxuta -> `01-context.md`.
+  - [x] `go.mod` + `gopkg.in/yaml.v3` + `//go:embed` dos templates para `koda init`.
+  - [x] Load/validate/save atômico de `~/.koda/config.yaml` e `~/.koda/projects.yaml`.
+  - [x] Structs Go dos Contratos B–F + extrator `<<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>` + validação de invariantes (`len(questions) <= 5`, `verdict` forçado para `reject` em `blocker`/`major`).
+  - [x] `store`: criação de run `YYYY-MM-DD_NN-<slug>`, `meta.json`, escrita atômica (`tmp + rename`) e listagem ordenada.
+  - [x] `skills`: composição das 4 camadas (`global -> stack -> project -> phase`).
+  - [x] `preflight`: parser de `@([a-zA-Z0-9_-]+)`, coleta de `git status`, branch, `.koda/` do repo, `key_files` e árvore enxuta -> `01-context.md`.
 - **Aceite:** `go vet ./...` e `go test -race ./...` verdes e `koda preflight "@projeto texto"` gera `01-context.md` em < 500 ms sem chamar LLM.
 
 ## M2 — AgentRunner, Adapters (`claude`, `agy`, `codex`) e Streaming
