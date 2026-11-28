@@ -29,3 +29,8 @@
 - **Status:** Aceito (`bootstrap-M0`)
 - **Decisão:** Criar branch, dividir commits (`código` + `docs(koda)`), executar `git push` e abrir PR via `gh` usando `text/template` Go exclusivamente em `internal/gitops`.
 - **Motivo:** Elimina gasto de tokens e risco de comandos Git incorretos na fase de entrega.
+
+## ADR-007: Schemas JSON Inline nos Prompts de Fase
+- **Status:** Aceito (`M5-v0.1.0`)
+- **Decisão:** Embutir o schema JSON exato dos Contratos B–E em `templates/skills/phases/*.md` e injetar `run_id`/`pass` explicitamente nos prompt builders de `internal/orchestrator/fsm.go`.
+- **Motivo:** Calibração de dogfooding: agentes `-p` *single-shot* sem histórico não precisam adivinhar nomes de campos nem gastar retries de reparo JSON.

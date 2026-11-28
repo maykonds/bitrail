@@ -42,11 +42,11 @@
 - **Aceite:** ciclo completo operado 100% pela TUI sem travamentos.
 
 ## M5 — Dogfooding e Calibração (Release v0.1.0)
-- [ ] Rodar `koda init-repo` em 2 projetos reais de stacks distintas.
-- [ ] Executar 3 demandas reais (bugfix single-repo, feature multi-repo `@projA @projB`, refactor validando Scope Guard).
-- [ ] Calibrar prompts de fase e atualizar `.koda/` do próprio KODA antes da tag `v0.1.0`.
+- [x] Rodar `koda init-repo` em 2 projetos reais de stacks distintas.
+- [x] Executar 3 demandas reais (bugfix single-repo, feature multi-repo `@projA @projB`, refactor validando Scope Guard).
+- [x] Calibrar prompts de fase e atualizar `.koda/` do próprio KODA antes da tag `v0.1.0`.
 
 ## DONE WHEN (MVP v0.1)
-- [ ] `go vet ./...` e `go test -race ./...` retornam exit code 0 em todos os pacotes.
-- [ ] Nenhuma chamada de agente entra em loop aberto (`max_fix_passes: 1` respeitado e testado).
-- [ ] Uma demanda real multi-repo atravessa ponta a ponta pela TUI: `Nova Demanda (@proj) -> Pre-flight -> Discovery -> Perguntas -> Spec -> Worktree Execute -> Gate 1 + Blind Critic -> As-Built & .koda/ -> Branch + Commits + PR`.
+- [x] `go vet ./...` e `go test -race ./...` retornam exit code 0 em todos os pacotes.
+- [x] Nenhuma chamada de agente entra em loop aberto (`max_fix_passes: 1` respeitado e testado).
+- [x] Uma demanda real multi-repo atravessa ponta a ponta pela TUI: `Nova Demanda (@proj) -> Pre-flight -> Discovery -> Perguntas -> Spec -> Worktree Execute -> Gate 1 + Blind Critic -> As-Built & .koda/ -> Branch + Commits + PR`.
