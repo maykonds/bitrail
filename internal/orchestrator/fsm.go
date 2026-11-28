@@ -284,7 +284,7 @@ func (s *RunSession) runLoop() {
 		return
 	}
 
-	discPrompt := buildDiscoveryPrompt(discSkills.Render(), pfRes.ContextMarkdown)
+	discPrompt := buildDiscoveryPrompt(discSkills.Render(), s.runID, pfRes.ContextMarkdown)
 	questions, discRes, err := agents.RunJSON(
 		s.ctx,
 		s.engine.deps.Runner,
@@ -364,7 +364,7 @@ func (s *RunSession) runLoop() {
 			return
 		}
 
-		specPrompt := buildSpecPrompt(specSkills.Render(), pfRes.ContextMarkdown, discoveryMD, questions, answers, humanSpecFeedback)
+		specPrompt := buildSpecPrompt(specSkills.Render(), s.runID, pfRes.ContextMarkdown, discoveryMD, questions, answers, humanSpecFeedback)
 		spec, _, err = agents.RunJSON(
 			s.ctx,
 			s.engine.deps.Runner,
@@ -553,7 +553,7 @@ ExecutePhase:
 			return
 		}
 
-		criticPrompt := buildBlindCriticPrompt(criticSkills.Render(), specMD, consolidatedDiff, gate1)
+		criticPrompt := buildBlindCriticPrompt(criticSkills.Render(), pass, specMD, consolidatedDiff, gate1)
 		review, _, err := agents.RunJSON(
 			s.ctx,
 			s.engine.deps.Runner,
@@ -945,6 +945,7 @@ func (s *RunSession) runDelivery(
 			PRDraft:                  cfg.Delivery.PRDraft,
 			CleanupWorktreeOnSuccess: cfg.Delivery.CleanupWorktreeOnSuccess,
 			GHBinary:                 s.engine.deps.GHBinary,
+			PushFunc:                 s.engine.deps.PushFunc,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("deliver @%s: %w", projID, err)
@@ -1018,19 +1019,19 @@ func (s *RunSession) errorOrCancelledState(err error) store.RunState {
 	return store.StateError
 }
 
-func buildDiscoveryPrompt(skillsMD, contextMD string) string {
+func buildDiscoveryPrompt(skillsMD, runID, contextMD string) string {
 	var b strings.Builder
 	b.WriteString(skillsMD)
-	b.WriteString("\n\n---\n\n# 01-context.md\n\n")
+	fmt.Fprintf(&b, "\n\n---\n\n# RUN ID: `%s`\n\n# 01-context.md\n\n", runID)
 	b.WriteString(contextMD)
-	b.WriteString("\n\nRespond with concise technical discovery notes in Markdown followed by the Contract B JSON wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n")
+	fmt.Fprintf(&b, "\n\nRespond with concise technical discovery notes in Markdown followed by the Contract B JSON (with \"run_id\": %q) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n", runID)
 	return b.String()
 }
 
-func buildSpecPrompt(skillsMD, contextMD, discoveryMD string, questions *contracts.QuestionsReport, answers *contracts.AnswersReport, feedback string) string {
+func buildSpecPrompt(skillsMD, runID, contextMD, discoveryMD string, questions *contracts.QuestionsReport, answers *contracts.AnswersReport, feedback string) string {
 	var b strings.Builder
 	b.WriteString(skillsMD)
-	b.WriteString("\n\n---\n\n# 01-context.md\n\n")
+	fmt.Fprintf(&b, "\n\n---\n\n# RUN ID: `%s`\n\n# 01-context.md\n\n", runID)
 	b.WriteString(contextMD)
 	b.WriteString("\n\n---\n\n# 02-discovery.md\n\n")
 	b.WriteString(discoveryMD)
@@ -1053,7 +1054,7 @@ func buildSpecPrompt(skillsMD, contextMD, discoveryMD string, questions *contrac
 		b.WriteString(feedback)
 		b.WriteString("\n")
 	}
-	b.WriteString("\nReturn ONLY the Contract C JSON (05-spec.json) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n")
+	fmt.Fprintf(&b, "\nReturn ONLY the Contract C JSON (05-spec.json, with \"run_id\": %q) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n", runID)
 	return b.String()
 }
 
@@ -1087,10 +1088,10 @@ func buildExecutePrompt(skillsMD, specMD string, plan contracts.ProjectChangePla
 }
 
 // buildBlindCriticPrompt strictly enforces ADR-003: ONLY critic skill, 05-spec.md, git diff, and 06-gate1.json.
-func buildBlindCriticPrompt(criticSkills, specMD, consolidatedDiff string, gate1 *contracts.Gate1Report) string {
+func buildBlindCriticPrompt(criticSkills string, pass int, specMD, consolidatedDiff string, gate1 *contracts.Gate1Report) string {
 	var b strings.Builder
 	b.WriteString(criticSkills)
-	b.WriteString("\n\n---\n\n# 05-spec.md\n\n")
+	fmt.Fprintf(&b, "\n\n---\n\n# REVIEW PASS: %d\n\n# 05-spec.md\n\n", pass)
 	b.WriteString(specMD)
 	b.WriteString("\n\n---\n\n# REAL GIT DIFF\n```diff\n")
 	b.WriteString(consolidatedDiff)
@@ -1102,7 +1103,7 @@ func buildBlindCriticPrompt(criticSkills, specMD, consolidatedDiff string, gate1
 			b.WriteString("\n```\n")
 		}
 	}
-	b.WriteString("\nReturn ONLY the Contract D JSON (07-review.json) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n")
+	fmt.Fprintf(&b, "\nReturn ONLY the Contract D JSON (07-review.json, with \"pass\": %d) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n", pass)
 	return b.String()
 }
 

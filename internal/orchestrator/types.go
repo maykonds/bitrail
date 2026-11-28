@@ -149,6 +149,7 @@ type Dependencies struct {
 	Runner       agents.AgentRunner
 	CheckRunner  CheckRunner
 	GHBinary     string
+	PushFunc     func(ctx context.Context, workDir, branch string) error
 }
 
 // StartOptions configures a single FSM run.

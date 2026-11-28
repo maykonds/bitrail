@@ -43,6 +43,7 @@ type Options struct {
 	RunnerFactory RunnerFactory
 	CheckRunner   orchestrator.CheckRunner
 	GHBinary      string
+	PushFunc      func(ctx context.Context, workDir, branch string) error
 }
 
 type fsmEventMsg struct {
@@ -430,6 +431,7 @@ func (a *App) startDemand(prompt, agentOverride string) tea.Cmd {
 		Runner:       runner,
 		CheckRunner:  a.opts.CheckRunner,
 		GHBinary:     a.opts.GHBinary,
+		PushFunc:     a.opts.PushFunc,
 	})
 	if err != nil {
 		a.setStatus(fmt.Sprintf("Erro ao iniciar engine: %v", err), true)

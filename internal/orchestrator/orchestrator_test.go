@@ -209,8 +209,33 @@ func sampleSpec(runID string) contracts.Spec {
 	}
 }
 
+type runIDBox struct {
+	mu    sync.RWMutex
+	id    string
+	ready chan struct{}
+	once  sync.Once
+}
+
+func newRunIDBox() *runIDBox {
+	return &runIDBox{ready: make(chan struct{})}
+}
+
+func (b *runIDBox) Set(id string) {
+	b.mu.Lock()
+	b.id = id
+	b.mu.Unlock()
+	b.once.Do(func() { close(b.ready) })
+}
+
+func (b *runIDBox) Get() string {
+	<-b.ready
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.id
+}
+
 func TestFSMHappyPathWithAnswersAndDelivery(t *testing.T) {
-	var runID string
+	runID := newRunIDBox()
 	runner := &fakeRunner{}
 	runner.handler = func(idx int, req agents.Request) (string, error) {
 		switch idx {
@@ -220,7 +245,7 @@ func TestFSMHappyPathWithAnswersAndDelivery(t *testing.T) {
 			}
 			return wrapJSON(t, "## Discovery Notes\nFound app.go.", contracts.QuestionsReport{
 				SchemaVersion:    1,
-				RunID:            runID,
+				RunID:            runID.Get(),
 				Status:           "needs_clarification",
 				AffectedProjects: []string{"demo"},
 				Questions: []contracts.Question{
@@ -241,7 +266,7 @@ func TestFSMHappyPathWithAnswersAndDelivery(t *testing.T) {
 			if req.Mode != agents.ModeReadOnly {
 				t.Errorf("spec must be read_only, got %s", req.Mode)
 			}
-			return wrapJSON(t, "", sampleSpec(runID)), nil
+			return wrapJSON(t, "", sampleSpec(runID.Get())), nil
 		case 2: // Execute
 			if req.Mode != agents.ModeExecute || req.Role != agents.RoleExecutor {
 				t.Errorf("execute must use executor/execute, got %s/%s", req.Role, req.Mode)
@@ -271,14 +296,15 @@ func TestFSMHappyPathWithAnswersAndDelivery(t *testing.T) {
 				},
 			}), nil
 		case 4: // Consolidate
+			id := runID.Get()
 			return wrapJSON(t, "", contracts.ConsolidationReport{
 				SchemaVersion: 1,
-				RunID:         runID,
+				RunID:         id,
 				AsBuiltSpecs: []contracts.AsBuiltSpec{
 					{
 						Project:           "demo",
-						Filename:          fmt.Sprintf(".koda/specs/%s.md", runID),
-						IndexEntry:        fmt.Sprintf("| 2026-11-28 | `%s` | Hello v2 | `app.go` | [spec](%s.md) |", runID, runID),
+						Filename:          fmt.Sprintf(".koda/specs/%s.md", id),
+						IndexEntry:        fmt.Sprintf("| 2026-11-28 | `%s` | Hello v2 | `app.go` | [spec](%s.md) |", id, id),
 						VerifiedContracts: []string{"Hello() returns v2"},
 					},
 				},
@@ -296,7 +322,8 @@ func TestFSMHappyPathWithAnswersAndDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	runID = sess.RunID()
+	id := sess.RunID()
+	runID.Set(id)
 
 	var states []store.RunState
 	for ev := range sess.Events() {
@@ -308,7 +335,7 @@ func TestFSMHappyPathWithAnswersAndDelivery(t *testing.T) {
 			case store.StateAwaitingAnswers:
 				if err := sess.SubmitAnswers(&contracts.AnswersReport{
 					SchemaVersion: 1,
-					RunID:         runID,
+					RunID:         id,
 					AnsweredAt:    time.Now().UTC().Format(time.RFC3339),
 					Answers:       []contracts.Answer{{QuestionID: "Q1", SelectedOptions: []string{"v2"}}},
 				}); err != nil {
@@ -343,7 +370,7 @@ func TestFSMHappyPathWithAnswersAndDelivery(t *testing.T) {
 		"05-spec.json", "05-spec.md", "06-execution.log", "06-gate1.json",
 		"07-review.json", "08-consolidation.json", "09-delivery.json",
 	} {
-		if _, err := st.ReadArtifact(runID, artifact); err != nil {
+		if _, err := st.ReadArtifact(id, artifact); err != nil {
 			t.Errorf("missing expected artifact %s: %v", artifact, err)
 		}
 	}
@@ -373,27 +400,27 @@ func TestFSMHappyPathWithAnswersAndDelivery(t *testing.T) {
 }
 
 func TestFSMFastPathSkipsAwaitingAnswers(t *testing.T) {
-	var runID string
+	runID := newRunIDBox()
 	runner := &fakeRunner{}
 	runner.handler = func(idx int, req agents.Request) (string, error) {
 		switch idx {
 		case 0: // Discovery returns ready_for_spec
 			return wrapJSON(t, "Clear requirements.", contracts.QuestionsReport{
 				SchemaVersion:    1,
-				RunID:            runID,
+				RunID:            runID.Get(),
 				Status:           "ready_for_spec",
 				AffectedProjects: []string{"demo"},
 				Questions:        []contracts.Question{},
 			}), nil
 		case 1: // Spec
-			return wrapJSON(t, "", sampleSpec(runID)), nil
+			return wrapJSON(t, "", sampleSpec(runID.Get())), nil
 		case 2: // Execute
 			_ = os.WriteFile(filepath.Join(req.WorkDir, "app.go"), []byte("package app\n\nfunc Hello() string { return \"v2\" }\n"), 0o644)
 			return "done", nil
 		case 3: // Critic
 			return wrapJSON(t, "", contracts.ReviewReport{SchemaVersion: 1, Pass: 1, Verdict: "approve"}), nil
 		case 4: // Consolidate
-			return wrapJSON(t, "", contracts.ConsolidationReport{SchemaVersion: 1, RunID: runID}), nil
+			return wrapJSON(t, "", contracts.ConsolidationReport{SchemaVersion: 1, RunID: runID.Get()}), nil
 		default:
 			return "", fmt.Errorf("unexpected call %d", idx)
 		}
@@ -404,7 +431,7 @@ func TestFSMFastPathSkipsAwaitingAnswers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	runID = sess.RunID()
+	runID.Set(sess.RunID())
 
 	for ev := range sess.Events() {
 		if ev.State == store.StateAwaitingAnswers {
@@ -427,14 +454,14 @@ func TestFSMFastPathSkipsAwaitingAnswers(t *testing.T) {
 }
 
 func TestFSMFixPass1xRecoversFromGate1Failure(t *testing.T) {
-	var runID string
+	runID := newRunIDBox()
 	runner := &fakeRunner{}
 	runner.handler = func(idx int, req agents.Request) (string, error) {
 		switch idx {
 		case 0:
-			return wrapJSON(t, "", contracts.QuestionsReport{SchemaVersion: 1, RunID: runID, Status: "ready_for_spec", Questions: []contracts.Question{}}), nil
+			return wrapJSON(t, "", contracts.QuestionsReport{SchemaVersion: 1, RunID: runID.Get(), Status: "ready_for_spec", Questions: []contracts.Question{}}), nil
 		case 1:
-			return wrapJSON(t, "", sampleSpec(runID)), nil
+			return wrapJSON(t, "", sampleSpec(runID.Get())), nil
 		case 2: // Pass 1 Execute
 			_ = os.WriteFile(filepath.Join(req.WorkDir, "app.go"), []byte("package app\n\nfunc Hello() string { return \"bug\" }\n"), 0o644)
 			return "pass 1", nil
@@ -447,7 +474,7 @@ func TestFSMFixPass1xRecoversFromGate1Failure(t *testing.T) {
 		case 4: // Critic
 			return wrapJSON(t, "", contracts.ReviewReport{SchemaVersion: 1, Pass: 2, Verdict: "approve"}), nil
 		case 5: // Consolidate
-			return wrapJSON(t, "", contracts.ConsolidationReport{SchemaVersion: 1, RunID: runID}), nil
+			return wrapJSON(t, "", contracts.ConsolidationReport{SchemaVersion: 1, RunID: runID.Get()}), nil
 		default:
 			return "", fmt.Errorf("unexpected call %d", idx)
 		}
@@ -465,7 +492,7 @@ func TestFSMFixPass1xRecoversFromGate1Failure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	runID = sess.RunID()
+	runID.Set(sess.RunID())
 
 	executeCount := 0
 	for ev := range sess.Events() {
@@ -492,14 +519,14 @@ func TestFSMFixPass1xRecoversFromGate1Failure(t *testing.T) {
 }
 
 func TestFSMEscalatesAfterMaxFixPasses(t *testing.T) {
-	var runID string
+	runID := newRunIDBox()
 	runner := &fakeRunner{}
 	runner.handler = func(idx int, req agents.Request) (string, error) {
 		switch idx {
 		case 0:
-			return wrapJSON(t, "", contracts.QuestionsReport{SchemaVersion: 1, RunID: runID, Status: "ready_for_spec", Questions: []contracts.Question{}}), nil
+			return wrapJSON(t, "", contracts.QuestionsReport{SchemaVersion: 1, RunID: runID.Get(), Status: "ready_for_spec", Questions: []contracts.Question{}}), nil
 		case 1:
-			return wrapJSON(t, "", sampleSpec(runID)), nil
+			return wrapJSON(t, "", sampleSpec(runID.Get())), nil
 		case 2, 4: // Pass 1 & Pass 2 Execute
 			_ = os.WriteFile(filepath.Join(req.WorkDir, "app.go"), []byte("package app\n\nfunc Hello() string { return \"bad\" }\n"), 0o644)
 			return "edited", nil
@@ -522,7 +549,7 @@ func TestFSMEscalatesAfterMaxFixPasses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	runID = sess.RunID()
+	runID.Set(sess.RunID())
 
 	for ev := range sess.Events() {
 		if ev.Type == EventAwaitingHuman && ev.State == store.StateAwaitingSpecApproval {
@@ -545,15 +572,15 @@ func TestFSMEscalatesAfterMaxFixPasses(t *testing.T) {
 }
 
 func TestFSMBudgetGuardTriggersSingleCompactionPass(t *testing.T) {
-	var runID string
+	runID := newRunIDBox()
 	compactionCalled := 0
 	runner := &fakeRunner{}
 	runner.handler = func(idx int, req agents.Request) (string, error) {
 		switch idx {
 		case 0:
-			return wrapJSON(t, "", contracts.QuestionsReport{SchemaVersion: 1, RunID: runID, Status: "ready_for_spec", Questions: []contracts.Question{}}), nil
+			return wrapJSON(t, "", contracts.QuestionsReport{SchemaVersion: 1, RunID: runID.Get(), Status: "ready_for_spec", Questions: []contracts.Question{}}), nil
 		case 1:
-			return wrapJSON(t, "", sampleSpec(runID)), nil
+			return wrapJSON(t, "", sampleSpec(runID.Get())), nil
 		case 2:
 			_ = os.WriteFile(filepath.Join(req.WorkDir, "app.go"), []byte("package app\n\nfunc Hello() string { return \"v2\" }\n"), 0o644)
 			return "edited", nil
@@ -566,7 +593,7 @@ func TestFSMBudgetGuardTriggersSingleCompactionPass(t *testing.T) {
 			}
 			return wrapJSON(t, "", contracts.ConsolidationReport{
 				SchemaVersion: 1,
-				RunID:         runID,
+				RunID:         runID.Get(),
 				MemoryUpdates: []contracts.MemoryUpdate{
 					{
 						Project:     "demo",
@@ -599,7 +626,7 @@ func TestFSMBudgetGuardTriggersSingleCompactionPass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	runID = sess.RunID()
+	runID.Set(sess.RunID())
 
 	for ev := range sess.Events() {
 		if ev.Type == EventAwaitingHuman {
