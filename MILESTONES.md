@@ -35,10 +35,10 @@
 ## M4 — TUI Bubble Tea (Estilo `lazygit` / `lazydocker`)
 - **Pacotes:** `internal/tui`, `internal/tui/panes`, `internal/tui/modals`.
 - **Entregas:**
-  - [ ] Dependências: `bubbletea`, `lipgloss`, `bubbles`, `glamour`.
-  - [ ] Layout 30/70 responsivo com `[1] Demandas`, `[2] Projetos (@)`, `[3] Agentes & Modelos` e painel direito com abas (`Resumo`, `Perguntas`, `Spec`, `Logs -p`, `Diff & PR`).
-  - [ ] Modal `[n] Nova Demanda` com autocomplete `@projeto` em tempo real e override opcional de agente.
-  - [ ] Integração assíncrona via `tea.Cmd` nos eventos da FSM e `Ctrl+C` seguro.
+  - [x] Dependências: `bubbletea`, `lipgloss`, `bubbles`, `glamour`.
+  - [x] Layout 30/70 responsivo com `[1] Demandas`, `[2] Projetos (@)`, `[3] Agentes & Modelos` e painel direito com abas (`Resumo`, `Perguntas`, `Spec`, `Logs -p`, `Diff & PR`).
+  - [x] Modal `[n] Nova Demanda` com autocomplete `@projeto` em tempo real e override opcional de agente.
+  - [x] Integração assíncrona via `tea.Cmd` nos eventos da FSM e `Ctrl+C` seguro.
 - **Aceite:** ciclo completo operado 100% pela TUI sem travamentos.
 
 ## M5 — Dogfooding e Calibração (Release v0.1.0)
