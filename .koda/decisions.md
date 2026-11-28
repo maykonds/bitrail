@@ -1,0 +1,31 @@
+# KODA — Decisões Arquiteturais (ADRs)
+
+## ADR-001: Go + Bubble Tea
+- **Status:** Aceito (`bootstrap-M0`)
+- **Decisão:** Implementar o KODA como binário único em Go (`Go 1.22+`) com TUI em Bubble Tea (Elm architecture).
+- **Motivo:** Concorrência nativa por canais, controle fino de subprocessos e eliminação de condições de corrida presentes em TUIs imperativas (`gocui`) durante streaming de `stdout` e formulários dinâmicos.
+
+## ADR-002: Headless `-p` + Handoff em Disco
+- **Status:** Aceito (`bootstrap-M0`)
+- **Decisão:** Tratar CLIs locais (`claude`, `agy`, `codex`) como *workers* descartáveis invocados via `-p`, com handoff exclusivo por artefatos versionados em `~/.koda/runs/`.
+- **Motivo:** Garante retomada após falhas, auditoria completa e troca transparente de modelos entre fases sem depender de estado conversacional opaco.
+
+## ADR-003: Dual-Model Routing + Blind Critic
+- **Status:** Aceito (`bootstrap-M0`)
+- **Decisão:** Usar modelo forte (`orchestrator`) para Discovery, Spec, Critic, Consolidate e Init-Repo, e modelo rápido (`executor`) para Execute. O Blind Critic recebe apenas `05-spec.md`, `git diff` e `06-gate1.json`.
+- **Motivo:** Concentra raciocínio arquitetural onde importa, reduz custo/latência na edição e elimina viés de confirmação na revisão.
+
+## ADR-004: Anti-Loop / Circuit Breaker
+- **Status:** Aceito (`bootstrap-M0`)
+- **Decisão:** Proibir loops autônomos controlados pelo agente (`/goal`) e impor `max_fix_passes: 1` na FSM, escalando falhas persistentes para `ESCALATED` na TUI.
+- **Motivo:** Protege custo de tokens, tempo de execução e qualidade contra ciclos improdutivos.
+
+## ADR-005: Memória Viva com Divulgação Progressiva
+- **Status:** Aceito (`bootstrap-M0`)
+- **Decisão:** O pre-flight carrega `.koda/{context,rules,decisions}.md` e `.koda/specs/INDEX.md`, nunca o corpo de specs antigas. Atualizações passam por Budget Guard determinístico de linhas (`max_compaction_passes: 1`).
+- **Motivo:** Preserva contexto arquitetural de longo prazo sem sofrer *context bloat*.
+
+## ADR-006: Delivery Git/PR Determinístico (0 tokens)
+- **Status:** Aceito (`bootstrap-M0`)
+- **Decisão:** Criar branch, dividir commits (`código` + `docs(koda)`), executar `git push` e abrir PR via `gh` usando `text/template` Go exclusivamente em `internal/gitops`.
+- **Motivo:** Elimina gasto de tokens e risco de comandos Git incorretos na fase de entrega.

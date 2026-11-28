@@ -1,0 +1,79 @@
+schema_version: 1
+active_agent: claude
+
+phase_routing:
+  discovery: orchestrator
+  spec: orchestrator
+  execute: executor
+  critic: orchestrator
+  consolidate: orchestrator
+  init_repo: orchestrator
+
+guardrails:
+  use_git_worktree: true
+  worktree_base_dir: "~/.koda/worktrees"
+  max_fix_passes: 1
+  max_json_repair_retries: 2
+  max_compaction_passes: 1
+  enforce_diff_scope_guard: true
+  phase_timeout_seconds:
+    discovery: 180
+    spec: 240
+    execute: 480
+    critic: 180
+    consolidate: 180
+    init_repo: 240
+
+memory_budgets:
+  agents_md_max_lines: 80
+  context_md_max_lines: 200
+  rules_md_max_lines: 150
+  decisions_md_max_lines: 200
+
+delivery:
+  default_strategy: "commit_push_pr"   # commit_push_pr | commit_push | commit_only
+  branch_prefix: "koda"                # gera <commit_type>/koda-<slug>
+  split_memory_commit: true            # 1 commit de código + 1 commit docs(koda)
+  pr_provider: "gh"                    # gh | none
+  pr_draft: false
+  cleanup_worktree_on_success: true
+
+agents:
+  claude:
+    enabled: true
+    binary: "claude"
+    models:
+      orchestrator: "opus"
+      executor: "sonnet"
+    headless_args: ["-p", "--output-format", "stream-json", "--verbose"]
+    model_flag: "--model"
+    add_dir_flag: "--add-dir"
+    modes:
+      read_only: ["--permission-mode", "plan"]
+      execute: ["--permission-mode", "acceptEdits"]
+
+  agy:
+    enabled: true
+    binary: "agy"
+    models:
+      orchestrator: "neon"
+      executor: "hydrogen"
+    headless_args: ["-p", "--stream-json"]
+    model_flag: "--model"
+    add_dir_flag: "--workspace"
+    modes:
+      read_only: ["--read-only"]
+      execute: ["--apply"]
+
+  codex:
+    enabled: false
+    binary: "codex"
+    models:
+      orchestrator: "gpt-astra"
+      executor: "sol"
+    headless_args: ["exec", "--json"]
+    model_flag: "-m"
+    add_dir_flag: "--cd"
+    modes:
+      read_only: ["--sandbox", "read-only"]
+      execute: ["--sandbox", "workspace-write"]

@@ -1,0 +1,44 @@
+schema_version: 1
+
+projects:
+  example-mobile:
+    display_name: "Example Mobile App (Flutter)"
+    path: "/home/dev/workspace/example-mobile"
+    stack: "flutter"
+    default_branch: "develop"
+    related_projects: ["example-api"]
+    target:
+      runtime: "Flutter 3.38 / Dart 3.10"
+      budgets: "Sem novas dependências sem aprovação; respeitar arquitetura existente"
+    skills:
+      - "stacks/flutter.md"
+    key_files:
+      - "pubspec.yaml"
+    ignore_globs:
+      - "build/**"
+      - ".dart_tool/**"
+      - "*.g.dart"
+      - "*.freezed.dart"
+    checks:
+      lint: "dart analyze"
+      test: "flutter test"
+
+  example-api:
+    display_name: "Example API (PHP / Go)"
+    path: "/home/dev/workspace/example-api"
+    stack: "php"
+    default_branch: "main"
+    related_projects: []
+    target:
+      runtime: "PHP 7.4 / Composer 2"
+      budgets: "Manter retrocompatibilidade de contratos v1"
+    skills:
+      - "stacks/php.md"
+    key_files:
+      - "composer.json"
+    ignore_globs:
+      - "vendor/**"
+      - "tmp/**"
+    checks:
+      lint: "composer lint"
+      test: "composer test"
