@@ -59,3 +59,10 @@ func TestCLIInitAndPreflight(t *testing.T) {
 		t.Fatalf("expected 01-context.md to include repo context")
 	}
 }
+
+func TestCLIUnknownSubcommand(t *testing.T) {
+	err := run([]string{"does-not-exist"})
+	if err == nil || !strings.Contains(err.Error(), "unknown subcommand") {
+		t.Fatalf("expected unknown subcommand error, got %v", err)
+	}
+}

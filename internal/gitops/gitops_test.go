@@ -1,0 +1,271 @@
+package gitops
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"koda/internal/contracts"
+)
+
+func makeWritableCleanup(t *testing.T, root string) {
+	t.Helper()
+	t.Cleanup(func() {
+		_ = filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+			if err == nil && !info.IsDir() {
+				_ = os.Chmod(p, 0o666)
+			}
+			return nil
+		})
+	})
+}
+
+func initTestRepo(t *testing.T) string {
+	t.Helper()
+	base := t.TempDir()
+	makeWritableCleanup(t, base)
+	dir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir repo: %v", err)
+	}
+	mustGit(t, dir, "init", "-b", "main")
+	mustGit(t, dir, "config", "user.email", "koda@test.local")
+	mustGit(t, dir, "config", "user.name", "KODA Test")
+
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	mustGit(t, dir, "add", ".")
+	mustGit(t, dir, "commit", "-m", "initial commit")
+	return dir
+}
+
+func mustGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+	return string(out)
+}
+
+func TestWorktreeDiffAndScopeGuard(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestRepo(t)
+	wtPath := filepath.Join(t.TempDir(), "worktrees", "run-1", "demo")
+
+	if err := CreateWorktree(ctx, repo, wtPath, "main"); err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+
+	// Modify tracked file + create untracked file + touch out-of-scope file.
+	if err := os.WriteFile(filepath.Join(wtPath, "main.go"), []byte("package main\n\nfunc main() { println(\"hi\") }\n"), 0o644); err != nil {
+		t.Fatalf("modify main.go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtPath, "new_feature.go"), []byte("package main\n\nfunc feature() {}\n"), 0o644); err != nil {
+		t.Fatalf("write new_feature.go: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(wtPath, ".koda"), 0o755); err != nil {
+		t.Fatalf("mkdir .koda: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtPath, ".koda", "rules.md"), []byte("# Rules\n"), 0o644); err != nil {
+		t.Fatalf("write .koda/rules.md: %v", err)
+	}
+
+	changed, err := ChangedFiles(ctx, wtPath)
+	if err != nil {
+		t.Fatalf("ChangedFiles: %v", err)
+	}
+	if len(changed) != 3 {
+		t.Fatalf("expected 3 changed files, got %d: %+v", len(changed), changed)
+	}
+
+	diff, err := Diff(ctx, wtPath)
+	if err != nil {
+		t.Fatalf("Diff: %v", err)
+	}
+	if !strings.Contains(diff, "println") || !strings.Contains(diff, "func feature()") {
+		t.Fatalf("expected Diff to contain both tracked and untracked changes, got:\n%s", diff)
+	}
+
+	allowed := []contracts.FileChange{
+		{Path: "main.go", Action: "modify", Intent: "update main"},
+		{Path: "new_feature.go", Action: "create", Intent: "add feature"},
+	}
+	// Gate 1 forbids .koda/ edits during Execute.
+	violations := CheckDiffScope("demo", changed, allowed, false)
+	if len(violations) != 1 || violations[0].File != ".koda/rules.md" {
+		t.Fatalf("expected 1 violation for .koda/rules.md, got %+v", violations)
+	}
+
+	// When allowKodaMemory is true, no violations.
+	violations = CheckDiffScope("demo", changed, allowed, true)
+	if len(violations) != 0 {
+		t.Fatalf("expected 0 violations with allowKodaMemory=true, got %+v", violations)
+	}
+
+	if err := RemoveWorktree(ctx, repo, wtPath); err != nil {
+		t.Fatalf("RemoveWorktree: %v", err)
+	}
+	if _, err := os.Stat(wtPath); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree directory to be removed")
+	}
+}
+
+func TestBranchNameAndRenderPRBody(t *testing.T) {
+	got := BranchName("feat", "koda", "Add Webhook Retry!")
+	if got != "feat/koda-add-webhook-retry" {
+		t.Fatalf("unexpected branch name: %q", got)
+	}
+
+	body, err := RenderPRBody("", PRTemplateData{
+		RunID:        "2026-11-28_01-webhook",
+		Project:      "api",
+		Objective:    "Add idempotent webhook retry.",
+		Files:        []contracts.FileChange{{Path: "webhook.go", Action: "modify", Intent: "retry logic"}},
+		Deviations:   []string{"Added unit helper"},
+		Gate1Summary: "PASS (1 check)",
+		Gate2Summary: "APPROVE (0 defects)",
+		RelatedPRs:   []RelatedPR{{Project: "web", URL: "https://github.com/org/web/pull/10"}},
+		Followups:    []string{"Monitor latency"},
+	})
+	if err != nil {
+		t.Fatalf("RenderPRBody: %v", err)
+	}
+	for _, want := range []string{
+		"Add idempotent webhook retry.",
+		"`modify` `webhook.go` — retry logic",
+		"PASS (1 check)",
+		"APPROVE (0 defects)",
+		"https://github.com/org/web/pull/10",
+		"2026-11-28_01-webhook",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected PR body to contain %q, got:\n%s", want, body)
+		}
+	}
+}
+
+func TestDeliverSplitCommitsPushAndFakeGHPR(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestRepo(t)
+
+	wtPath := filepath.Join(t.TempDir(), "worktrees", "run-2", "demo")
+	if err := CreateWorktree(ctx, repo, wtPath, "main"); err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+
+	// Code change + .koda/ memory change.
+	if err := os.WriteFile(filepath.Join(wtPath, "main.go"), []byte("package main\n\nfunc main() { println(\"v2\") }\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(wtPath, ".koda", "specs"), 0o755); err != nil {
+		t.Fatalf("mkdir .koda/specs: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtPath, ".koda", "specs", "2026-11-28_02-demo.md"), []byte("# As-Built\n"), 0o644); err != nil {
+		t.Fatalf("write spec: %v", err)
+	}
+
+	fakeGH := writeFakeGH(t, "https://github.com/org/demo/pull/42")
+	pushedBranch := ""
+
+	del, err := Deliver(ctx, DeliverRequest{
+		RepoDir:                  repo,
+		WorktreeDir:              wtPath,
+		Project:                  "demo",
+		BaseBranch:               "main",
+		BranchName:               "feat/koda-demo-v2",
+		Strategy:                 "commit_push_pr",
+		SplitMemoryCommit:        true,
+		CodeCommitMessage:        "feat(demo): add v2 greeting",
+		MemoryCommitMessage:      "docs(koda): update as-built spec",
+		PRProvider:               "gh",
+		PRTitle:                  "feat: add v2 greeting",
+		PRBody:                   "## Objetivo\nAdd v2 greeting\n",
+		CleanupWorktreeOnSuccess: true,
+		GHBinary:                 fakeGH,
+		PushFunc: func(_ context.Context, _ string, branch string) error {
+			pushedBranch = branch
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	if pushedBranch != "feat/koda-demo-v2" {
+		t.Fatalf("expected pushed branch feat/koda-demo-v2, got %q", pushedBranch)
+	}
+
+	if del.Branch != "feat/koda-demo-v2" {
+		t.Fatalf("unexpected branch: %q", del.Branch)
+	}
+	if len(del.Commits) != 2 {
+		t.Fatalf("expected 2 split commits (code + docs(koda)), got %d: %+v", len(del.Commits), del.Commits)
+	}
+	if del.Commits[0].Message != "feat(demo): add v2 greeting" || del.Commits[1].Message != "docs(koda): update as-built spec" {
+		t.Fatalf("unexpected commit messages: %+v", del.Commits)
+	}
+	if !del.Pushed {
+		t.Fatalf("expected Pushed=true")
+	}
+	if del.PRURL != "https://github.com/org/demo/pull/42" {
+		t.Fatalf("unexpected PRURL: %q", del.PRURL)
+	}
+	if !del.WorktreeCleaned {
+		t.Fatalf("expected WorktreeCleaned=true")
+	}
+	if _, err := os.Stat(wtPath); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree to be cleaned up")
+	}
+}
+
+func TestDeliverDiscard(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestRepo(t)
+	wtPath := filepath.Join(t.TempDir(), "worktrees", "run-discard", "demo")
+	if err := CreateWorktree(ctx, repo, wtPath, "main"); err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+
+	del, err := Deliver(ctx, DeliverRequest{
+		RepoDir:     repo,
+		WorktreeDir: wtPath,
+		Project:     "demo",
+		BaseBranch:  "main",
+		Strategy:    "discard",
+	})
+	if err != nil {
+		t.Fatalf("Deliver discard: %v", err)
+	}
+	if !del.WorktreeCleaned {
+		t.Fatalf("expected WorktreeCleaned=true on discard")
+	}
+	if _, err := os.Stat(wtPath); !os.IsNotExist(err) {
+		t.Fatalf("expected worktree removed on discard")
+	}
+}
+
+func writeFakeGH(t *testing.T, prURL string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if runtime.GOOS == "windows" {
+		p := filepath.Join(dir, "gh.cmd")
+		script := "@echo off\r\necho " + prURL + "\r\n"
+		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+			t.Fatalf("write fake gh.cmd: %v", err)
+		}
+		return p
+	}
+	p := filepath.Join(dir, "gh")
+	script := "#!/bin/sh\necho '" + prURL + "'\n"
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake gh: %v", err)
+	}
+	return p
+}

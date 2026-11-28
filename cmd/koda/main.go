@@ -1,15 +1,22 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
+	"koda/internal/agents"
 	"koda/internal/config"
+	"koda/internal/contracts"
+	"koda/internal/orchestrator"
 	"koda/internal/preflight"
 	"koda/internal/store"
 )
@@ -32,23 +39,33 @@ func run(args []string) error {
 		return runInit(args[1:])
 	case "preflight":
 		return runPreflight(args[1:])
+	case "run":
+		return runHeadless(args[1:])
+	case "init-repo":
+		return runInitRepo(args[1:])
 	case "-h", "--help", "help":
 		printUsage()
 		return nil
 	default:
-		return fmt.Errorf("unknown subcommand %q (available in M1: init, preflight)", args[0])
+		return fmt.Errorf("unknown subcommand %q (available: init, preflight, run, init-repo)", args[0])
 	}
 }
 
 func printUsage() {
-	fmt.Println(`KODA — Knowledge-Oriented Dev Agent (M1 Foundation)
+	fmt.Println(`KODA — Knowledge-Oriented Dev Agent
 
 Usage:
   koda init [--force] [--home <dir>]
       Initialize ~/.koda with default config.yaml, projects.yaml, PR template, and skills.
 
   koda preflight [--home <dir>] "<prompt with @project>"
-      Run deterministic pre-flight (0 tokens) and write 01-context.md into ~/.koda/runs/<run_id>/.`)
+      Run deterministic pre-flight (0 tokens) and write 01-context.md into ~/.koda/runs/<run_id>/.
+
+  koda run [--home <dir>] [--agent <name>] [--auto-approve] [--strategy <strategy>] "<prompt with @project>"
+      Run the full headless FSM (Phases 1-8): Pre-flight -> Discovery -> Spec -> Execute -> Dual Gate -> Consolidate -> Delivery.
+
+  koda init-repo [--home <dir>] [--agent <name>] [--force] <project>
+      Analyze an existing registered project in read-only mode and generate AGENTS.md + .koda/ baseline.`)
 }
 
 func resolveHome(flagHome string) (string, error) {
@@ -151,5 +168,281 @@ func runPreflight(args []string) error {
 	if res.Duration > 500*time.Millisecond {
 		fmt.Fprintf(os.Stderr, "warning: preflight took %s (> 500ms budget)\n", res.Duration)
 	}
+	return nil
+}
+
+func runHeadless(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	agentFlag := fs.String("agent", "", "override active_agent from config.yaml")
+	autoApprove := fs.Bool("auto-approve", false, "automatically accept defaults/approvals at human checkpoints")
+	strategyFlag := fs.String("strategy", "", "delivery strategy override (commit_push_pr, commit_push, commit_only, discard)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	prompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if prompt == "" {
+		return fmt.Errorf("prompt is required, e.g. koda run \"@projeto ajustar webhook\"")
+	}
+
+	homeDir, err := resolveHome(*homeFlag)
+	if err != nil {
+		return err
+	}
+
+	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
+	if err != nil {
+		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+	}
+	pf, err := config.LoadProjects(filepath.Join(homeDir, "projects.yaml"))
+	if err != nil {
+		return fmt.Errorf("load projects: %w", err)
+	}
+
+	agentName := strings.TrimSpace(*agentFlag)
+	if agentName == "" {
+		agentName = cfg.ActiveAgent
+	}
+	agCfg, ok := cfg.Agents[agentName]
+	if !ok {
+		return fmt.Errorf("agent %q not found in config.yaml", agentName)
+	}
+	runner, err := agents.NewRunner(agentName, agCfg)
+	if err != nil {
+		return err
+	}
+
+	st := store.New(homeDir)
+	engine, err := orchestrator.NewEngine(orchestrator.Dependencies{
+		Config:       cfg,
+		ProjectsFile: pf,
+		Store:        st,
+		HomeDir:      homeDir,
+		SkillsDir:    filepath.Join(homeDir, "skills"),
+		Runner:       runner,
+	})
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	sess, err := engine.Start(ctx, orchestrator.StartOptions{
+		Prompt:        prompt,
+		AgentOverride: agentName,
+	})
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("KODA Run started: %s (agent=%s)\n", sess.RunID(), agentName)
+	reader := bufio.NewReader(os.Stdin)
+
+	for ev := range sess.Events() {
+		switch ev.Type {
+		case orchestrator.EventStateChanged:
+			if ev.Message != "" {
+				fmt.Printf("[%s] %s -> %s: %s\n", ev.RunID, ev.PrevState, ev.State, ev.Message)
+			} else {
+				fmt.Printf("[%s] %s -> %s\n", ev.RunID, ev.PrevState, ev.State)
+			}
+		case orchestrator.EventArtifactWritten:
+			fmt.Printf("  artifact: %s\n", filepath.Join(st.RunDir(ev.RunID), ev.Artifact))
+		case orchestrator.EventLog:
+			fmt.Printf("  %s\n", ev.Message)
+		case orchestrator.EventGate1Result:
+			if ev.Gate1 != nil {
+				fmt.Printf("  Gate 1 (pass %d): passed=%v checks=%d scope_violations=%d\n",
+					ev.Gate1.Pass, ev.Gate1.Passed, len(ev.Gate1.ProjectChecks), len(ev.Gate1.ScopeViolations))
+			}
+		case orchestrator.EventReviewResult:
+			if ev.Review != nil {
+				fmt.Printf("  Blind Critic (pass %d): verdict=%s defects=%d\n",
+					ev.Review.Pass, ev.Review.Verdict, len(ev.Review.Defects))
+			}
+		case orchestrator.EventAwaitingHuman:
+			if err := handleHumanCheckpoint(sess, st, ev, reader, *autoApprove, *strategyFlag, cfg.Delivery.DefaultStrategy); err != nil {
+				sess.Cancel()
+				return err
+			}
+		case orchestrator.EventError:
+			fmt.Fprintf(os.Stderr, "  error: %v\n", ev.Err)
+		}
+	}
+
+	res := <-sess.Done()
+	fmt.Printf("KODA Run finished: %s (state=%s)\n", res.RunID, res.FinalState)
+	if res.Delivery != nil {
+		for _, r := range res.Delivery.Repositories {
+			fmt.Printf("  @%s: branch=%s commits=%d pushed=%v pr=%s\n",
+				r.Project, r.Branch, len(r.Commits), r.Pushed, r.PRURL)
+		}
+	}
+	if res.Err != nil {
+		return res.Err
+	}
+	if res.FinalState == store.StateEscalated {
+		return fmt.Errorf("run %s escalated after max_fix_passes; inspect worktrees for manual resolution", res.RunID)
+	}
+	return nil
+}
+
+func handleHumanCheckpoint(
+	sess *orchestrator.RunSession,
+	st *store.Store,
+	ev orchestrator.Event,
+	reader *bufio.Reader,
+	autoApprove bool,
+	strategyFlag string,
+	defaultStrategy string,
+) error {
+	switch ev.State {
+	case store.StateAwaitingAnswers:
+		raw, err := st.ReadArtifact(ev.RunID, "03-questions.json")
+		if err != nil {
+			return fmt.Errorf("read 03-questions.json: %w", err)
+		}
+		var qr contracts.QuestionsReport
+		if err := json.Unmarshal(raw, &qr); err != nil {
+			return fmt.Errorf("parse 03-questions.json: %w", err)
+		}
+		ans := &contracts.AnswersReport{
+			SchemaVersion: 1,
+			RunID:         ev.RunID,
+			AnsweredAt:    time.Now().UTC().Format(time.RFC3339),
+			Answers:       make([]contracts.Answer, 0, len(qr.Questions)),
+		}
+		for _, q := range qr.Questions {
+			if autoApprove {
+				selected := []string{}
+				if q.Default != "" {
+					selected = []string{q.Default}
+				} else if len(q.Options) > 0 {
+					selected = []string{q.Options[0]}
+				}
+				ans.Answers = append(ans.Answers, contracts.Answer{
+					QuestionID:      q.ID,
+					SelectedOptions: selected,
+					CustomNote:      "auto-approved default",
+				})
+				continue
+			}
+			fmt.Printf("\n[%s] (%s) %s\n  Why: %s\n", q.ID, q.Project, q.Question, q.WhyItMatters)
+			if len(q.Options) > 0 {
+				fmt.Printf("  Options: %s\n", strings.Join(q.Options, " | "))
+			}
+			fmt.Printf("  Answer [default: %s]: ", q.Default)
+			line, _ := reader.ReadString('\n')
+			line = strings.TrimSpace(line)
+			if line == "" {
+				line = q.Default
+			}
+			ans.Answers = append(ans.Answers, contracts.Answer{
+				QuestionID:      q.ID,
+				SelectedOptions: []string{line},
+			})
+		}
+		return sess.SubmitAnswers(ans)
+
+	case store.StateAwaitingSpecApproval:
+		if autoApprove {
+			return sess.SubmitSpecDecision(orchestrator.SpecDecision{Action: "approve", Approved: true})
+		}
+		specPath := filepath.Join(st.RunDir(ev.RunID), "05-spec.md")
+		fmt.Printf("\nSpec ready at %s\nApprove? [a]pprove / [r]evise / [c]ancel: ", specPath)
+		line, _ := reader.ReadString('\n')
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "a", "approve", "y", "yes", "":
+			return sess.SubmitSpecDecision(orchestrator.SpecDecision{Action: "approve", Approved: true})
+		case "r", "revise":
+			fmt.Print("Revision feedback: ")
+			fb, _ := reader.ReadString('\n')
+			return sess.SubmitSpecDecision(orchestrator.SpecDecision{Action: "revise", Feedback: strings.TrimSpace(fb)})
+		default:
+			return sess.SubmitSpecDecision(orchestrator.SpecDecision{Action: "cancel"})
+		}
+
+	case store.StateAwaitingDeliveryApproval:
+		chosen := strings.TrimSpace(strategyFlag)
+		if chosen == "" {
+			chosen = defaultStrategy
+		}
+		if autoApprove {
+			return sess.SubmitDeliveryDecision(orchestrator.DeliveryDecision{Strategy: chosen})
+		}
+		fmt.Printf("\nDelivery strategy [commit_push_pr | commit_push | commit_only | discard] (default: %s): ", chosen)
+		line, _ := reader.ReadString('\n')
+		line = strings.TrimSpace(line)
+		if line != "" {
+			chosen = line
+		}
+		return sess.SubmitDeliveryDecision(orchestrator.DeliveryDecision{Strategy: chosen})
+	}
+	return nil
+}
+
+func runInitRepo(args []string) error {
+	fs := flag.NewFlagSet("init-repo", flag.ContinueOnError)
+	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	agentFlag := fs.String("agent", "", "override active_agent from config.yaml")
+	force := fs.Bool("force", false, "overwrite existing AGENTS.md / .koda/ files")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	if fs.NArg() < 1 {
+		return fmt.Errorf("project id is required, e.g. koda init-repo my-project")
+	}
+	projectID := fs.Arg(0)
+
+	homeDir, err := resolveHome(*homeFlag)
+	if err != nil {
+		return err
+	}
+
+	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
+	if err != nil {
+		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+	}
+	pf, err := config.LoadProjects(filepath.Join(homeDir, "projects.yaml"))
+	if err != nil {
+		return fmt.Errorf("load projects: %w", err)
+	}
+
+	agentName := strings.TrimSpace(*agentFlag)
+	if agentName == "" {
+		agentName = cfg.ActiveAgent
+	}
+	agCfg, ok := cfg.Agents[agentName]
+	if !ok {
+		return fmt.Errorf("agent %q not found in config.yaml", agentName)
+	}
+	runner, err := agents.NewRunner(agentName, agCfg)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	res, err := orchestrator.InitRepo(ctx, orchestrator.Dependencies{
+		Config:       cfg,
+		ProjectsFile: pf,
+		HomeDir:      homeDir,
+		SkillsDir:    filepath.Join(homeDir, "skills"),
+		Runner:       runner,
+	}, orchestrator.InitRepoOptions{
+		ProjectID: projectID,
+		Force:     *force,
+	})
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("Initialized .koda/ memory for @%s (%s)\n", res.ProjectID, res.RepoPath)
+	fmt.Printf("  created: %v\n", res.Created)
+	fmt.Printf("  skipped: %v\n", res.Skipped)
 	return nil
 }
