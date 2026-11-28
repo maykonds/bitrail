@@ -1,0 +1,268 @@
+package agents
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"koda/internal/config"
+)
+
+const maxScannerLineBytes = 4 * 1024 * 1024 // 4 MiB per streamed line
+
+// CLIRunner executes a local agent CLI (claude, agy, codex) in headless mode.
+type CLIRunner struct {
+	name string
+	cfg  config.AgentConfig
+}
+
+// NewRunner constructs an AgentRunner from a named config.AgentConfig entry.
+func NewRunner(name string, cfg config.AgentConfig) (*CLIRunner, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("agent name is required")
+	}
+	if strings.TrimSpace(cfg.Binary) == "" {
+		return nil, fmt.Errorf("agent %q: binary is required", name)
+	}
+	return &CLIRunner{
+		name: name,
+		cfg:  cfg,
+	}, nil
+}
+
+// Name returns the configured agent identifier (e.g. "claude", "agy", "codex").
+func (r *CLIRunner) Name() string {
+	return r.name
+}
+
+// CheckBinary verifies that the configured CLI binary exists in PATH or as a direct path.
+func (r *CLIRunner) CheckBinary() (string, error) {
+	path, err := exec.LookPath(r.cfg.Binary)
+	if err != nil {
+		return "", fmt.Errorf("agent %q binary %q not found: %w", r.name, r.cfg.Binary, err)
+	}
+	return path, nil
+}
+
+// BuildArgs constructs the CLI argument list from config.yaml, role, mode, and extra directories.
+func (r *CLIRunner) BuildArgs(req Request) ([]string, string, error) {
+	role := req.Role
+	if role == "" {
+		role = RoleOrchestrator
+	}
+
+	model := strings.TrimSpace(req.ModelOverride)
+	if model == "" {
+		switch role {
+		case RoleOrchestrator:
+			model = r.cfg.Models.Orchestrator
+		case RoleExecutor:
+			model = r.cfg.Models.Executor
+		default:
+			return nil, "", fmt.Errorf("invalid role %q", role)
+		}
+	}
+
+	// Defense in depth: default to strict read_only if mode is omitted.
+	mode := req.Mode
+	if mode == "" {
+		mode = ModeReadOnly
+	}
+	var modeArgs []string
+	switch mode {
+	case ModeReadOnly:
+		modeArgs = r.cfg.Modes.ReadOnly
+	case ModeExecute:
+		modeArgs = r.cfg.Modes.Execute
+	default:
+		return nil, "", fmt.Errorf("invalid mode %q", mode)
+	}
+
+	args := make([]string, 0, len(r.cfg.HeadlessArgs)+len(modeArgs)+2+len(req.AddDirs)*2)
+	args = append(args, r.cfg.HeadlessArgs...)
+
+	if r.cfg.ModelFlag != "" && model != "" {
+		args = append(args, r.cfg.ModelFlag, model)
+	}
+
+	args = append(args, modeArgs...)
+
+	if r.cfg.AddDirFlag != "" {
+		for _, dir := range req.AddDirs {
+			trimmed := strings.TrimSpace(dir)
+			if trimmed == "" {
+				continue
+			}
+			args = append(args, r.cfg.AddDirFlag, trimmed)
+		}
+	}
+
+	return args, model, nil
+}
+
+// Run spawns the CLI in an isolated process group, streams events, and returns the final Result.
+func (r *CLIRunner) Run(ctx context.Context, req Request) (<-chan StreamEvent, <-chan Result) {
+	events := make(chan StreamEvent, 64)
+	resultCh := make(chan Result, 1)
+
+	go func() {
+		defer close(resultCh)
+		start := time.Now()
+
+		runCtx := ctx
+		var cancel context.CancelFunc
+		if req.Timeout > 0 {
+			runCtx, cancel = context.WithTimeout(ctx, req.Timeout)
+			defer cancel()
+		}
+
+		args, model, err := r.BuildArgs(req)
+		if err != nil {
+			close(events)
+			resultCh <- Result{Duration: time.Since(start), Err: err}
+			return
+		}
+
+		cmd := exec.Command(r.cfg.Binary, args...)
+		configureProcGroup(cmd)
+		if req.WorkDir != "" {
+			cmd.Dir = req.WorkDir
+		}
+		if len(req.Env) > 0 {
+			cmd.Env = append(os.Environ(), req.Env...)
+		}
+		cmd.Stdin = strings.NewReader(req.Prompt)
+
+		stdoutPipe, err := cmd.StdoutPipe()
+		if err != nil {
+			close(events)
+			resultCh <- Result{Duration: time.Since(start), Model: model, Err: fmt.Errorf("stdout pipe: %w", err)}
+			return
+		}
+		stderrPipe, err := cmd.StderrPipe()
+		if err != nil {
+			close(events)
+			resultCh <- Result{Duration: time.Since(start), Model: model, Err: fmt.Errorf("stderr pipe: %w", err)}
+			return
+		}
+
+		if err := cmd.Start(); err != nil {
+			close(events)
+			resultCh <- Result{Duration: time.Since(start), Model: model, Err: fmt.Errorf("start %s: %w", r.cfg.Binary, err)}
+			return
+		}
+		pg := attachProcGroup(cmd)
+		defer pg.Close()
+
+		// Watch context cancellation/timeout and kill the entire process group (-pgid / Job Object).
+		doneWatch := make(chan struct{})
+		var termMu sync.Mutex
+		var timedOut, cancelled bool
+		go func() {
+			select {
+			case <-runCtx.Done():
+				termMu.Lock()
+				if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+					timedOut = true
+				} else {
+					cancelled = true
+				}
+				termMu.Unlock()
+				_ = pg.Kill()
+			case <-doneWatch:
+			}
+		}()
+
+		var acc StreamAccumulator
+		var stderrBuf strings.Builder
+		var ioWG sync.WaitGroup
+		ioWG.Add(2)
+
+		go func() {
+			defer ioWG.Done()
+			scanLines(stdoutPipe, func(line string) {
+				ev := acc.IngestLine(line)
+				select {
+				case events <- ev:
+				case <-runCtx.Done():
+				}
+			})
+		}()
+
+		go func() {
+			defer ioWG.Done()
+			scanLines(stderrPipe, func(line string) {
+				if stderrBuf.Len() > 0 {
+					stderrBuf.WriteByte('\n')
+				}
+				stderrBuf.WriteString(line)
+				ev := StreamEvent{
+					Timestamp: time.Now().UTC(),
+					Type:      EventStderr,
+					Text:      line,
+					Raw:       line,
+				}
+				select {
+				case events <- ev:
+				case <-runCtx.Done():
+				}
+			})
+		}()
+
+		ioWG.Wait()
+		waitErr := cmd.Wait()
+		close(doneWatch)
+		close(events)
+
+		termMu.Lock()
+		wasTimedOut := timedOut
+		wasCancelled := cancelled
+		termMu.Unlock()
+
+		exitCode := 0
+		if waitErr != nil {
+			var exitErr *exec.ExitError
+			if errors.As(waitErr, &exitErr) {
+				exitCode = exitErr.ExitCode()
+			} else {
+				exitCode = -1
+			}
+		}
+
+		resErr := waitErr
+		if wasTimedOut {
+			resErr = fmt.Errorf("agent %q timed out after %s: %w", r.name, req.Timeout, context.DeadlineExceeded)
+		} else if wasCancelled {
+			resErr = fmt.Errorf("agent %q cancelled: %w", r.name, context.Canceled)
+		}
+
+		resultCh <- Result{
+			Output:    acc.Output(),
+			RawOutput: acc.RawOutput(),
+			Stderr:    stderrBuf.String(),
+			ExitCode:  exitCode,
+			Duration:  time.Since(start),
+			Model:     model,
+			TimedOut:  wasTimedOut,
+			Cancelled: wasCancelled,
+			Err:       resErr,
+		}
+	}()
+
+	return events, resultCh
+}
+
+func scanLines(r io.Reader, onLine func(string)) {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), maxScannerLineBytes)
+	for sc.Scan() {
+		onLine(sc.Text())
+	}
+}

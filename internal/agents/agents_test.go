@@ -1,0 +1,427 @@
+package agents
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"koda/internal/config"
+	"koda/internal/contracts"
+)
+
+// TestHelperProcess acts as a deterministic fake CLI subprocess for unit tests.
+func TestHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
+		return
+	}
+	defer os.Exit(0)
+
+	mode := os.Getenv("FAKE_CLI_MODE")
+	stdinBytes, _ := io.ReadAll(os.Stdin)
+	stdinText := string(stdinBytes)
+
+	switch mode {
+	case "stream-json":
+		fmt.Println(`{"type":"system","subtype":"init"}`)
+		fmt.Println(`{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello "}}`)
+		fmt.Println(`{"type":"content_block_delta","delta":{"type":"text_delta","text":"KODA"}}`)
+		fmt.Println(`{"type":"tool_use","name":"read_file"}`)
+		fmt.Println(`{"type":"result","result":"Hello KODA"}`)
+		fmt.Fprintln(os.Stderr, "stderr diagnostic line")
+
+	case "codex-json":
+		fmt.Println(`{"type":"thread.started"}`)
+		fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"Codex reply line"}}`)
+
+	case "plain":
+		fmt.Println("Plain line 1")
+		fmt.Println("Plain line 2")
+
+	case "sleep-with-child":
+		pidFile := os.Getenv("FAKE_CHILD_PID_FILE")
+		child := exec.Command(os.Args[0], "-test.run=TestHelperProcess")
+		child.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=1", "FAKE_CLI_MODE=grandchild")
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, "failed to start grandchild:", err)
+			os.Exit(2)
+		}
+		if pidFile != "" {
+			_ = os.WriteFile(pidFile, []byte(strconv.Itoa(child.Process.Pid)), 0o644)
+		}
+		fmt.Println(`{"type":"text","text":"started"}`)
+		time.Sleep(30 * time.Second)
+
+	case "grandchild":
+		time.Sleep(30 * time.Second)
+
+	case "repair-json":
+		counterFile := os.Getenv("FAKE_COUNTER_FILE")
+		failAlways := os.Getenv("FAKE_FAIL_ALWAYS") == "1"
+		count := 0
+		if data, err := os.ReadFile(counterFile); err == nil {
+			count, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		}
+		count++
+		_ = os.WriteFile(counterFile, []byte(strconv.Itoa(count)), 0o644)
+
+		if failAlways || count == 1 {
+			fmt.Println("<<<KODA_JSON_START>>>")
+			fmt.Println(`{"schema_version": 1, "run_id": "2026-11-28_01-test", "status": "ready_for_spec", "questions": [broken}`)
+			fmt.Println("<<<KODA_JSON_END>>>")
+			return
+		}
+
+		// Verify the repair prompt actually sent the parser error back.
+		if !strings.Contains(stdinText, "Error:") {
+			fmt.Fprintln(os.Stderr, "expected repair prompt to contain Error:")
+			os.Exit(3)
+		}
+		fmt.Println("<<<KODA_JSON_START>>>")
+		fmt.Println(`{"schema_version":1,"run_id":"2026-11-28_01-test","status":"ready_for_spec","affected_projects":["api"],"discovered_files":[],"referenced_past_specs":[],"assumptions":[],"questions":[]}`)
+		fmt.Println("<<<KODA_JSON_END>>>")
+	}
+}
+
+func newFakeRunner(t *testing.T, mode string, extraEnv ...string) *CLIRunner {
+	t.Helper()
+	cfg := config.AgentConfig{
+		Enabled:      true,
+		Binary:       os.Args[0],
+		HeadlessArgs: []string{"-test.run=TestHelperProcess"},
+		Models: config.AgentModelsConfig{
+			Orchestrator: "fake-orch",
+			Executor:     "fake-exec",
+		},
+	}
+	r, err := NewRunner("fake", cfg)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	_ = mode
+	_ = extraEnv
+	return r
+}
+
+func fakeEnv(mode string, extra ...string) []string {
+	env := []string{
+		"GO_WANT_HELPER_PROCESS=1",
+		"FAKE_CLI_MODE=" + mode,
+	}
+	return append(env, extra...)
+}
+
+func TestBuildArgsAllAdapters(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".koda")
+	if _, err := config.InitHome(home, false); err != nil {
+		t.Fatalf("InitHome: %v", err)
+	}
+	cfg, err := config.LoadConfig(filepath.Join(home, "config.yaml"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	// Claude orchestrator read-only
+	claude, err := NewRunner("claude", cfg.Agents["claude"])
+	if err != nil {
+		t.Fatalf("claude runner: %v", err)
+	}
+	args, model, err := claude.BuildArgs(Request{
+		Role:    RoleOrchestrator,
+		Mode:    ModeReadOnly,
+		AddDirs: []string{"/repo/a", "/repo/b"},
+	})
+	if err != nil {
+		t.Fatalf("claude BuildArgs: %v", err)
+	}
+	wantClaude := []string{
+		"-p", "--output-format", "stream-json", "--verbose",
+		"--model", "opus",
+		"--permission-mode", "plan",
+		"--add-dir", "/repo/a",
+		"--add-dir", "/repo/b",
+	}
+	if model != "opus" || !reflect.DeepEqual(args, wantClaude) {
+		t.Fatalf("claude args=%v model=%q, want args=%v model=opus", args, model, wantClaude)
+	}
+
+	// Agy executor execute
+	agy, err := NewRunner("agy", cfg.Agents["agy"])
+	if err != nil {
+		t.Fatalf("agy runner: %v", err)
+	}
+	args, model, err = agy.BuildArgs(Request{
+		Role:    RoleExecutor,
+		Mode:    ModeExecute,
+		AddDirs: []string{"/repo/a"},
+	})
+	if err != nil {
+		t.Fatalf("agy BuildArgs: %v", err)
+	}
+	wantAgy := []string{
+		"-p", "--stream-json",
+		"--model", "hydrogen",
+		"--apply",
+		"--workspace", "/repo/a",
+	}
+	if model != "hydrogen" || !reflect.DeepEqual(args, wantAgy) {
+		t.Fatalf("agy args=%v model=%q, want args=%v model=hydrogen", args, model, wantAgy)
+	}
+
+	// Codex default mode (must default to read_only for safety)
+	codex, err := NewRunner("codex", cfg.Agents["codex"])
+	if err != nil {
+		t.Fatalf("codex runner: %v", err)
+	}
+	args, model, err = codex.BuildArgs(Request{
+		Role: RoleOrchestrator,
+	})
+	if err != nil {
+		t.Fatalf("codex BuildArgs: %v", err)
+	}
+	wantCodex := []string{
+		"exec", "--json",
+		"-m", "gpt-astra",
+		"--sandbox", "read-only",
+	}
+	if model != "gpt-astra" || !reflect.DeepEqual(args, wantCodex) {
+		t.Fatalf("codex args=%v model=%q, want args=%v model=gpt-astra", args, model, wantCodex)
+	}
+}
+
+func TestStreamingJSONAndPlainFallback(t *testing.T) {
+	r := newFakeRunner(t, "stream-json")
+
+	// 1. Claude stream-json
+	evCh, resCh := r.Run(context.Background(), Request{
+		Prompt: "hi",
+		Env:    fakeEnv("stream-json"),
+	})
+	var sawTool, sawStderr bool
+	for ev := range evCh {
+		if ev.Type == EventTool {
+			sawTool = true
+		}
+		if ev.Type == EventStderr {
+			sawStderr = true
+		}
+	}
+	res := <-resCh
+	if res.Err != nil {
+		t.Fatalf("stream-json err: %v", res.Err)
+	}
+	if res.Output != "Hello KODA" {
+		t.Fatalf("expected non-duplicated output 'Hello KODA', got %q", res.Output)
+	}
+	if !sawTool || !sawStderr {
+		t.Fatalf("expected tool and stderr events: sawTool=%v sawStderr=%v", sawTool, sawStderr)
+	}
+
+	// 2. Codex JSONL
+	evCh, resCh = r.Run(context.Background(), Request{
+		Prompt: "hi",
+		Env:    fakeEnv("codex-json"),
+	})
+	for range evCh {
+	}
+	res = <-resCh
+	if res.Err != nil || !strings.Contains(res.Output, "Codex reply line") {
+		t.Fatalf("codex-json unexpected result: output=%q err=%v", res.Output, res.Err)
+	}
+
+	// 3. Plain-text fallback
+	evCh, resCh = r.Run(context.Background(), Request{
+		Prompt: "hi",
+		Env:    fakeEnv("plain"),
+	})
+	for range evCh {
+	}
+	res = <-resCh
+	if res.Err != nil || strings.TrimSpace(res.Output) != "Plain line 1\nPlain line 2" {
+		t.Fatalf("plain fallback unexpected result: output=%q err=%v", res.Output, res.Err)
+	}
+}
+
+func TestTimeoutAndCancelKillProcessGroupNoOrphans(t *testing.T) {
+	t.Run("timeout", func(t *testing.T) {
+		pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
+		r := newFakeRunner(t, "sleep-with-child")
+		evCh, resCh := r.Run(context.Background(), Request{
+			Timeout: 1500 * time.Millisecond,
+			Env:     fakeEnv("sleep-with-child", "FAKE_CHILD_PID_FILE="+pidFile),
+		})
+		for range evCh {
+		}
+		res := <-resCh
+		if !res.TimedOut || !errors.Is(res.Err, context.DeadlineExceeded) {
+			t.Fatalf("expected timeout error, got timedOut=%v err=%v", res.TimedOut, res.Err)
+		}
+		assertGrandchildDead(t, pidFile)
+	})
+
+	t.Run("cancel", func(t *testing.T) {
+		pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
+		r := newFakeRunner(t, "sleep-with-child")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		evCh, resCh := r.Run(ctx, Request{
+			Env: fakeEnv("sleep-with-child", "FAKE_CHILD_PID_FILE="+pidFile),
+		})
+		// Wait until child emits "started" so grandchild is definitely spawned.
+		for ev := range evCh {
+			if ev.Type == EventText && strings.Contains(ev.Text, "started") {
+				cancel()
+			}
+		}
+		res := <-resCh
+		if !res.Cancelled || !errors.Is(res.Err, context.Canceled) {
+			t.Fatalf("expected cancel error, got cancelled=%v err=%v", res.Cancelled, res.Err)
+		}
+		assertGrandchildDead(t, pidFile)
+	})
+}
+
+func assertGrandchildDead(t *testing.T, pidFile string) {
+	t.Helper()
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		// If timeout hit before grandchild wrote its PID, nothing orphaned.
+		return
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return
+	}
+
+	// Give the OS a brief moment to reap the killed process.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !isProcessAlive(pid) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("orphan grandchild process %d is still alive after killProcGroup", pid)
+}
+
+func isProcessAlive(pid int) bool {
+	if runtime.GOOS == "windows" {
+		out, err := exec.Command("tasklist", "/FI", fmt.Sprintf("PID eq %d", pid), "/NH").Output()
+		if err != nil {
+			return false
+		}
+		return strings.Contains(string(out), strconv.Itoa(pid))
+	}
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(out), strconv.Itoa(pid))
+}
+
+func TestRunJSONRepairRetryAndCap(t *testing.T) {
+	// 1. Succeeds on 1st repair retry (attempt 2).
+	counterFile := filepath.Join(t.TempDir(), "counter.txt")
+	r := newFakeRunner(t, "repair-json")
+
+	parsed, _, err := RunJSON(
+		context.Background(),
+		r,
+		Request{
+			Prompt: "initial prompt",
+			Mode:   ModeReadOnly,
+			Env:    fakeEnv("repair-json", "FAKE_COUNTER_FILE="+counterFile),
+		},
+		(*contracts.QuestionsReport).Validate,
+		JSONRunOptions{MaxRepairRetries: 2},
+	)
+	if err != nil {
+		t.Fatalf("RunJSON repair should succeed: %v", err)
+	}
+	if parsed.Status != "ready_for_spec" || parsed.RunID != "2026-11-28_01-test" {
+		t.Fatalf("unexpected parsed contract: %+v", parsed)
+	}
+	countBytes, _ := os.ReadFile(counterFile)
+	if strings.TrimSpace(string(countBytes)) != "2" {
+		t.Fatalf("expected 2 total calls (1 initial + 1 repair), got %s", strings.TrimSpace(string(countBytes)))
+	}
+
+	// 2. Always malformed -> hard cap at 1 initial + 2 repairs = 3 calls even if caller passes 99.
+	counterFail := filepath.Join(t.TempDir(), "counter_fail.txt")
+	_, _, err = RunJSON(
+		context.Background(),
+		r,
+		Request{
+			Prompt: "initial prompt",
+			Mode:   ModeReadOnly,
+			Env:    fakeEnv("repair-json", "FAKE_COUNTER_FILE="+counterFail, "FAKE_FAIL_ALWAYS=1"),
+		},
+		(*contracts.QuestionsReport).Validate,
+		JSONRunOptions{MaxRepairRetries: 99},
+	)
+	if err == nil {
+		t.Fatal("expected error when JSON remains malformed after max repair retries")
+	}
+	countBytes, _ = os.ReadFile(counterFail)
+	if strings.TrimSpace(string(countBytes)) != "3" {
+		t.Fatalf("expected hard cap of 3 total calls (1 + max 2 repairs), got %s", strings.TrimSpace(string(countBytes)))
+	}
+}
+
+// TestRealCLIReadOnly executes a real read-only -p invocation when KODA_REAL_AGENT_TEST=1.
+func TestRealCLIReadOnly(t *testing.T) {
+	if os.Getenv("KODA_REAL_AGENT_TEST") != "1" {
+		t.Skip("set KODA_REAL_AGENT_TEST=1 to run live read-only -p integration test")
+	}
+
+	home := filepath.Join(t.TempDir(), ".koda")
+	if _, err := config.InitHome(home, false); err != nil {
+		t.Fatalf("InitHome: %v", err)
+	}
+	cfg, err := config.LoadConfig(filepath.Join(home, "config.yaml"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+
+	agentName := os.Getenv("KODA_REAL_AGENT")
+	if agentName == "" {
+		agentName = "claude"
+	}
+	agCfg, ok := cfg.Agents[agentName]
+	if !ok {
+		t.Fatalf("unknown agent %q", agentName)
+	}
+
+	runner, err := NewRunner(agentName, agCfg)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	if _, err := runner.CheckBinary(); err != nil {
+		t.Skipf("binary for %s not found: %v", agentName, err)
+	}
+
+	evCh, resCh := runner.Run(context.Background(), Request{
+		Prompt:  "Reply with exactly the single word: PONG",
+		Role:    RoleExecutor,
+		Mode:    ModeReadOnly,
+		Timeout: 45 * time.Second,
+	})
+	for range evCh {
+	}
+	res := <-resCh
+	if res.Err != nil {
+		t.Fatalf("real CLI read-only run failed: err=%v stderr=%s", res.Err, res.Stderr)
+	}
+	if !strings.Contains(strings.ToUpper(res.Output), "PONG") {
+		t.Fatalf("expected PONG in output, got: %q", res.Output)
+	}
+}
