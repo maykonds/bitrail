@@ -19,6 +19,7 @@ import (
 	"koda/internal/orchestrator"
 	"koda/internal/preflight"
 	"koda/internal/store"
+	"koda/internal/tui"
 )
 
 func main() {
@@ -30,11 +31,12 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		printUsage()
-		return nil
+		return runTUI(nil)
 	}
 
 	switch args[0] {
+	case "tui":
+		return runTUI(args[1:])
 	case "init":
 		return runInit(args[1:])
 	case "preflight":
@@ -47,7 +49,10 @@ func run(args []string) error {
 		printUsage()
 		return nil
 	default:
-		return fmt.Errorf("unknown subcommand %q (available: init, preflight, run, init-repo)", args[0])
+		if strings.HasPrefix(args[0], "-") {
+			return runTUI(args)
+		}
+		return fmt.Errorf("unknown subcommand %q (available: tui, init, preflight, run, init-repo)", args[0])
 	}
 }
 
@@ -55,6 +60,10 @@ func printUsage() {
 	fmt.Println(`KODA — Knowledge-Oriented Dev Agent
 
 Usage:
+  koda [--home <dir>]
+  koda tui [--home <dir>]
+      Launch the interactive Bubble Tea TUI (lazygit/lazydocker style).
+
   koda init [--force] [--home <dir>]
       Initialize ~/.koda with default config.yaml, projects.yaml, PR template, and skills.
 
@@ -66,6 +75,35 @@ Usage:
 
   koda init-repo [--home <dir>] [--agent <name>] [--force] <project>
       Analyze an existing registered project in read-only mode and generate AGENTS.md + .koda/ baseline.`)
+}
+
+func runTUI(args []string) error {
+	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
+	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	homeDir, err := resolveHome(*homeFlag)
+	if err != nil {
+		return err
+	}
+
+	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
+	if err != nil {
+		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+	}
+	pf, err := config.LoadProjects(filepath.Join(homeDir, "projects.yaml"))
+	if err != nil {
+		return fmt.Errorf("load projects: %w", err)
+	}
+
+	return tui.Run(tui.Options{
+		HomeDir:      homeDir,
+		Config:       cfg,
+		ProjectsFile: pf,
+		Store:        store.New(homeDir),
+	})
 }
 
 func resolveHome(flagHome string) (string, error) {
