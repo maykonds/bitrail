@@ -12,11 +12,8 @@ import (
 // Atelier Noir palette constants (TrueColor hex, inspired by Charm Crush / OpenCode / Linear).
 const (
 	ColorBG         = lipgloss.Color("#0D0F14")
-	ColorSidebarBG  = lipgloss.Color("#0F1219")
-	ColorPipelineBG = lipgloss.Color("#10131B")
 	ColorSurface    = lipgloss.Color("#151924")
 	ColorSurfaceAlt = lipgloss.Color("#1C2130")
-	ColorFooterBG   = lipgloss.Color("#0A0C10")
 	ColorHairline   = lipgloss.Color("#3A4259")
 	ColorHairlineLo = lipgloss.Color("#272E42")
 	ColorText       = lipgloss.Color("#E5E9F5")
@@ -36,8 +33,6 @@ const (
 	ColorDarkText   = lipgloss.Color("#0D0F14")
 	ColorKeycap     = lipgloss.Color("#252B3C")
 	ColorKeycapFG   = lipgloss.Color("#F1F4FB")
-	ColorPillBorder = lipgloss.Color("#293048")
-	ColorChipFG     = lipgloss.Color("#C7D2FE")
 
 	// Content sections inside bordered panes are painted on the pane background (Painéis layout).
 	ColorCard    = ColorBG
@@ -46,50 +41,17 @@ const (
 
 // Theme holds the lipgloss styles shared across all KODA TUI panes and modals (Atelier Noir).
 type Theme struct {
-	Header        lipgloss.Style
-	HeaderBrand   lipgloss.Style
-	HeaderMeta    lipgloss.Style
-	HeaderPill    lipgloss.Style
-	HeaderModeRO  lipgloss.Style
-	HeaderModeWT  lipgloss.Style
-	HeaderCmdHint lipgloss.Style
-	HeaderSep     lipgloss.Style
+	FooterKey lipgloss.Style
 
-	PipelineBar         lipgloss.Style
-	PipelineDone        lipgloss.Style
-	PipelineCurrent     lipgloss.Style
-	PipelineCurrentWarn lipgloss.Style
-	PipelineCurrentErr  lipgloss.Style
-	PipelinePending     lipgloss.Style
-	PipelineSep         lipgloss.Style
-
-	Footer     lipgloss.Style
-	FooterKey  lipgloss.Style
-	FooterDesc lipgloss.Style
-
-	PaneActive     lipgloss.Style
-	PaneInactive   lipgloss.Style
-	SidebarSection lipgloss.Style
-	SidebarLast    lipgloss.Style
-	RightFrame     lipgloss.Style
-	PaneTitle      lipgloss.Style
 	PaneTitleFocus lipgloss.Style
 
 	ItemSelected lipgloss.Style
 	ItemNormal   lipgloss.Style
 	ItemMuted    lipgloss.Style
 	AccentBar    lipgloss.Style
-	AccentBarDim lipgloss.Style
 
-	TabActive   lipgloss.Style
-	TabInactive lipgloss.Style
-	TabDot      lipgloss.Style
-
-	BadgeOK    lipgloss.Style
-	BadgeWarn  lipgloss.Style
-	BadgeErr   lipgloss.Style
-	BadgeRun   lipgloss.Style
-	BadgeMuted lipgloss.Style
+	BadgeWarn lipgloss.Style
+	BadgeRun  lipgloss.Style
 
 	PillOK    lipgloss.Style
 	PillWarn  lipgloss.Style
@@ -97,26 +59,14 @@ type Theme struct {
 	PillRun   lipgloss.Style
 	PillMuted lipgloss.Style
 
-	Card      lipgloss.Style
-	CardErr   lipgloss.Style
-	CardTitle lipgloss.Style
-	Divider   lipgloss.Style
-
-	ActionBar        lipgloss.Style
-	ActivityBanner   lipgloss.Style
-	CheckpointBanner lipgloss.Style
-	WarnBanner       lipgloss.Style
+	Divider lipgloss.Style
 
 	StepperDone    lipgloss.Style
 	StepperCurrent lipgloss.Style
 	StepperPending lipgloss.Style
 
-	ProgressFilled lipgloss.Style
-	ProgressEmpty  lipgloss.Style
-
-	ModalBox    lipgloss.Style
-	ErrorText   lipgloss.Style
-	SuccessText lipgloss.Style
+	ModalBox  lipgloss.Style
+	ErrorText lipgloss.Style
 
 	LogTimestamp lipgloss.Style
 	LogPhase     lipgloss.Style
@@ -128,104 +78,10 @@ type Theme struct {
 // DefaultTheme returns the Atelier Noir TrueColor palette for KODA TUI.
 func DefaultTheme() Theme {
 	return Theme{
-		Header: lipgloss.NewStyle().
-			Foreground(ColorText).
-			Background(ColorSurface),
-		HeaderBrand: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorAccent).
-			Background(ColorSurface),
-		HeaderMeta: lipgloss.NewStyle().
-			Foreground(ColorSubtext).
-			Background(ColorSurface),
-		HeaderPill: lipgloss.NewStyle().
-			Foreground(ColorText).
-			Background(ColorSurfaceAlt).
-			Padding(0, 1),
-		HeaderModeRO: lipgloss.NewStyle().
-			Foreground(ColorSubtext).
-			Background(ColorSurfaceAlt).
-			Padding(0, 1),
-		HeaderModeWT: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorInfo).
-			Background(ColorInfoSoft).
-			Padding(0, 1),
-		HeaderCmdHint: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorAccent).
-			Background(ColorSurfaceAlt).
-			Padding(0, 1),
-		HeaderSep: lipgloss.NewStyle().
-			Foreground(ColorHairline).
-			Background(ColorSurface),
-
-		PipelineBar: lipgloss.NewStyle().
-			Foreground(ColorMuted).
-			Background(ColorPipelineBG).
-			Border(lipgloss.NormalBorder(), false, false, true, false).
-			BorderForeground(ColorHairline),
-		PipelineDone: lipgloss.NewStyle().
-			Foreground(ColorOK).
-			Background(ColorPipelineBG),
-		PipelineCurrent: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorDarkText).
-			Background(ColorAccent).
-			Padding(0, 1),
-		PipelineCurrentWarn: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorDarkText).
-			Background(ColorWarn).
-			Padding(0, 1),
-		PipelineCurrentErr: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorDarkText).
-			Background(ColorErr).
-			Padding(0, 1),
-		PipelinePending: lipgloss.NewStyle().
-			Foreground(ColorDim).
-			Background(ColorPipelineBG),
-		PipelineSep: lipgloss.NewStyle().
-			Foreground(ColorHairline).
-			Background(ColorPipelineBG),
-
-		Footer: lipgloss.NewStyle().
-			Foreground(ColorMuted).
-			Background(ColorFooterBG),
 		FooterKey: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(ColorAccent),
-		FooterDesc: lipgloss.NewStyle().
-			Foreground(ColorSubtext),
 
-		PaneActive: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorAccent).
-			Padding(0, 1),
-		PaneInactive: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorHairline).
-			Padding(0, 1),
-		SidebarSection: lipgloss.NewStyle().
-			Background(ColorSidebarBG).
-			Border(lipgloss.NormalBorder(), false, true, true, false).
-			BorderForeground(ColorHairline).
-			BorderBackground(ColorSidebarBG).
-			Padding(1, 1, 0, 1),
-		SidebarLast: lipgloss.NewStyle().
-			Background(ColorSidebarBG).
-			Border(lipgloss.NormalBorder(), false, true, false, false).
-			BorderForeground(ColorHairline).
-			BorderBackground(ColorSidebarBG).
-			Padding(1, 1, 0, 1),
-		RightFrame: lipgloss.NewStyle().
-			Background(ColorBG).
-			Padding(0, 2),
-		PaneTitle: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorMuted).
-			Background(ColorSidebarBG),
 		PaneTitleFocus: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(ColorAccent),
@@ -241,43 +97,13 @@ func DefaultTheme() Theme {
 		AccentBar: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(ColorAccent),
-		AccentBarDim: lipgloss.NewStyle().
-			Foreground(ColorDim),
 
-		TabActive: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorText).
-			Background(ColorBG).
-			Border(lipgloss.NormalBorder(), false, false, true, false).
-			BorderForeground(ColorAccent).
-			BorderBackground(ColorBG).
-			Padding(0, 1),
-		TabInactive: lipgloss.NewStyle().
-			Foreground(ColorMuted).
-			Background(ColorBG).
-			Border(lipgloss.NormalBorder(), false, false, true, false).
-			BorderForeground(ColorHairline).
-			BorderBackground(ColorBG).
-			Padding(0, 1),
-		TabDot: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorWarn).
-			Background(ColorBG),
-
-		BadgeOK: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorOK),
 		BadgeWarn: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(ColorWarn),
-		BadgeErr: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorErr),
 		BadgeRun: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(ColorInfo),
-		BadgeMuted: lipgloss.NewStyle().
-			Foreground(ColorMuted),
 
 		PillOK: lipgloss.NewStyle().
 			Bold(true).
@@ -304,46 +130,8 @@ func DefaultTheme() Theme {
 			Background(ColorSurfaceAlt).
 			Padding(0, 1),
 
-		Card: lipgloss.NewStyle().
-			Background(ColorSurface).
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorHairline).
-			BorderBackground(ColorBG).
-			Padding(0, 2),
-		CardErr: lipgloss.NewStyle().
-			Background(ColorErrSoft).
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorErr).
-			BorderBackground(ColorBG).
-			Padding(0, 2),
-		CardTitle: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorAccent),
 		Divider: lipgloss.NewStyle().
 			Foreground(ColorHairline),
-
-		ActionBar: lipgloss.NewStyle().
-			Background(ColorSurface).
-			Border(lipgloss.NormalBorder(), true, false, false, false).
-			BorderForeground(ColorHairline).
-			BorderBackground(ColorBG).
-			Foreground(ColorText).
-			Padding(0, 1),
-		ActivityBanner: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorText).
-			Background(ColorAccentSoft).
-			Padding(0, 1),
-		CheckpointBanner: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorDarkText).
-			Background(ColorWarn).
-			Padding(0, 1),
-		WarnBanner: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorDarkText).
-			Background(lipgloss.Color("#F59E0B")).
-			Padding(0, 1),
 
 		StepperDone: lipgloss.NewStyle().
 			Bold(true).
@@ -360,11 +148,6 @@ func DefaultTheme() Theme {
 			Background(ColorSurfaceAlt).
 			Padding(0, 1),
 
-		ProgressFilled: lipgloss.NewStyle().
-			Foreground(ColorAccent),
-		ProgressEmpty: lipgloss.NewStyle().
-			Foreground(ColorDim),
-
 		ModalBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(ColorAccent).
@@ -374,9 +157,6 @@ func DefaultTheme() Theme {
 		ErrorText: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(ColorErr),
-		SuccessText: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorOK),
 
 		LogTimestamp: lipgloss.NewStyle().
 			Foreground(ColorDim),

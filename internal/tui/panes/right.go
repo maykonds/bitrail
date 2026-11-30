@@ -2,6 +2,7 @@ package panes
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -416,143 +417,23 @@ func (p *RightPane) IsTyping() bool {
 // HandleInput processes key events when the right pane is focused (or in an active text input).
 // Returns (handled, cmd, submitAction) where submitAction is one of "", "answers", "spec_approve", "spec_revise", "spec_cancel", "delivery", "resume".
 func (p *RightPane) HandleInput(msg tea.KeyMsg) (bool, tea.Cmd, string) {
+	key := msg.String()
 	// 1. Revision feedback input mode
 	if p.RevisingSpec {
-		switch msg.String() {
-		case "esc":
-			p.RevisingSpec = false
-			p.RevisionInput.Blur()
-			return true, nil, ""
-		case "enter":
-			p.RevisingSpec = false
-			p.RevisionInput.Blur()
-			return true, nil, "spec_revise"
-		default:
-			var cmd tea.Cmd
-			p.RevisionInput, cmd = p.RevisionInput.Update(msg)
-			return true, cmd, ""
-		}
+		return p.handleRevisionInput(msg)
 	}
-
 	// 2. Questions interactive form
 	if p.ActiveTab == TabQuestions && p.QuestionsActive && len(p.Drafts) > 0 {
-		d := &p.Drafts[p.QuestionIdx]
 		if p.EditingNote {
-			switch msg.String() {
-			case "esc":
-				p.EditingNote = false
-				p.pendingSubmitWarn = ""
-				d.CustomInput.Blur()
-				return true, nil, ""
-			case "ctrl+s":
-				p.EditingNote = false
-				d.CustomInput.Blur()
-				return p.trySubmitAnswers()
-			case "tab":
-				p.EditingNote = false
-				p.pendingSubmitWarn = ""
-				d.Confirmed = true
-				d.CustomInput.Blur()
-				p.moveQuestion(1)
-				return true, nil, ""
-			case "enter":
-				p.EditingNote = false
-				p.pendingSubmitWarn = ""
-				d.Confirmed = true
-				d.CustomInput.Blur()
-				if d.Question.Type == "free_text" && p.QuestionIdx < len(p.Drafts)-1 {
-					p.moveQuestion(1)
-				}
-				return true, nil, ""
-			default:
-				p.pendingSubmitWarn = ""
-				var cmd tea.Cmd
-				d.CustomInput, cmd = d.CustomInput.Update(msg)
-				return true, cmd, ""
-			}
+			return p.handleNoteInput(msg)
 		}
-
-		switch msg.String() {
-		case "ctrl+s":
-			return p.trySubmitAnswers()
-		case "tab", "right", "l":
-			p.pendingSubmitWarn = ""
-			p.moveQuestion(1)
-			return true, nil, ""
-		case "shift+tab", "left", "h":
-			p.pendingSubmitWarn = ""
-			p.moveQuestion(-1)
-			return true, nil, ""
-		case "up", "k":
-			p.pendingSubmitWarn = ""
-			if len(d.Question.Options) > 0 {
-				d.OptionCursor = Clamp(d.OptionCursor-1, 0, len(d.Question.Options)-1)
-			}
-			return true, nil, ""
-		case "down", "j":
-			p.pendingSubmitWarn = ""
-			if len(d.Question.Options) > 0 {
-				d.OptionCursor = Clamp(d.OptionCursor+1, 0, len(d.Question.Options)-1)
-			}
-			return true, nil, ""
-		case "pgup", "ctrl+u":
-			p.Viewport.HalfPageUp()
-			return true, nil, ""
-		case "pgdown", "ctrl+d":
-			p.Viewport.HalfPageDown()
-			return true, nil, ""
-		case " ":
-			p.pendingSubmitWarn = ""
-			if d.Question.Type == "free_text" {
-				p.EditingNote = true
-				d.CustomInput.Focus()
-				return true, nil, ""
-			}
-			if len(d.Question.Options) > 0 {
-				if d.Question.Type == "single_choice" {
-					for k := range d.SelectedOptions {
-						delete(d.SelectedOptions, k)
-					}
-					d.SelectedOptions[d.OptionCursor] = true
-				} else {
-					d.SelectedOptions[d.OptionCursor] = !d.SelectedOptions[d.OptionCursor]
-				}
-				d.Confirmed = true
-			}
-			return true, nil, ""
-		case "enter":
-			p.pendingSubmitWarn = ""
-			if d.Question.Type == "free_text" {
-				p.EditingNote = true
-				d.CustomInput.Focus()
-				return true, nil, ""
-			}
-			if len(d.Question.Options) > 0 {
-				if d.Question.Type == "single_choice" {
-					for k := range d.SelectedOptions {
-						delete(d.SelectedOptions, k)
-					}
-					d.SelectedOptions[d.OptionCursor] = true
-				} else if len(d.SelectedOptions) == 0 {
-					d.SelectedOptions[d.OptionCursor] = true
-				}
-			}
-			d.Confirmed = true
-			if p.QuestionIdx < len(p.Drafts)-1 {
-				p.moveQuestion(1)
-			}
-			return true, nil, ""
-		case "e":
-			p.pendingSubmitWarn = ""
-			p.EditingNote = true
-			d.CustomInput.Focus()
-			return true, nil, ""
+		if handled, cmd, action := p.handleQuestionsKey(key); handled {
+			return handled, cmd, action
 		}
 	}
-
 	// 3. Spec approval actions
 	if p.ActiveTab == TabSpec && p.SpecApprovalActive {
-		switch msg.String() {
+		switch key {
 		case "a":
 			return true, nil, "spec_approve"
 		case "r":
@@ -564,10 +445,9 @@ func (p *RightPane) HandleInput(msg tea.KeyMsg) (bool, tea.Cmd, string) {
 			return true, nil, "spec_cancel"
 		}
 	}
-
 	// 4. Delivery approval selector
 	if p.ActiveTab == TabDiffPR && p.DeliveryApprovalActive {
-		switch msg.String() {
+		switch key {
 		case "up", "k":
 			p.DeliveryIdx = Clamp(p.DeliveryIdx-1, 0, len(DeliveryStrategies)-1)
 			return true, nil, ""
@@ -578,47 +458,172 @@ func (p *RightPane) HandleInput(msg tea.KeyMsg) (bool, tea.Cmd, string) {
 			return true, nil, "delivery"
 		}
 	}
-
 	// 4.5. Resume interrupted/failed demand when idle
-	if p.CanResume && !p.QuestionsActive && !p.SpecApprovalActive && !p.DeliveryApprovalActive {
-		if msg.String() == "r" {
-			return true, nil, "resume"
-		}
+	if key == "r" && p.CanResume && !p.QuestionsActive && !p.SpecApprovalActive && !p.DeliveryApprovalActive {
+		return true, nil, "resume"
 	}
-
 	// 5. Default viewport scrolling (vertical + horizontal)
+	return p.handleScrollKey(key)
+}
+
+func (p *RightPane) handleRevisionInput(msg tea.KeyMsg) (bool, tea.Cmd, string) {
 	switch msg.String() {
+	case "esc":
+		p.RevisingSpec = false
+		p.RevisionInput.Blur()
+		return true, nil, ""
+	case "enter":
+		p.RevisingSpec = false
+		p.RevisionInput.Blur()
+		return true, nil, "spec_revise"
+	default:
+		var cmd tea.Cmd
+		p.RevisionInput, cmd = p.RevisionInput.Update(msg)
+		return true, cmd, ""
+	}
+}
+
+// handleNoteInput routes keys while the free-text note of the current question is focused.
+func (p *RightPane) handleNoteInput(msg tea.KeyMsg) (bool, tea.Cmd, string) {
+	d := &p.Drafts[p.QuestionIdx]
+	switch msg.String() {
+	case "esc":
+		p.EditingNote = false
+		p.pendingSubmitWarn = ""
+		d.CustomInput.Blur()
+		return true, nil, ""
+	case "ctrl+s":
+		p.EditingNote = false
+		d.CustomInput.Blur()
+		return p.trySubmitAnswers()
+	case "tab":
+		p.EditingNote = false
+		p.pendingSubmitWarn = ""
+		d.Confirmed = true
+		d.CustomInput.Blur()
+		p.moveQuestion(1)
+		return true, nil, ""
+	case "enter":
+		p.EditingNote = false
+		p.pendingSubmitWarn = ""
+		d.Confirmed = true
+		d.CustomInput.Blur()
+		if d.Question.Type == "free_text" && p.QuestionIdx < len(p.Drafts)-1 {
+			p.moveQuestion(1)
+		}
+		return true, nil, ""
+	default:
+		p.pendingSubmitWarn = ""
+		var cmd tea.Cmd
+		d.CustomInput, cmd = d.CustomInput.Update(msg)
+		return true, cmd, ""
+	}
+}
+
+// handleQuestionsKey handles navigation and option selection of the questions form.
+func (p *RightPane) handleQuestionsKey(key string) (bool, tea.Cmd, string) {
+	d := &p.Drafts[p.QuestionIdx]
+	switch key {
+	case "ctrl+s":
+		return p.trySubmitAnswers()
+	case "tab", "right", "l":
+		p.pendingSubmitWarn = ""
+		p.moveQuestion(1)
+	case "shift+tab", "left", "h":
+		p.pendingSubmitWarn = ""
+		p.moveQuestion(-1)
+	case "up", "k":
+		p.pendingSubmitWarn = ""
+		if len(d.Question.Options) > 0 {
+			d.OptionCursor = Clamp(d.OptionCursor-1, 0, len(d.Question.Options)-1)
+		}
+	case "down", "j":
+		p.pendingSubmitWarn = ""
+		if len(d.Question.Options) > 0 {
+			d.OptionCursor = Clamp(d.OptionCursor+1, 0, len(d.Question.Options)-1)
+		}
+	case "pgup", "ctrl+u":
+		p.Viewport.HalfPageUp()
+	case "pgdown", "ctrl+d":
+		p.Viewport.HalfPageDown()
+	case " ":
+		p.pendingSubmitWarn = ""
+		if d.Question.Type == "free_text" {
+			p.startNote(d)
+			return true, nil, ""
+		}
+		if len(d.Question.Options) > 0 {
+			selectOption(d, true)
+			d.Confirmed = true
+		}
+	case "enter":
+		p.pendingSubmitWarn = ""
+		if d.Question.Type == "free_text" {
+			p.startNote(d)
+			return true, nil, ""
+		}
+		if len(d.Question.Options) > 0 {
+			selectOption(d, false)
+		}
+		d.Confirmed = true
+		if p.QuestionIdx < len(p.Drafts)-1 {
+			p.moveQuestion(1)
+		}
+	case "e":
+		p.pendingSubmitWarn = ""
+		p.startNote(d)
+	default:
+		return false, nil, ""
+	}
+	return true, nil, ""
+}
+
+func (p *RightPane) startNote(d *QuestionDraft) {
+	p.EditingNote = true
+	d.CustomInput.Focus()
+}
+
+// selectOption applies the cursor option: single_choice always selects it exclusively;
+// multi_choice toggles it (space) or, on enter, selects it only when nothing is selected yet.
+func selectOption(d *QuestionDraft, toggle bool) {
+	if d.Question.Type == "single_choice" {
+		clear(d.SelectedOptions)
+		d.SelectedOptions[d.OptionCursor] = true
+		return
+	}
+	if toggle {
+		d.SelectedOptions[d.OptionCursor] = !d.SelectedOptions[d.OptionCursor]
+	} else if len(d.SelectedOptions) == 0 {
+		d.SelectedOptions[d.OptionCursor] = true
+	}
+}
+
+func (p *RightPane) handleScrollKey(key string) (bool, tea.Cmd, string) {
+	switch key {
 	case "up", "k":
 		p.Viewport.ScrollUp(1)
-		return true, nil, ""
 	case "down", "j":
 		p.Viewport.ScrollDown(1)
-		return true, nil, ""
 	case "left", "h":
 		before := p.Viewport.View()
 		p.Viewport.ScrollLeft(4)
-		if msg.String() == "h" && p.Viewport.View() == before {
+		if key == "h" && p.Viewport.View() == before {
 			return false, nil, ""
 		}
-		return true, nil, ""
 	case "right", "l":
 		p.Viewport.ScrollRight(4)
-		return true, nil, ""
 	case "pgup", "ctrl+u":
 		p.Viewport.HalfPageUp()
-		return true, nil, ""
 	case "pgdown", "ctrl+d":
 		p.Viewport.HalfPageDown()
-		return true, nil, ""
 	case "g":
 		p.Viewport.GotoTop()
-		return true, nil, ""
 	case "G":
 		p.Viewport.GotoBottom()
-		return true, nil, ""
+	default:
+		return false, nil, ""
 	}
-
-	return false, nil, ""
+	return true, nil, ""
 }
 
 func (p *RightPane) trySubmitAnswers() (bool, tea.Cmd, string) {
@@ -983,101 +988,6 @@ func (p *RightPane) renderSummaryContent(wrapW int) string {
 	))
 
 	// 3. Dual Gate Scorecard & Artefatos Versionados (2-column grid on wide terminals!)
-	padRows := func(lines []string, n, iw int) []string {
-		for len(lines) < n {
-			lines = append(lines, StyleOnBG(bg, bg, false).Width(iw).Render(""))
-		}
-		return lines
-	}
-
-	renderDualGateCard := func(w, minRows int) string {
-		iw := maxInt(12, w-2)
-		var gLines []string
-
-		if p.Artifacts.Gate1 != nil {
-			g := p.Artifacts.Gate1
-			stPill := t.PillOK.Render("✓ PASS")
-			if !g.Passed {
-				stPill = t.PillErr.Render("✗ FAIL")
-			}
-			gLines = append(gLines, alignOnBG(
-				StyleOnBG(ColorText, bg, false).Render(fmt.Sprintf("Gate 1 (pass %d)", g.Pass)),
-				stPill, iw, bg,
-			))
-			gLines = append(gLines, renderWrappedLinesOnBG(
-				fmt.Sprintf("checks: %d · scope_violations: %d", len(g.ProjectChecks), len(g.ScopeViolations)),
-				iw, ColorMuted, bg, false,
-			))
-		} else {
-			gLines = append(gLines, alignOnBG(
-				StyleOnBG(ColorSubtext, bg, false).Render("Gate 1 (Checks + Scope)"),
-				t.PillMuted.Render("○ WAIT"), iw, bg,
-			))
-		}
-
-		gLines = append(gLines, StyleOnBG(ColorCard, bg, false).Width(iw).Render(""))
-
-		if p.Artifacts.Review != nil {
-			r := p.Artifacts.Review
-			vPill := t.PillOK.Render("✓ APPROVE")
-			if r.Verdict != "approve" {
-				vPill = t.PillErr.Render("✗ " + strings.ToUpper(r.Verdict))
-			}
-			gLines = append(gLines, alignOnBG(
-				StyleOnBG(ColorText, bg, false).Render(fmt.Sprintf("Blind Critic (pass %d)", r.Pass)),
-				vPill, iw, bg,
-			))
-			gLines = append(gLines, renderWrappedLinesOnBG(
-				fmt.Sprintf("defects apontados: %d", len(r.Defects)),
-				iw, ColorMuted, bg, false,
-			))
-		} else {
-			gLines = append(gLines, alignOnBG(
-				StyleOnBG(ColorSubtext, bg, false).Render("Blind Critic"),
-				t.PillMuted.Render("○ WAIT"), iw, bg,
-			))
-		}
-
-		gLines = padRows(gLines, minRows, iw)
-		return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render("DUAL GATE VERIFICATION"), "", strings.Join(gLines, "\n"), false)
-	}
-
-	renderArtifactsCard := func(w, minRows int) string {
-		iw := maxInt(12, w-2)
-		artEntries := []struct {
-			name  string
-			ready bool
-		}{
-			{"01-context.md", strings.TrimSpace(p.Artifacts.ContextMD) != ""},
-			{"02-discovery.md", strings.TrimSpace(p.Artifacts.DiscoveryMD) != ""},
-			{"03-questions.json", p.Artifacts.Questions != nil},
-			{"05-spec.md", strings.TrimSpace(p.Artifacts.SpecMD) != ""},
-			{"06-gate1.json", p.Artifacts.Gate1 != nil},
-			{"07-review.json", p.Artifacts.Review != nil},
-			{"08-consolidation.json", p.Artifacts.Consolidation != nil},
-			{"09-delivery.json", p.Artifacts.Delivery != nil},
-		}
-		var rows []string
-		for i := 0; i < len(artEntries); i += 2 {
-			a := artEntries[i]
-			b := artEntries[i+1]
-			fmtEntry := func(name string, ready bool) string {
-				if ready {
-					return StyleOnBG(ColorOK, bg, true).Render("✓ ") + StyleOnBG(ColorText, bg, false).Render(name)
-				}
-				return StyleOnBG(ColorDim, bg, false).Render("○ " + name)
-			}
-			const colW = 25 // fits "✓ 08-consolidation.json" + gutter
-			if iw < colW+18 {
-				rows = append(rows, alignOnBG(fmtEntry(a.name, a.ready), "", iw, bg), alignOnBG(fmtEntry(b.name, b.ready), "", iw, bg))
-				continue
-			}
-			rows = append(rows, alignOnBG(alignOnBG(fmtEntry(a.name, a.ready), "", colW, bg)+fmtEntry(b.name, b.ready), "", iw, bg))
-		}
-		rows = padRows(rows, minRows, iw)
-		return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render("ARTEFATOS VERSIONADOS"), "", strings.Join(rows, "\n"), false)
-	}
-
 	if wrapW >= 80 {
 		leftW := (wrapW - 2) / 2
 		rightW := wrapW - 2 - leftW
@@ -1093,46 +1003,179 @@ func (p *RightPane) renderSummaryContent(wrapW int) string {
 		if rightW-6 < 43 {
 			rows = maxInt(gateRows, 8)
 		}
-		blocks = append(blocks, joinColumnsOnBG(renderDualGateCard(leftW, rows), renderArtifactsCard(rightW, rows), leftW, lipgloss.Width(gap)))
+		blocks = append(blocks, joinColumnsOnBG(p.summaryGateCard(leftW, rows), p.summaryArtifactsCard(rightW, rows), leftW, lipgloss.Width(gap)))
 	} else {
-		blocks = append(blocks, renderDualGateCard(wrapW, 0), renderArtifactsCard(wrapW, 0))
+		blocks = append(blocks, p.summaryGateCard(wrapW, 0), p.summaryArtifactsCard(wrapW, 0))
 	}
 
 	// 4. Delivery Card
 	if p.Artifacts.Delivery != nil {
-		var dLines []string
-		for _, r := range p.Artifacts.Delivery.Repositories {
-			line := fmt.Sprintf("@%s  branch=%s  commits=%d  pushed=%v", r.Project, r.Branch, len(r.Commits), r.Pushed)
-			if r.PRURL != "" {
-				line += "  pr=" + r.PRURL
-			}
-			dLines = append(dLines, renderWrappedLinesOnBG(line, cardInnerW, ColorText, bg, false))
-		}
-		blocks = append(blocks, t.RenderCard(
-			wrapW,
-			StyleOnBG(ColorOK, bg, true).Render("✓ DELIVERY DETERMINÍSTICO"),
-			StyleOnBG(ColorMuted, bg, false).Render(p.Artifacts.Delivery.Strategy),
-			strings.Join(dLines, "\n"),
-			false,
-		))
+		blocks = append(blocks, p.summaryDeliveryCard(wrapW, cardInnerW))
 	}
 
 	// 5. Escalated Worktrees Card
 	if meta.State == store.StateEscalated && len(p.Artifacts.Worktrees) > 0 {
-		var wLines []string
-		for proj, path := range p.Artifacts.Worktrees {
-			wLines = append(wLines, renderWrappedLinesOnBG(fmt.Sprintf("@%s: %s", proj, path), cardInnerW, ColorText, ColorCardErr, false))
-		}
-		blocks = append(blocks, t.RenderCard(
-			wrapW,
-			StyleOnBG(ColorErr, ColorCardErr, true).Render("WORKTREES PRESERVADOS"),
-			"",
-			strings.Join(wLines, "\n"),
-			true,
-		))
+		blocks = append(blocks, p.summaryWorktreesCard(wrapW, cardInnerW))
 	}
 
 	return strings.Join(blocks, "\n\n")
+}
+
+// padCardRows pads card body lines up to n rows (keeps side-by-side cards aligned).
+func padCardRows(lines []string, n, iw int) []string {
+	for len(lines) < n {
+		lines = append(lines, StyleOnBG(ColorCard, ColorCard, false).Width(iw).Render(""))
+	}
+	return lines
+}
+
+// gate1Pill / verdictPill are the shared Gate 1 / Blind Critic status renderers used by the
+// Summary scorecard and the Diff & PR detail cards.
+func (t Theme) gate1Pill(g *contracts.Gate1Report) string {
+	if g.Passed {
+		return t.PillOK.Render("✓ PASS")
+	}
+	return t.PillErr.Render("✗ FAIL")
+}
+
+func (t Theme) verdictPill(r *contracts.ReviewReport) string {
+	if r.Verdict == "approve" {
+		return t.PillOK.Render("✓ APPROVE")
+	}
+	return t.PillErr.Render("✗ " + strings.ToUpper(r.Verdict))
+}
+
+func (t Theme) severityPill(severity string) string {
+	label := strings.ToUpper(severity)
+	switch severity {
+	case "blocker", "major":
+		return t.PillErr.Render(label)
+	case "minor":
+		return t.PillWarn.Render(label)
+	default:
+		return t.PillMuted.Render(label)
+	}
+}
+
+// summaryGateCard is the compact Dual Gate scorecard of the Summary tab.
+func (p *RightPane) summaryGateCard(w, minRows int) string {
+	t := p.Theme
+	bg := ColorCard
+	iw := maxInt(12, w-2)
+	var gLines []string
+
+	if g := p.Artifacts.Gate1; g != nil {
+		gLines = append(gLines, alignOnBG(
+			StyleOnBG(ColorText, bg, false).Render(fmt.Sprintf("Gate 1 (pass %d)", g.Pass)),
+			t.gate1Pill(g), iw, bg,
+		))
+		gLines = append(gLines, renderWrappedLinesOnBG(
+			fmt.Sprintf("checks: %d · scope_violations: %d", len(g.ProjectChecks), len(g.ScopeViolations)),
+			iw, ColorMuted, bg, false,
+		))
+	} else {
+		gLines = append(gLines, alignOnBG(
+			StyleOnBG(ColorSubtext, bg, false).Render("Gate 1 (Checks + Scope)"),
+			t.PillMuted.Render("○ WAIT"), iw, bg,
+		))
+	}
+
+	gLines = append(gLines, StyleOnBG(ColorCard, bg, false).Width(iw).Render(""))
+
+	if r := p.Artifacts.Review; r != nil {
+		gLines = append(gLines, alignOnBG(
+			StyleOnBG(ColorText, bg, false).Render(fmt.Sprintf("Blind Critic (pass %d)", r.Pass)),
+			t.verdictPill(r), iw, bg,
+		))
+		gLines = append(gLines, renderWrappedLinesOnBG(
+			fmt.Sprintf("defects apontados: %d", len(r.Defects)),
+			iw, ColorMuted, bg, false,
+		))
+	} else {
+		gLines = append(gLines, alignOnBG(
+			StyleOnBG(ColorSubtext, bg, false).Render("Blind Critic"),
+			t.PillMuted.Render("○ WAIT"), iw, bg,
+		))
+	}
+
+	gLines = padCardRows(gLines, minRows, iw)
+	return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render("DUAL GATE VERIFICATION"), "", strings.Join(gLines, "\n"), false)
+}
+
+// summaryArtifactsCard lists which run artifacts exist (2 columns when wide enough).
+func (p *RightPane) summaryArtifactsCard(w, minRows int) string {
+	bg := ColorCard
+	iw := maxInt(12, w-2)
+	artEntries := []struct {
+		name  string
+		ready bool
+	}{
+		{"01-context.md", strings.TrimSpace(p.Artifacts.ContextMD) != ""},
+		{"02-discovery.md", strings.TrimSpace(p.Artifacts.DiscoveryMD) != ""},
+		{"03-questions.json", p.Artifacts.Questions != nil},
+		{"05-spec.md", strings.TrimSpace(p.Artifacts.SpecMD) != ""},
+		{"06-gate1.json", p.Artifacts.Gate1 != nil},
+		{"07-review.json", p.Artifacts.Review != nil},
+		{"08-consolidation.json", p.Artifacts.Consolidation != nil},
+		{"09-delivery.json", p.Artifacts.Delivery != nil},
+	}
+	fmtEntry := func(name string, ready bool) string {
+		if ready {
+			return StyleOnBG(ColorOK, bg, true).Render("✓ ") + StyleOnBG(ColorText, bg, false).Render(name)
+		}
+		return StyleOnBG(ColorDim, bg, false).Render("○ " + name)
+	}
+	const colW = 25 // fits "✓ 08-consolidation.json" + gutter
+	var rows []string
+	for i := 0; i < len(artEntries); i += 2 {
+		a, b := artEntries[i], artEntries[i+1]
+		if iw < colW+18 {
+			rows = append(rows, alignOnBG(fmtEntry(a.name, a.ready), "", iw, bg), alignOnBG(fmtEntry(b.name, b.ready), "", iw, bg))
+			continue
+		}
+		rows = append(rows, alignOnBG(alignOnBG(fmtEntry(a.name, a.ready), "", colW, bg)+fmtEntry(b.name, b.ready), "", iw, bg))
+	}
+	rows = padCardRows(rows, minRows, iw)
+	return p.Theme.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render("ARTEFATOS VERSIONADOS"), "", strings.Join(rows, "\n"), false)
+}
+
+func (p *RightPane) summaryDeliveryCard(wrapW, cardInnerW int) string {
+	bg := ColorCard
+	var dLines []string
+	for _, r := range p.Artifacts.Delivery.Repositories {
+		line := fmt.Sprintf("@%s  branch=%s  commits=%d  pushed=%v", r.Project, r.Branch, len(r.Commits), r.Pushed)
+		if r.PRURL != "" {
+			line += "  pr=" + r.PRURL
+		}
+		dLines = append(dLines, renderWrappedLinesOnBG(line, cardInnerW, ColorText, bg, false))
+	}
+	return p.Theme.RenderCard(
+		wrapW,
+		StyleOnBG(ColorOK, bg, true).Render("✓ DELIVERY DETERMINÍSTICO"),
+		StyleOnBG(ColorMuted, bg, false).Render(p.Artifacts.Delivery.Strategy),
+		strings.Join(dLines, "\n"),
+		false,
+	)
+}
+
+// summaryWorktreesCard lists preserved worktrees of an escalated run (sorted by project).
+func (p *RightPane) summaryWorktreesCard(wrapW, cardInnerW int) string {
+	projects := make([]string, 0, len(p.Artifacts.Worktrees))
+	for proj := range p.Artifacts.Worktrees {
+		projects = append(projects, proj)
+	}
+	sort.Strings(projects)
+	var wLines []string
+	for _, proj := range projects {
+		wLines = append(wLines, renderWrappedLinesOnBG(fmt.Sprintf("@%s: %s", proj, p.Artifacts.Worktrees[proj]), cardInnerW, ColorText, ColorCardErr, false))
+	}
+	return p.Theme.RenderCard(
+		wrapW,
+		StyleOnBG(ColorErr, ColorCardErr, true).Render("WORKTREES PRESERVADOS"),
+		"",
+		strings.Join(wLines, "\n"),
+		true,
+	)
 }
 
 func (p *RightPane) renderInteractiveQuestions(theme Theme, width int) string {
@@ -1413,105 +1456,26 @@ func (p *RightPane) renderDeliverySelector(theme Theme, width int) string {
 
 func (p *RightPane) renderDiffPRContent(wrapW int) string {
 	t := p.Theme
-	bg := ColorCard
 	var blocks []string
-
-	renderGate1 := func(w int) string {
-		g := p.Artifacts.Gate1
-		iw := maxInt(14, w-2)
-		badge := t.PillOK.Render("✓ PASS")
-		if !g.Passed {
-			badge = t.PillErr.Render("✗ FAIL")
-		}
-		var lines []string
-		if len(g.ScopeViolations) > 0 {
-			lines = append(lines, StyleOnBG(ColorErr, bg, true).Width(iw).Render("Scope Violations:"))
-			for _, v := range g.ScopeViolations {
-				lines = append(lines, renderWrappedLinesOnBG(fmt.Sprintf("✗ @%s %s (%s)", v.Project, v.File, v.Status), iw, ColorErr, bg, false))
-			}
-		} else {
-			lines = append(lines, StyleOnBG(ColorOK, bg, true).Width(iw).Render("✓ Scope Guard: 0 violações fora da Spec"))
-		}
-		for _, c := range g.ProjectChecks {
-			mark := "✓"
-			fg := ColorOK
-			if c.ExitCode != 0 {
-				mark = "✗"
-				fg = ColorErr
-			}
-			lines = append(lines, renderWrappedLinesOnBG(
-				fmt.Sprintf("%s @%s `%s` -> exit=%d (%dms)", mark, c.Project, c.Command, c.ExitCode, c.DurationMs),
-				iw, fg, bg, false,
-			))
-		}
-		return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render(fmt.Sprintf("GATE 1 (Pass %d)", g.Pass)), badge, strings.Join(lines, "\n"), !g.Passed)
-	}
-
-	renderCritic := func(w int) string {
-		r := p.Artifacts.Review
-		iw := maxInt(14, w-2)
-		badge := t.PillOK.Render("✓ APPROVE")
-		if r.Verdict != "approve" {
-			badge = t.PillErr.Render("✗ " + strings.ToUpper(r.Verdict))
-		}
-		var lines []string
-		if len(r.Defects) == 0 {
-			lines = append(lines, StyleOnBG(ColorOK, bg, true).Width(iw).Render("✓ Sem defeitos apontados."))
-		}
-		for _, d := range r.Defects {
-			sevPill := t.PillMuted.Render(strings.ToUpper(d.Severity))
-			if d.Severity == "blocker" || d.Severity == "major" {
-				sevPill = t.PillErr.Render(strings.ToUpper(d.Severity))
-			} else if d.Severity == "minor" {
-				sevPill = t.PillWarn.Render(strings.ToUpper(d.Severity))
-			}
-			head := sevPill + StyleOnBG(ColorSubtext, bg, false).Render(fmt.Sprintf(" %s @%s %s", d.ID, d.Project, d.File))
-			lines = append(lines, alignOnBG(head, "", iw, bg))
-			lines = append(lines, renderWrappedLinesOnBG("  "+d.Issue, iw, ColorText, bg, false))
-		}
-		return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render(fmt.Sprintf("BLIND CRITIC (Pass %d)", r.Pass)), badge, strings.Join(lines, "\n"), r.Verdict != "approve")
-	}
 
 	if p.Artifacts.Gate1 != nil && p.Artifacts.Review != nil && wrapW >= 80 {
 		leftW := (wrapW - 2) / 2
 		rightW := wrapW - 2 - leftW
 		gap := StyleOnBG(ColorBG, ColorBG, false).Render("  ")
-		blocks = append(blocks, joinColumnsOnBG(renderGate1(leftW), renderCritic(rightW), leftW, lipgloss.Width(gap)))
+		blocks = append(blocks, joinColumnsOnBG(p.gate1DetailCard(leftW), p.criticDetailCard(rightW), leftW, lipgloss.Width(gap)))
 	} else {
 		if p.Artifacts.Gate1 != nil {
-			blocks = append(blocks, renderGate1(wrapW))
+			blocks = append(blocks, p.gate1DetailCard(wrapW))
 		}
 		if p.Artifacts.Review != nil {
-			blocks = append(blocks, renderCritic(wrapW))
+			blocks = append(blocks, p.criticDetailCard(wrapW))
 		}
 	}
-
 	if p.Artifacts.Consolidation != nil {
-		c := p.Artifacts.Consolidation
-		iw := maxInt(14, wrapW-2)
-		body := renderWrappedLinesOnBG(
-			fmt.Sprintf("Specs As-Built: %d  ·  Atualizações de memória .koda/: %d", len(c.AsBuiltSpecs), len(c.MemoryUpdates)),
-			iw, ColorText, bg, false,
-		)
-		blocks = append(blocks, t.RenderCard(wrapW, StyleOnBG(ColorAccent, bg, true).Render("CONSOLIDAÇÃO AS-BUILT & .koda/"), t.PillOK.Render("✓ OK"), body, false))
+		blocks = append(blocks, p.consolidationCard(wrapW))
 	}
-
 	if p.Artifacts.Delivery != nil {
-		d := p.Artifacts.Delivery
-		iw := maxInt(14, wrapW-2)
-		var lines []string
-		for _, r := range d.Repositories {
-			lines = append(lines, StyleOnBG(ColorAccent, bg, true).Width(iw).Render("@"+r.Project))
-			lines = append(lines, renderWrappedLinesOnBG(fmt.Sprintf("  Branch:  %s (base: %s)", r.Branch, r.BaseBranch), iw, ColorText, bg, false))
-			lines = append(lines, renderWrappedLinesOnBG(fmt.Sprintf("  Commits: %d · Pushed: %v", len(r.Commits), r.Pushed), iw, ColorSubtext, bg, false))
-			for _, cm := range r.Commits {
-				lines = append(lines, renderWrappedLinesOnBG(fmt.Sprintf("    - %s %s", cm.SHA, cm.Message), iw, ColorMuted, bg, false))
-			}
-			if r.PRURL != "" {
-				lines = append(lines, renderWrappedLinesOnBG("  PR URL:  "+r.PRURL, iw, ColorOK, bg, true))
-			}
-		}
-		blocks = append(blocks, t.RenderCard(wrapW, StyleOnBG(ColorOK, bg, true).Render("DELIVERY"), StyleOnBG(ColorMuted, bg, false).Render(d.Strategy), strings.Join(lines, "\n"), false))
+		blocks = append(blocks, p.deliveryDetailCard(wrapW))
 	}
 
 	if len(blocks) == 0 {
@@ -1519,6 +1483,81 @@ func (p *RightPane) renderDiffPRContent(wrapW int) string {
 		return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorCard, true).Render("DUAL GATE & DELIVERY"), "", empty, false)
 	}
 	return strings.Join(blocks, "\n\n")
+}
+
+// gate1DetailCard renders Gate 1 scope violations and every check of the Diff & PR tab.
+func (p *RightPane) gate1DetailCard(w int) string {
+	t := p.Theme
+	bg := ColorCard
+	g := p.Artifacts.Gate1
+	iw := maxInt(14, w-2)
+	var lines []string
+	if len(g.ScopeViolations) > 0 {
+		lines = append(lines, StyleOnBG(ColorErr, bg, true).Width(iw).Render("Scope Violations:"))
+		for _, v := range g.ScopeViolations {
+			lines = append(lines, renderWrappedLinesOnBG(fmt.Sprintf("✗ @%s %s (%s)", v.Project, v.File, v.Status), iw, ColorErr, bg, false))
+		}
+	} else {
+		lines = append(lines, StyleOnBG(ColorOK, bg, true).Width(iw).Render("✓ Scope Guard: 0 violações fora da Spec"))
+	}
+	for _, c := range g.ProjectChecks {
+		mark, fg := "✓", ColorOK
+		if c.ExitCode != 0 {
+			mark, fg = "✗", ColorErr
+		}
+		lines = append(lines, renderWrappedLinesOnBG(
+			fmt.Sprintf("%s @%s `%s` -> exit=%d (%dms)", mark, c.Project, c.Command, c.ExitCode, c.DurationMs),
+			iw, fg, bg, false,
+		))
+	}
+	return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render(fmt.Sprintf("GATE 1 (Pass %d)", g.Pass)), t.gate1Pill(g), strings.Join(lines, "\n"), !g.Passed)
+}
+
+// criticDetailCard renders every Blind Critic defect of the Diff & PR tab.
+func (p *RightPane) criticDetailCard(w int) string {
+	t := p.Theme
+	bg := ColorCard
+	r := p.Artifacts.Review
+	iw := maxInt(14, w-2)
+	var lines []string
+	if len(r.Defects) == 0 {
+		lines = append(lines, StyleOnBG(ColorOK, bg, true).Width(iw).Render("✓ Sem defeitos apontados."))
+	}
+	for _, d := range r.Defects {
+		head := t.severityPill(d.Severity) + StyleOnBG(ColorSubtext, bg, false).Render(fmt.Sprintf(" %s @%s %s", d.ID, d.Project, d.File))
+		lines = append(lines, alignOnBG(head, "", iw, bg))
+		lines = append(lines, renderWrappedLinesOnBG("  "+d.Issue, iw, ColorText, bg, false))
+	}
+	return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render(fmt.Sprintf("BLIND CRITIC (Pass %d)", r.Pass)), t.verdictPill(r), strings.Join(lines, "\n"), r.Verdict != "approve")
+}
+
+func (p *RightPane) consolidationCard(wrapW int) string {
+	t := p.Theme
+	c := p.Artifacts.Consolidation
+	body := renderWrappedLinesOnBG(
+		fmt.Sprintf("Specs As-Built: %d  ·  Atualizações de memória .koda/: %d", len(c.AsBuiltSpecs), len(c.MemoryUpdates)),
+		maxInt(14, wrapW-2), ColorText, ColorCard, false,
+	)
+	return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorCard, true).Render("CONSOLIDAÇÃO AS-BUILT & .koda/"), t.PillOK.Render("✓ OK"), body, false)
+}
+
+func (p *RightPane) deliveryDetailCard(wrapW int) string {
+	bg := ColorCard
+	d := p.Artifacts.Delivery
+	iw := maxInt(14, wrapW-2)
+	var lines []string
+	for _, r := range d.Repositories {
+		lines = append(lines, StyleOnBG(ColorAccent, bg, true).Width(iw).Render("@"+r.Project))
+		lines = append(lines, renderWrappedLinesOnBG(fmt.Sprintf("  Branch:  %s (base: %s)", r.Branch, r.BaseBranch), iw, ColorText, bg, false))
+		lines = append(lines, renderWrappedLinesOnBG(fmt.Sprintf("  Commits: %d · Pushed: %v", len(r.Commits), r.Pushed), iw, ColorSubtext, bg, false))
+		for _, cm := range r.Commits {
+			lines = append(lines, renderWrappedLinesOnBG(fmt.Sprintf("    - %s %s", cm.SHA, cm.Message), iw, ColorMuted, bg, false))
+		}
+		if r.PRURL != "" {
+			lines = append(lines, renderWrappedLinesOnBG("  PR URL:  "+r.PRURL, iw, ColorOK, bg, true))
+		}
+	}
+	return p.Theme.RenderCard(wrapW, StyleOnBG(ColorOK, bg, true).Render("DELIVERY"), StyleOnBG(ColorMuted, bg, false).Render(d.Strategy), strings.Join(lines, "\n"), false)
 }
 
 // WelcomeInfo carries workspace data for the Atelier Noir empty-state dashboard.

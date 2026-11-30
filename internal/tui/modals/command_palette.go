@@ -92,7 +92,7 @@ func (m *CommandPaletteModal) SetWidth(termWidth int) {
 		w = 44
 	}
 	m.width = w
-	m.Input.Width = maxInt(20, w-8)
+	m.Input.Width = max(20, w-8)
 }
 
 // Update handles keyboard input while the palette is open.
@@ -164,7 +164,7 @@ func (m *CommandPaletteModal) applyFilter() {
 
 // View renders the centered Atelier Noir Command Palette.
 func (m *CommandPaletteModal) View(theme panes.Theme) string {
-	innerW := maxInt(24, m.width-6)
+	innerW := max(24, m.width-6)
 	var b strings.Builder
 
 	header := theme.PaneTitleFocus.Render("⌘ Command Palette") + "  " + theme.ItemMuted.Render("KODA")
@@ -189,17 +189,17 @@ func (m *CommandPaletteModal) View(theme panes.Theme) string {
 			c := m.Filtered[i]
 			cat := fmt.Sprintf("%-6s", c.Category)
 			shortcut := "[" + c.Shortcut + "]"
-			titleMax := maxInt(10, innerW-len(cat)-len(shortcut)-7)
+			titleMax := max(10, innerW-len(cat)-len(shortcut)-7)
 			title := panes.Truncate(c.Title, titleMax)
 
 			if i == m.Selected {
 				bar := theme.AccentBar.Render("▎")
 				row := fmt.Sprintf(" %s  %-*s  %s", cat, titleMax, title, shortcut)
-				b.WriteString(bar + theme.ItemSelected.Width(maxInt(10, innerW-1)).Render(panes.Truncate(row, maxInt(10, innerW-1))) + "\n")
+				b.WriteString(bar + theme.ItemSelected.Width(max(10, innerW-1)).Render(panes.Truncate(row, max(10, innerW-1))) + "\n")
 			} else {
 				left := "  " + theme.ItemMuted.Render(cat) + "  " + theme.ItemNormal.Render(title)
 				right := theme.FooterKey.Render(shortcut)
-				gap := maxInt(1, innerW-lipgloss.Width(left)-lipgloss.Width(right))
+				gap := max(1, innerW-lipgloss.Width(left)-lipgloss.Width(right))
 				b.WriteString(left + strings.Repeat(" ", gap) + right + "\n")
 			}
 		}
@@ -216,11 +216,4 @@ func (m *CommandPaletteModal) View(theme panes.Theme) string {
 	))
 
 	return theme.ModalBox.Width(m.width).Render(b.String())
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }

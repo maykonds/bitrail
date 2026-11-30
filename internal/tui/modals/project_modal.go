@@ -59,7 +59,9 @@ type ProjectModal struct {
 
 	Suggestions []string
 	SuggestIdx  int
-	ErrorMsg    string
+	// dirCache memoizes directory listings while the modal is open (reset on Hide).
+	dirCache dirListCache
+	ErrorMsg string
 
 	width int
 }
@@ -98,6 +100,7 @@ func NewProjectModal() *ProjectModal {
 // ShowCreate opens the modal for adding a new project.
 func (m *ProjectModal) ShowCreate(pf *config.ProjectsFile) tea.Cmd {
 	m.Open = true
+	m.dirCache = nil
 	m.Mode = ProjectModeCreate
 	m.OriginalID = ""
 	m.BaseConfig = config.ProjectConfig{}
@@ -115,6 +118,7 @@ func (m *ProjectModal) ShowCreate(pf *config.ProjectsFile) tea.Cmd {
 // ShowEdit opens the modal pre-filled with an existing project's configuration.
 func (m *ProjectModal) ShowEdit(id string, cfg config.ProjectConfig, pf *config.ProjectsFile) tea.Cmd {
 	m.Open = true
+	m.dirCache = nil
 	m.Mode = ProjectModeEdit
 	m.OriginalID = id
 	m.BaseConfig = cfg
@@ -136,6 +140,7 @@ func (m *ProjectModal) ShowEdit(id string, cfg config.ProjectConfig, pf *config.
 // Hide closes the modal and blurs all inputs.
 func (m *ProjectModal) Hide() {
 	m.Open = false
+	m.dirCache = nil // directory listings may change while the modal is closed
 	m.ErrorMsg = ""
 	m.Suggestions = nil
 	m.SuggestIdx = 0
@@ -339,7 +344,10 @@ func (m *ProjectModal) trySubmit() *ProjectModalResult {
 }
 
 func (m *ProjectModal) updatePathSuggestions() {
-	m.Suggestions = CompleteDirectories(m.PathInput.Value())
+	if m.dirCache == nil {
+		m.dirCache = dirListCache{}
+	}
+	m.Suggestions = completeDirectories(m.PathInput.Value(), m.dirCache)
 	if m.SuggestIdx >= len(m.Suggestions) {
 		m.SuggestIdx = 0
 	}
@@ -356,6 +364,12 @@ func (m *ProjectModal) applyPathSuggestion(chosen string) {
 // It supports absolute paths, relative paths, Windows drive prefixes (e.g. D:\),
 // and ~ home expansion. Hidden directories are excluded unless the typed prefix starts with '.'.
 func CompleteDirectories(input string) []string {
+	return completeDirectories(input, nil)
+}
+
+// completeDirectories is CompleteDirectories reading directory listings through cache
+// (nil = read the filesystem every time).
+func completeDirectories(input string, cache dirListCache) []string {
 	const maxSuggestions = 50
 	trimmed := strings.TrimSpace(input)
 
@@ -372,7 +386,7 @@ func CompleteDirectories(input string) []string {
 		}
 		var out []string
 		out = append(out, ensureTrailingSep(cwd, sep))
-		for _, sub := range listSubdirs(cwd, "") {
+		for _, sub := range listSubdirs(cache, cwd, "") {
 			out = append(out, ensureTrailingSep(filepath.Join(cwd, sub), sep))
 			if len(out) >= maxSuggestions {
 				break
@@ -416,7 +430,7 @@ func CompleteDirectories(input string) []string {
 		prefix = filepath.Base(native)
 	}
 
-	subdirs := listSubdirs(dirToScan, prefix)
+	subdirs := listSubdirs(cache, dirToScan, prefix)
 	if len(subdirs) == 0 {
 		return nil
 	}
@@ -441,27 +455,54 @@ func CompleteDirectories(input string) []string {
 	return out
 }
 
-func listSubdirs(dirToScan, prefix string) []string {
-	entries, err := os.ReadDir(dirToScan)
+// dirListCache memoizes the subdirectory names of each scanned directory while the project
+// modal is open, so typing a path does not hit os.ReadDir on every keystroke.
+type dirListCache map[string][]string
+
+// readSubdirs returns every subdirectory name of dir (hidden ones included, symlinks to
+// directories resolved), sorted case-insensitively.
+func readSubdirs(dir string) []string {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
-	lowerPrefix := strings.ToLower(prefix)
-	showHidden := strings.HasPrefix(prefix, ".")
-
 	var names []string
 	for _, entry := range entries {
 		name := entry.Name()
-		if !showHidden && strings.HasPrefix(name, ".") {
-			continue
-		}
 		isDir := entry.IsDir()
 		if !isDir && entry.Type()&os.ModeSymlink != 0 {
-			if info, err := os.Stat(filepath.Join(dirToScan, name)); err == nil && info.IsDir() {
+			if info, err := os.Stat(filepath.Join(dir, name)); err == nil && info.IsDir() {
 				isDir = true
 			}
 		}
-		if !isDir {
+		if isDir {
+			names = append(names, name)
+		}
+	}
+	sort.Slice(names, func(i, j int) bool {
+		return strings.ToLower(names[i]) < strings.ToLower(names[j])
+	})
+	return names
+}
+
+func listSubdirs(cache dirListCache, dirToScan, prefix string) []string {
+	var all []string
+	if cache != nil {
+		cached, ok := cache[dirToScan]
+		if !ok {
+			cached = readSubdirs(dirToScan)
+			cache[dirToScan] = cached
+		}
+		all = cached
+	} else {
+		all = readSubdirs(dirToScan)
+	}
+
+	lowerPrefix := strings.ToLower(prefix)
+	showHidden := strings.HasPrefix(prefix, ".")
+	var names []string
+	for _, name := range all {
+		if !showHidden && strings.HasPrefix(name, ".") {
 			continue
 		}
 		if lowerPrefix != "" && !strings.HasPrefix(strings.ToLower(name), lowerPrefix) {
@@ -469,9 +510,6 @@ func listSubdirs(dirToScan, prefix string) []string {
 		}
 		names = append(names, name)
 	}
-	sort.Slice(names, func(i, j int) bool {
-		return strings.ToLower(names[i]) < strings.ToLower(names[j])
-	})
 	return names
 }
 
