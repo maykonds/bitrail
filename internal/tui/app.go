@@ -1056,7 +1056,7 @@ func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if a.newModal.Open || a.projectModal.Open || a.deleteModal.Open || a.cmdPalette.Open || a.showHelp {
 		return a, nil
 	}
-	const bodyTop = 2 // header (1) + pipeline strip (1)
+	const bodyTop = 3 // header (1) + pipeline strip (1) + hairline (1)
 	leftW, _, _, hDemands, hProjects, _ := a.layoutDims()
 
 	// Mouse wheel scrolling
@@ -1103,7 +1103,7 @@ func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			switch {
 			case msg.Y < bodyTop+hDemands:
 				a.focus = FocusDemands
-				rowOffset := msg.Y - (bodyTop + 1) // header(1) + pipeline(1) + section title(1)
+				rowOffset := msg.Y - (bodyTop + 2) // bodyTop(3) + top padding(1) + section title(1)
 				if a.demandsPane.SelectAtVisibleRow(rowOffset, hDemands) {
 					a.loadSelectedRunArtifacts()
 				}
@@ -1200,9 +1200,12 @@ func (a *App) layoutDims() (leftW, rightW, bodyH, hDemands, hProjects, hAgents i
 		}
 	}
 
-	bodyH = h - 3 // header (1) + pipeline strip (1) + footer (1)
+	bodyH = h - 4 // header (1) + pipeline strip (1) + hairline (1) + footer (1)
+	if bodyH < 13 {
+		bodyH = 13
+	}
 	hDemands = (bodyH * 54) / 100
-	hProjects = (bodyH * 25) / 100
+	hProjects = (bodyH * 24) / 100
 	hAgents = bodyH - hDemands - hProjects
 	if hDemands < 5 {
 		hDemands = 5
@@ -1227,20 +1230,21 @@ func (a *App) recalcLayout() {
 
 // View implements tea.Model.
 func (a *App) View() string {
+	backdrop := lipgloss.WithWhitespaceBackground(panes.ColorBG)
 	if a.cmdPalette.Open {
-		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.cmdPalette.View(a.theme))
+		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.cmdPalette.View(a.theme), backdrop)
 	}
 	if a.newModal.Open {
-		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.newModal.View(a.theme))
+		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.newModal.View(a.theme), backdrop)
 	}
 	if a.projectModal.Open {
-		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.projectModal.View(a.theme))
+		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.projectModal.View(a.theme), backdrop)
 	}
 	if a.deleteModal.Open {
-		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.deleteModal.View(a.theme))
+		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.deleteModal.View(a.theme), backdrop)
 	}
 	if a.showHelp {
-		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, RenderHelpOverlay(a.theme, a.width))
+		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, RenderHelpOverlay(a.theme, a.width), backdrop)
 	}
 
 	leftW, rightW, bodyH, hDemands, hProjects, hAgents := a.layoutDims()
@@ -1250,7 +1254,8 @@ func (a *App) View() string {
 	curRun := a.demandsPane.Current()
 	a.rightPane.CanResume = a.activeSession == nil && curRun != nil && curRun.State != store.StateDone
 
-	// Atelier Noir Header
+	// Atelier Noir Header (100% continuous ColorSurface background, zero reset holes)
+	sp := panes.StyleOnBG(panes.ColorText, panes.ColorSurface, false).Render(" ")
 	agentLabel := "-"
 	if a.opts.Config != nil && a.opts.Config.ActiveAgent != "" {
 		agentLabel = a.opts.Config.ActiveAgent
@@ -1266,44 +1271,35 @@ func (a *App) View() string {
 		currentState = a.activePhase
 	}
 	stateBadge := a.theme.StateBadge(currentState)
-	modePill := a.theme.HeaderModeRO.Render("🔒 READ-ONLY")
+	modePill := a.theme.HeaderModeRO.Render("◇ READ-ONLY")
 	if panes.IsWorktreePhase(currentState) {
-		modePill = a.theme.HeaderModeWT.Render("⚡ WORKTREE")
+		modePill = a.theme.HeaderModeWT.Render("▸ WORKTREE")
 	}
 	runIndicator := ""
 	if a.activeSession != nil {
-		runIndicator = " " + a.spinner.View()
+		runIndicator = sp + panes.StyleOnBG(panes.ColorInfo, panes.ColorSurface, true).Render(a.spinner.View())
 	}
 
-	headerLeft := fmt.Sprintf("%s %s %s %s%s %s ",
-		a.theme.HeaderBrand.Render("◆ KODA"),
-		a.theme.HeaderSep.Render("│"),
-		a.theme.HeaderPill.Render(agentLabel),
-		stateBadge,
-		runIndicator,
-		modePill,
-	)
+	headerLeft := a.theme.HeaderBrand.Render("◆ KODA") + sp +
+		a.theme.HeaderSep.Render("│") + sp +
+		a.theme.HeaderPill.Render(agentLabel) + sp +
+		stateBadge + runIndicator + sp +
+		modePill
+
 	cmdHint := a.theme.HeaderCmdHint.Render("⌘ Ctrl+K")
 	availForStatus := a.width - lipgloss.Width(headerLeft) - lipgloss.Width(cmdHint) - 6
-	var headerLine string
 	if availForStatus >= 14 {
 		statusText := panes.Truncate(a.statusMsg, availForStatus)
 		if a.statusIsErr {
-			statusText = a.theme.ErrorText.Render(statusText)
+			statusText = panes.StyleOnBG(panes.ColorErr, panes.ColorSurface, true).Render(statusText)
 		} else {
-			statusText = a.theme.HeaderMeta.Render(statusText)
+			statusText = panes.StyleOnBG(panes.ColorSubtext, panes.ColorSurface, false).Render(statusText)
 		}
-		gap := a.width - 2 - lipgloss.Width(headerLeft) - lipgloss.Width(statusText) - lipgloss.Width(cmdHint)
-		if gap < 1 {
-			gap = 1
-		}
-		headerLine = headerLeft + statusText + strings.Repeat(" ", gap) + cmdHint
-	} else {
-		headerLine = headerLeft
+		headerLeft = headerLeft + sp + a.theme.HeaderSep.Render("│") + sp + statusText
 	}
-	header := a.theme.Header.Width(a.width).Render(headerLine)
+	header := panes.FillLine(a.width, panes.ColorSurface, headerLeft, cmdHint)
 
-	// Horizontal FSM Pipeline Strip
+	// Horizontal FSM Pipeline Strip (includes crisp bottom hairline)
 	pipelineStrip := a.theme.RenderPipelineStrip(a.width, curRun, a.activePhase, a.activeRunID)
 
 	// Right detail panel (72% or 100% when sidebar is collapsed with [b])
@@ -1320,16 +1316,19 @@ func (a *App) View() string {
 		body = lipgloss.JoinHorizontal(lipgloss.Top, leftCol, rightCol)
 	}
 
-	// Footer
+	// Atelier Noir Footer (100% continuous ColorFooterBG background, zero cutoffs)
 	hints := GlobalKeyHints()
 	if a.focus == FocusProjects {
 		hints = ProjectKeyHints()
 	}
+	fSep := panes.StyleOnBG(panes.ColorFooterBG, panes.ColorFooterBG, false).Render("  ")
 	hintParts := make([]string, len(hints))
 	for i, h := range hints {
-		hintParts[i] = a.theme.FormatKeyHint(h.Key, h.Desc)
+		hintParts[i] = a.theme.FormatKeyHintOn(h.Key, h.Desc, panes.ColorFooterBG)
 	}
-	footer := a.theme.Footer.Width(a.width).Render(strings.Join(hintParts, "  "))
+	footerLeft := strings.Join(hintParts, fSep)
+	footerRight := panes.StyleOnBG(panes.ColorMuted, panes.ColorFooterBG, false).Render("~/.koda · 0-Token GitOps")
+	footer := panes.FillLine(a.width, panes.ColorFooterBG, footerLeft, footerRight)
 
 	return lipgloss.JoinVertical(lipgloss.Left, header, pipelineStrip, body, footer)
 }

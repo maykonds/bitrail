@@ -77,7 +77,7 @@ type QuestionDraft struct {
 }
 
 // RightPane manages the Atelier Noir detail panel with 5 underline tabs, scrollable viewports,
-// glamour Markdown rendering, live progress banner, and interactive human checkpoints.
+// elevated surface cards, glamour Markdown rendering, live progress banner, and human checkpoints.
 type RightPane struct {
 	ActiveTab RightTab
 	Viewport  viewport.Model
@@ -121,6 +121,7 @@ type RightPane struct {
 // NewRightPane initializes a RightPane with default Atelier Noir theme, inputs, and viewport.
 func NewRightPane() *RightPane {
 	vp := viewport.New(60, 20)
+	vp.Style = lipgloss.NewStyle().Background(ColorBG).Foreground(ColorText)
 	rev := textinput.New()
 	rev.Placeholder = "Descreva os ajustes desejados na Spec..."
 	rev.CharLimit = 500
@@ -137,13 +138,12 @@ func (p *RightPane) SetSize(width, height int) {
 	p.Width = width
 	p.Height = height
 	innerW := maxInt(20, width-4)
-	// Reserve lines for: underline tab bar (2) + optional banner/action bar (3)
 	vpH := maxInt(4, height-5)
 	p.Viewport.Width = innerW
 	p.Viewport.Height = vpH
 	p.RevisionInput.Width = maxInt(20, innerW-4)
 	for i := range p.Drafts {
-		p.Drafts[i].CustomInput.Width = maxInt(20, innerW-6)
+		p.Drafts[i].CustomInput.Width = maxInt(20, innerW-10)
 	}
 	p.RefreshViewport()
 }
@@ -250,7 +250,7 @@ func (p *RightPane) InitQuestionsForm(qr *contracts.QuestionsReport) {
 	for _, q := range qr.Questions {
 		ti := textinput.New()
 		ti.CharLimit = 400
-		ti.Width = maxInt(20, p.Viewport.Width-6)
+		ti.Width = maxInt(20, p.Viewport.Width-10)
 		if q.Type == "free_text" {
 			ti.Placeholder = "Digite sua resposta..."
 			if q.Default != "" {
@@ -558,7 +558,6 @@ func (p *RightPane) trySubmitAnswers() (bool, tea.Cmd, string) {
 	}
 	p.Drafts[p.QuestionIdx].Confirmed = true
 
-	// Guard against accidental premature Ctrl+S on multi-question forms.
 	if len(p.Drafts) > 1 && p.pendingSubmitWarn == "" {
 		firstUnconfirmed := -1
 		unconfirmedCount := 0
@@ -623,7 +622,7 @@ func (p *RightPane) TabAtX(theme Theme, relX int) (RightTab, bool) {
 		if relX >= x && relX < x+w {
 			return RightTab(i), true
 		}
-		x += w + 1
+		x += w
 	}
 	return TabSummary, false
 }
@@ -646,13 +645,17 @@ func (p *RightPane) renderSingleTab(theme Theme, tab RightTab, base string) stri
 	if p.tabHasAlert(tab) {
 		label = base + " " + theme.TabDot.Render("●")
 	}
-	if tab == p.ActiveTab {
-		return theme.TabActive.Render(label)
+	padX := 2
+	if p.Width > 0 && p.Width < 70 {
+		padX = 1
 	}
-	return theme.TabInactive.Render(label)
+	if tab == p.ActiveTab {
+		return theme.TabActive.Padding(0, padX).Render(label)
+	}
+	return theme.TabInactive.Padding(0, padX).Render(label)
 }
 
-// RefreshViewport rebuilds the content for scrollable tabs (Summary, Spec, Logs, Diff&PR).
+// RefreshViewport rebuilds the content for scrollable tabs (Summary, Questions read-only, Spec, Logs, Diff&PR).
 func (p *RightPane) RefreshViewport() {
 	wrapW := maxInt(20, p.Viewport.Width)
 	switch p.ActiveTab {
@@ -660,10 +663,10 @@ func (p *RightPane) RefreshViewport() {
 		p.Viewport.SetContent(p.renderSummaryContent(wrapW))
 	case TabQuestions:
 		if !p.QuestionsActive {
-			p.Viewport.SetContent(WrapText(p.renderReadOnlyQuestions(), wrapW))
+			p.Viewport.SetContent(p.renderReadOnlyQuestions(wrapW))
 		}
 	case TabSpec:
-		p.Viewport.SetContent(p.renderSpecContent())
+		p.Viewport.SetContent(p.renderSpecContent(wrapW))
 	case TabLogs:
 		p.Viewport.SetContent(p.renderLogsContent(wrapW))
 	case TabDiffPR:
@@ -671,34 +674,31 @@ func (p *RightPane) RefreshViewport() {
 	}
 }
 
-// View renders the complete Atelier Noir detail panel with underline tabs, status/checkpoint banner,
-// accurately sized scrollable viewport, and contextual action bar.
+// View renders the complete Atelier Noir detail panel with continuous underline tabs,
+// status/checkpoint banner, accurately sized scrollable viewport, and contextual action bar.
 func (p *RightPane) View(theme Theme, width, height int, focused bool) string {
 	p.Theme = theme
 	innerW := maxInt(20, width-4)
 	innerH := maxInt(4, height)
 
-	// 1. Underline tab bar with subtle focus accent
+	// 1. Continuous underline tab bar (zero broken gaps between tab underlines)
 	tabs := make([]string, len(rightTabLabels))
 	for i, lbl := range rightTabLabels {
 		tabs[i] = p.renderSingleTab(theme, RightTab(i), lbl)
 	}
-	tabRow := lipgloss.JoinHorizontal(lipgloss.Bottom, joinWithGap(tabs, " ")...)
+	tabRow := lipgloss.JoinHorizontal(lipgloss.Bottom, tabs...)
 
-	// Fill remaining tab bar bottom border cleanly
 	tabBarW := lipgloss.Width(tabRow)
 	if pad := innerW - tabBarW; pad > 0 {
 		hint := ""
-		if pad >= 22 {
-			focusTag := "  "
-			if focused {
-				focusTag = theme.AccentBar.Render("▎ ")
-			}
-			hint = focusTag + theme.ItemMuted.Render("[ / ] abas · [b] zoom")
+		if pad >= 24 {
+			hint = StyleOnBG(ColorMuted, ColorBG, false).Render("[ / ] abas · [b] zoom")
 		}
 		filler := lipgloss.NewStyle().
+			Background(ColorBG).
 			Border(lipgloss.NormalBorder(), false, false, true, false).
 			BorderForeground(ColorHairline).
+			BorderBackground(ColorBG).
 			Width(pad).
 			Align(lipgloss.Right).
 			Render(hint)
@@ -718,28 +718,28 @@ func (p *RightPane) View(theme Theme, width, height int, focused bool) string {
 			)
 		} else {
 			banner = theme.CheckpointBanner.Width(innerW).Render(
-				Truncate(fmt.Sprintf("⚡ PERGUNTA %d/%d — Pressione [Enter] para confirmar e ir para a próxima", p.QuestionIdx+1, len(p.Drafts)), maxInt(10, innerW-2)),
+				Truncate(fmt.Sprintf("▸ PERGUNTA %d/%d — Pressione [Enter] para confirmar e ir para a próxima", p.QuestionIdx+1, len(p.Drafts)), maxInt(10, innerW-2)),
 			)
 		}
 	} else if p.ActiveTab == TabSpec && p.SpecApprovalActive {
 		banner = theme.CheckpointBanner.Width(innerW).Render(
-			Truncate("⚡ SPEC PRONTA — Revise abaixo e pressione [a] Aprovar, [r] Revisar ou [x] Cancelar", maxInt(10, innerW-2)),
+			Truncate("▸ SPEC PRONTA — Revise abaixo e pressione [a] Aprovar, [r] Revisar ou [x] Cancelar", maxInt(10, innerW-2)),
 		)
 	} else if p.ActiveTab == TabDiffPR && p.DeliveryApprovalActive {
 		banner = theme.CheckpointBanner.Width(innerW).Render(
-			Truncate("⚡ ENTREGA PRONTA — Escolha a estratégia abaixo e pressione [Enter]", maxInt(10, innerW-2)),
+			Truncate("▸ ENTREGA PRONTA — Escolha a estratégia abaixo e pressione [Enter]", maxInt(10, innerW-2)),
 		)
 	} else if p.QuestionsActive {
 		banner = theme.CheckpointBanner.Width(innerW).Render(
-			Truncate("⚡ AÇÃO NECESSÁRIA — Perguntas pendentes na aba [Perguntas ●]", maxInt(10, innerW-2)),
+			Truncate("▸ AÇÃO NECESSÁRIA — Perguntas pendentes na aba [Perguntas ●]", maxInt(10, innerW-2)),
 		)
 	} else if p.SpecApprovalActive {
 		banner = theme.CheckpointBanner.Width(innerW).Render(
-			Truncate("⚡ AÇÃO NECESSÁRIA — Spec pronta para aprovação na aba [Spec ●]", maxInt(10, innerW-2)),
+			Truncate("▸ AÇÃO NECESSÁRIA — Spec pronta para aprovação na aba [Spec ●]", maxInt(10, innerW-2)),
 		)
 	} else if p.DeliveryApprovalActive {
 		banner = theme.CheckpointBanner.Width(innerW).Render(
-			Truncate("⚡ AÇÃO NECESSÁRIA — Escolha a entrega na aba [Diff & PR ●]", maxInt(10, innerW-2)),
+			Truncate("▸ AÇÃO NECESSÁRIA — Escolha a entrega na aba [Diff & PR ●]", maxInt(10, innerW-2)),
 		)
 	} else if p.CanResume && p.ActiveTab == TabSummary && p.Artifacts.Meta != nil {
 		banner = theme.WarnBanner.Width(innerW).Render(
@@ -747,52 +747,52 @@ func (p *RightPane) View(theme Theme, width, height int, focused bool) string {
 		)
 	}
 
-	// 3. Contextual action bar
+	// 3. Contextual action bar with continuous ColorSurface background
 	var actionBar string
+	sp2 := StyleOnBG(ColorText, ColorSurface, false).Render("  ")
 	if p.ActiveTab == TabQuestions && p.QuestionsActive {
 		enterLabel := "Confirmar e Próxima →"
 		if p.QuestionIdx >= len(p.Drafts)-1 {
 			enterLabel = "Confirmar"
 		}
-		actionBar = theme.ActionBar.Width(innerW).Render(
-			strings.Join([]string{
-				theme.FormatKeyHint("↑/↓", "Opção"),
-				theme.FormatKeyHint("Space", "Marcar"),
-				theme.FormatKeyHint("Enter", enterLabel),
-				theme.FormatKeyHint("←/→", "Navegar"),
-				theme.FormatKeyHint("e", "Nota"),
-				theme.FormatKeyHint("Ctrl+S", "Enviar Todas"),
-			}, "  "),
-		)
+		barContent := strings.Join([]string{
+			theme.FormatKeyHintOn("↑/↓", "Opção", ColorSurface),
+			theme.FormatKeyHintOn("Space", "Marcar", ColorSurface),
+			theme.FormatKeyHintOn("Enter", enterLabel, ColorSurface),
+			theme.FormatKeyHintOn("←/→", "Navegar", ColorSurface),
+			theme.FormatKeyHintOn("e", "Nota", ColorSurface),
+			theme.FormatKeyHintOn("Ctrl+S", "Enviar Todas", ColorSurface),
+		}, sp2)
+		actionBar = theme.ActionBar.Width(innerW).Render(barContent)
 	} else if p.ActiveTab == TabSpec && p.SpecApprovalActive {
 		if p.RevisingSpec {
-			actionBar = theme.ActionBar.Width(innerW).Render(
-				"Feedback de revisão: " + p.RevisionInput.View() + "  " + theme.FormatKeyHint("Enter", "Enviar") + " " + theme.FormatKeyHint("Esc", "Cancelar"),
-			)
+			barContent := StyleOnBG(ColorSubtext, ColorSurface, false).Render("Feedback de revisão: ") +
+				p.RevisionInput.View() + sp2 +
+				theme.FormatKeyHintOn("Enter", "Enviar", ColorSurface) + sp2 +
+				theme.FormatKeyHintOn("Esc", "Cancelar", ColorSurface)
+			actionBar = theme.ActionBar.Width(innerW).Render(barContent)
 		} else {
-			actionBar = theme.ActionBar.Width(innerW).Render(
-				strings.Join([]string{
-					theme.FormatKeyHint("a", "Aprovar Spec"),
-					theme.FormatKeyHint("r", "Revisar com feedback"),
-					theme.FormatKeyHint("x", "Cancelar run"),
-				}, "  "),
-			)
+			barContent := strings.Join([]string{
+				theme.FormatKeyHintOn("a", "Aprovar Spec", ColorSurface),
+				theme.FormatKeyHintOn("r", "Revisar com feedback", ColorSurface),
+				theme.FormatKeyHintOn("x", "Cancelar run", ColorSurface),
+			}, sp2)
+			actionBar = theme.ActionBar.Width(innerW).Render(barContent)
 		}
 	} else if p.ActiveTab == TabDiffPR && p.DeliveryApprovalActive {
-		actionBar = theme.ActionBar.Width(innerW).Render(
-			strings.Join([]string{
-				theme.FormatKeyHint("↑/↓", "Estratégia"),
-				theme.FormatKeyHint("Enter", "Executar Delivery (0 tokens)"),
-			}, "  "),
-		)
+		barContent := strings.Join([]string{
+			theme.FormatKeyHintOn("↑/↓", "Estratégia", ColorSurface),
+			theme.FormatKeyHintOn("Enter", "Executar Delivery (0 tokens)", ColorSurface),
+		}, sp2)
+		actionBar = theme.ActionBar.Width(innerW).Render(barContent)
 	} else if p.CanResume && p.ActiveTab == TabSummary {
 		actionBar = theme.ActionBar.Width(innerW).Render(
-			theme.FormatKeyHint("r", "Retomar Demanda (reaproveita artefatos e worktree)"),
+			theme.FormatKeyHintOn("r", "Retomar Demanda (reaproveita artefatos e worktree)", ColorSurface),
 		)
 	}
 
 	// 4. Exact dynamic height budget for viewport (prevents overflow on all tabs)
-	usedLines := lipgloss.Height(tabRow)
+	usedLines := lipgloss.Height(tabRow) + 1 // +1 spacer line below tab underline
 	if banner != "" {
 		usedLines += lipgloss.Height(banner)
 	}
@@ -821,11 +821,12 @@ func (p *RightPane) View(theme Theme, width, height int, focused bool) string {
 		body = p.Viewport.View()
 	}
 
+	spacer := StyleOnBG(ColorBG, ColorBG, false).Width(innerW).Render("")
 	sections := []string{tabRow}
 	if banner != "" {
 		sections = append(sections, banner)
 	}
-	sections = append(sections, body)
+	sections = append(sections, spacer, body)
 	if actionBar != "" {
 		sections = append(sections, actionBar)
 	}
@@ -834,151 +835,204 @@ func (p *RightPane) View(theme Theme, width, height int, focused bool) string {
 	return theme.RightFrame.Width(maxInt(22, width)).Height(innerH).Render(content)
 }
 
-func joinWithGap(items []string, gap string) []string {
-	if len(items) == 0 {
-		return nil
+func renderWrappedLinesOnBG(text string, width int, fg, bg lipgloss.Color, bold bool) string {
+	wrapped := WrapText(text, maxInt(12, width))
+	lines := strings.Split(wrapped, "\n")
+	st := StyleOnBG(fg, bg, bold)
+	for i, ln := range lines {
+		lines[i] = st.Width(maxInt(12, width)).Render(ln)
 	}
-	out := make([]string, 0, len(items)*2-1)
-	for i, it := range items {
-		if i > 0 {
-			out = append(out, gap)
-		}
-		out = append(out, it)
-	}
-	return out
+	return strings.Join(lines, "\n")
 }
 
 func (p *RightPane) renderSummaryContent(wrapW int) string {
 	t := p.Theme
 	meta := p.Artifacts.Meta
 	if meta == nil {
-		return t.ItemMuted.Render("Nenhuma demanda selecionada.\n\nPressione [n] para iniciar uma Nova Demanda (@projeto texto) ou [Ctrl+K] para abrir a Command Palette.")
+		emptyBody := renderWrappedLinesOnBG(
+			"Pressione [n] para iniciar uma Nova Demanda (@projeto texto) ou [Ctrl+K] para abrir a Command Palette.",
+			maxInt(16, wrapW-6), ColorSubtext, ColorSurface, false,
+		)
+		return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorSurface, true).Render("BEM-VINDO AO KODA"), "", emptyBody, false)
 	}
 
-	var b strings.Builder
+	var blocks []string
+	cardInnerW := maxInt(14, wrapW-6)
 
-	// Top error / escalation callout if present
+	// 1. Error / Escalation Alert Card
 	if strings.TrimSpace(meta.Error) != "" {
-		errLine := WrapText("Erro: "+meta.Error, wrapW)
-		b.WriteString(t.ErrorText.Render(errLine) + "\n\n")
+		errBody := renderWrappedLinesOnBG("Erro: "+meta.Error, cardInnerW, ColorErr, ColorErrSoft, true)
+		blocks = append(blocks, t.RenderCard(
+			wrapW,
+			StyleOnBG(ColorErr, ColorErrSoft, true).Render("! ALERTA DA EXECUÇÃO"),
+			StyleOnBG(ColorErr, ColorErrSoft, false).Render(string(meta.State)),
+			errBody,
+			true,
+		))
 	}
 
-	// Contexto da Demanda (clean Atelier Noir typography)
-	b.WriteString(t.CardTitle.Render("CONTEXTO DA DEMANDA") + "\n")
-	b.WriteString(t.Divider.Render(strings.Repeat("─", minInt(wrapW, 56))) + "\n")
+	// 2. Contexto da Demanda Card
+	bg := ColorSurface
+	var ctxLines []string
+	ctxLines = append(ctxLines, renderWrappedLinesOnBG(meta.Prompt, cardInnerW, ColorText, bg, true))
+	ctxLines = append(ctxLines, StyleOnBG(ColorSurface, bg, false).Width(cardInnerW).Render(""))
 
-	fmt.Fprintf(&b, "%s  %s\n", t.ItemMuted.Render("Run ID:  "), t.ItemNormal.Render(meta.RunID))
-	fmt.Fprintf(&b, "%s  %s\n", t.ItemMuted.Render("Estado:  "), t.StateBadge(meta.State))
-	fmt.Fprintf(&b, "%s  %s\n", t.ItemMuted.Render("Projetos:"), t.PaneTitleFocus.Render(formatProjectTags(meta.Projects)))
-	fmt.Fprintf(&b, "%s  %s\n", t.ItemMuted.Render("Agente:  "), t.ItemNormal.Render(fmt.Sprintf("%s (%s → %s)", meta.Agent, meta.OrchestratorModel, meta.ExecutorModel)))
-	promptWrapped := WrapText("Prompt:   "+meta.Prompt, wrapW)
-	b.WriteString(promptWrapped + "\n\n")
+	metaRow1 := StyleOnBG(ColorMuted, bg, false).Render("Estado: ") + t.StateBadge(meta.State) +
+		StyleOnBG(ColorMuted, bg, false).Render("   Repos: ") + StyleOnBG(ColorAccent, bg, true).Render(formatProjectTags(meta.Projects))
+	ctxLines = append(ctxLines, alignOnBG(metaRow1, "", cardInnerW, bg))
 
-	// Dual Gate & Spec Scorecard
-	b.WriteString(t.CardTitle.Render("DUAL GATE & QUALIDADE") + "\n")
-	b.WriteString(t.Divider.Render(strings.Repeat("─", minInt(wrapW, 56))) + "\n")
-
+	agentInfo := fmt.Sprintf("Agente: %s (%s → %s)", meta.Agent, meta.OrchestratorModel, meta.ExecutorModel)
+	ctxLines = append(ctxLines, renderWrappedLinesOnBG(agentInfo, cardInnerW, ColorSubtext, bg, false))
 	if p.Artifacts.Spec != nil {
-		fmt.Fprintf(&b, "  %s %s (%s / %s)\n",
-			t.BadgeOK.Render("✓"),
-			t.ItemNormal.Render(p.Artifacts.Spec.Title),
-			p.Artifacts.Spec.CommitType,
-			p.Artifacts.Spec.BranchSlug,
-		)
-	} else {
-		fmt.Fprintf(&b, "  %s\n", t.ItemMuted.Render("○ Spec ainda não gerada"))
+		specLine := fmt.Sprintf("Spec:   %s (%s · %s)", p.Artifacts.Spec.Title, p.Artifacts.Spec.CommitType, p.Artifacts.Spec.BranchSlug)
+		ctxLines = append(ctxLines, renderWrappedLinesOnBG(specLine, cardInnerW, ColorOK, bg, false))
 	}
 
-	if p.Artifacts.Gate1 != nil {
-		g := p.Artifacts.Gate1
-		status := t.BadgeOK.Render("✓ PASS")
-		if !g.Passed {
-			status = t.BadgeErr.Render("✗ FAIL")
-		}
-		fmt.Fprintf(&b, "  Gate 1 (pass %d): %s  %s\n",
-			g.Pass,
-			status,
-			t.ItemMuted.Render(fmt.Sprintf("checks=%d · scope_violations=%d", len(g.ProjectChecks), len(g.ScopeViolations))),
-		)
-	} else {
-		fmt.Fprintf(&b, "  %s\n", t.ItemMuted.Render("○ Gate 1 (Checks + Diff Scope Guard): aguardando execução"))
-	}
+	blocks = append(blocks, t.RenderCard(
+		wrapW,
+		StyleOnBG(ColorAccent, bg, true).Render("CONTEXTO DA DEMANDA"),
+		StyleOnBG(ColorMuted, bg, false).Render(meta.RunID),
+		strings.Join(ctxLines, "\n"),
+		false,
+	))
 
-	if p.Artifacts.Review != nil {
-		r := p.Artifacts.Review
-		verdict := t.BadgeOK.Render("✓ APPROVE")
-		if r.Verdict != "approve" {
-			verdict = t.BadgeErr.Render("✗ " + strings.ToUpper(r.Verdict))
-		}
-		fmt.Fprintf(&b, "  Blind Critic (pass %d): %s  %s\n",
-			r.Pass,
-			verdict,
-			t.ItemMuted.Render(fmt.Sprintf("defects=%d", len(r.Defects))),
-		)
-	} else {
-		fmt.Fprintf(&b, "  %s\n", t.ItemMuted.Render("○ Blind Critic (revisão independente): pendente"))
-	}
+	// 3. Dual Gate Scorecard & Artefatos Versionados (2-column grid on wide terminals!)
+	renderDualGateCard := func(w int) string {
+		iw := maxInt(12, w-6)
+		var gLines []string
 
-	// Artifacts status pills
-	b.WriteByte('\n')
-	b.WriteString(t.CardTitle.Render("ARTEFATOS VERSIONADOS") + "\n")
-	b.WriteString(t.Divider.Render(strings.Repeat("─", minInt(wrapW, 56))) + "\n")
-	artEntries := []struct {
-		name  string
-		ready bool
-	}{
-		{"01-context.md", strings.TrimSpace(p.Artifacts.ContextMD) != ""},
-		{"02-discovery.md", strings.TrimSpace(p.Artifacts.DiscoveryMD) != ""},
-		{"03-questions.json", p.Artifacts.Questions != nil},
-		{"05-spec.md", strings.TrimSpace(p.Artifacts.SpecMD) != ""},
-		{"06-gate1.json", p.Artifacts.Gate1 != nil},
-		{"07-review.json", p.Artifacts.Review != nil},
-		{"08-consolidation.json", p.Artifacts.Consolidation != nil},
-		{"09-delivery.json", p.Artifacts.Delivery != nil},
-	}
-	var pills []string
-	for _, ae := range artEntries {
-		if ae.ready {
-			pills = append(pills, t.BadgeOK.Render("✓ "+ae.name))
+		if p.Artifacts.Gate1 != nil {
+			g := p.Artifacts.Gate1
+			stPill := t.PillOK.Render("✓ PASS")
+			if !g.Passed {
+				stPill = t.PillErr.Render("✗ FAIL")
+			}
+			gLines = append(gLines, alignOnBG(
+				StyleOnBG(ColorText, bg, false).Render(fmt.Sprintf("Gate 1 (pass %d)", g.Pass)),
+				stPill, iw, bg,
+			))
+			gLines = append(gLines, renderWrappedLinesOnBG(
+				fmt.Sprintf("checks: %d · scope_violations: %d", len(g.ProjectChecks), len(g.ScopeViolations)),
+				iw, ColorMuted, bg, false,
+			))
 		} else {
-			pills = append(pills, t.ItemMuted.Render("○ "+ae.name))
+			gLines = append(gLines, alignOnBG(
+				StyleOnBG(ColorSubtext, bg, false).Render("Gate 1 (Checks + Scope)"),
+				t.PillMuted.Render("○ WAIT"), iw, bg,
+			))
 		}
-	}
-	b.WriteString("  " + strings.Join(pills[:4], "  ") + "\n")
-	b.WriteString("  " + strings.Join(pills[4:], "  ") + "\n")
 
+		gLines = append(gLines, StyleOnBG(ColorSurface, bg, false).Width(iw).Render(""))
+
+		if p.Artifacts.Review != nil {
+			r := p.Artifacts.Review
+			vPill := t.PillOK.Render("✓ APPROVE")
+			if r.Verdict != "approve" {
+				vPill = t.PillErr.Render("✗ " + strings.ToUpper(r.Verdict))
+			}
+			gLines = append(gLines, alignOnBG(
+				StyleOnBG(ColorText, bg, false).Render(fmt.Sprintf("Blind Critic (pass %d)", r.Pass)),
+				vPill, iw, bg,
+			))
+			gLines = append(gLines, renderWrappedLinesOnBG(
+				fmt.Sprintf("defects apontados: %d", len(r.Defects)),
+				iw, ColorMuted, bg, false,
+			))
+		} else {
+			gLines = append(gLines, alignOnBG(
+				StyleOnBG(ColorSubtext, bg, false).Render("Blind Critic"),
+				t.PillMuted.Render("○ WAIT"), iw, bg,
+			))
+		}
+
+		return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render("DUAL GATE VERIFICATION"), "", strings.Join(gLines, "\n"), false)
+	}
+
+	renderArtifactsCard := func(w int) string {
+		iw := maxInt(12, w-6)
+		artEntries := []struct {
+			name  string
+			ready bool
+		}{
+			{"01-context.md", strings.TrimSpace(p.Artifacts.ContextMD) != ""},
+			{"02-discovery.md", strings.TrimSpace(p.Artifacts.DiscoveryMD) != ""},
+			{"03-questions.json", p.Artifacts.Questions != nil},
+			{"05-spec.md", strings.TrimSpace(p.Artifacts.SpecMD) != ""},
+			{"06-gate1.json", p.Artifacts.Gate1 != nil},
+			{"07-review.json", p.Artifacts.Review != nil},
+			{"08-consolidation.json", p.Artifacts.Consolidation != nil},
+			{"09-delivery.json", p.Artifacts.Delivery != nil},
+		}
+		var rows []string
+		for i := 0; i < len(artEntries); i += 2 {
+			a := artEntries[i]
+			b := artEntries[i+1]
+			fmtEntry := func(name string, ready bool) string {
+				if ready {
+					return StyleOnBG(ColorOK, bg, true).Render("✓ ") + StyleOnBG(ColorText, bg, false).Render(name)
+				}
+				return StyleOnBG(ColorDim, bg, false).Render("○ " + name)
+			}
+			rows = append(rows, alignOnBG(fmtEntry(a.name, a.ready), fmtEntry(b.name, b.ready), iw, bg))
+		}
+		return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render("ARTEFATOS VERSIONADOS"), "", strings.Join(rows, "\n"), false)
+	}
+
+	if wrapW >= 80 {
+		leftW := (wrapW - 2) / 2
+		rightW := wrapW - 2 - leftW
+		gap := StyleOnBG(ColorBG, ColorBG, false).Render("  ")
+		blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top, renderDualGateCard(leftW), gap, renderArtifactsCard(rightW)))
+	} else {
+		blocks = append(blocks, renderDualGateCard(wrapW), renderArtifactsCard(wrapW))
+	}
+
+	// 4. Delivery Card
 	if p.Artifacts.Delivery != nil {
-		b.WriteByte('\n')
-		b.WriteString(t.CardTitle.Render(fmt.Sprintf("DELIVERY (%s)", p.Artifacts.Delivery.Strategy)) + "\n")
-		b.WriteString(t.Divider.Render(strings.Repeat("─", minInt(wrapW, 56))) + "\n")
+		var dLines []string
 		for _, r := range p.Artifacts.Delivery.Repositories {
-			line := fmt.Sprintf("  @%s  branch=%s  commits=%d  pushed=%v", r.Project, r.Branch, len(r.Commits), r.Pushed)
+			line := fmt.Sprintf("@%s  branch=%s  commits=%d  pushed=%v", r.Project, r.Branch, len(r.Commits), r.Pushed)
 			if r.PRURL != "" {
 				line += "  pr=" + r.PRURL
 			}
-			b.WriteString(WrapText(line, wrapW) + "\n")
+			dLines = append(dLines, renderWrappedLinesOnBG(line, cardInnerW, ColorText, bg, false))
 		}
+		blocks = append(blocks, t.RenderCard(
+			wrapW,
+			StyleOnBG(ColorOK, bg, true).Render("✓ DELIVERY DETERMINÍSTICO"),
+			StyleOnBG(ColorMuted, bg, false).Render(p.Artifacts.Delivery.Strategy),
+			strings.Join(dLines, "\n"),
+			false,
+		))
 	}
 
+	// 5. Escalated Worktrees Card
 	if meta.State == store.StateEscalated && len(p.Artifacts.Worktrees) > 0 {
-		b.WriteByte('\n')
-		b.WriteString(t.ErrorText.Render("WORKTREES PRESERVADOS PARA INSPEÇÃO MANUAL") + "\n")
+		var wLines []string
 		for proj, path := range p.Artifacts.Worktrees {
-			b.WriteString(WrapText(fmt.Sprintf("  - @%s: %s", proj, path), wrapW) + "\n")
+			wLines = append(wLines, renderWrappedLinesOnBG(fmt.Sprintf("@%s: %s", proj, path), cardInnerW, ColorText, ColorErrSoft, false))
 		}
+		blocks = append(blocks, t.RenderCard(
+			wrapW,
+			StyleOnBG(ColorErr, ColorErrSoft, true).Render("WORKTREES PRESERVADOS"),
+			"",
+			strings.Join(wLines, "\n"),
+			true,
+		))
 	}
 
-	return b.String()
+	return strings.Join(blocks, "\n\n")
 }
 
 func (p *RightPane) renderInteractiveQuestions(theme Theme, width int) string {
 	if len(p.Drafts) == 0 {
-		return "Nenhuma pergunta pendente."
+		return StyleOnBG(ColorMuted, ColorBG, false).Render("Nenhuma pergunta pendente.")
 	}
 	d := p.Drafts[p.QuestionIdx]
-	var b strings.Builder
+	bg := ColorSurface
+	cardInnerW := maxInt(16, width-6)
 
-	// Visual stepper across all questions (e.g., [✓ Q1] [▸ Q2] [○ Q3])
+	// Stepper pills across all questions
 	steps := make([]string, len(p.Drafts))
 	for i, dr := range p.Drafts {
 		id := dr.Question.ID
@@ -994,93 +1048,158 @@ func (p *RightPane) renderInteractiveQuestions(theme Theme, width int) string {
 			steps[i] = theme.StepperPending.Render("○ " + id)
 		}
 	}
-	fmt.Fprintf(&b, "%s  %s\n\n", strings.Join(steps, "  "), theme.ItemMuted.Render(fmt.Sprintf("(%d/%d confirmadas)", p.confirmedCount(), len(p.Drafts))))
-	fmt.Fprintf(&b, "%s  %s  %s\n",
-		theme.BadgeWarn.Render(fmt.Sprintf("Pergunta %d/%d", p.QuestionIdx+1, len(p.Drafts))),
-		theme.PaneTitleFocus.Render("@"+d.Question.Project),
-		theme.ItemMuted.Render("· "+d.Question.Type),
+	stepperBar := alignOnBG(
+		strings.Join(steps, StyleOnBG(ColorBG, ColorBG, false).Render("  ")),
+		StyleOnBG(ColorMuted, ColorBG, false).Render(fmt.Sprintf("%d/%d confirmadas · Contrato B", p.confirmedCount(), len(p.Drafts))),
+		width, ColorBG,
 	)
-	b.WriteString(theme.Divider.Render(strings.Repeat("─", minInt(width, 60))) + "\n")
-	fmt.Fprintf(&b, "%s\n", theme.ItemNormal.Bold(true).Render(WrapText(d.Question.Question, maxInt(20, width))))
-	fmt.Fprintf(&b, "%s\n\n", theme.ItemMuted.Render(WrapText("Por que importa: "+d.Question.WhyItMatters, maxInt(20, width))))
+
+	var bodyLines []string
+	bodyLines = append(bodyLines, renderWrappedLinesOnBG(d.Question.Question, cardInnerW, ColorText, bg, true))
+	bodyLines = append(bodyLines, renderWrappedLinesOnBG("Por que importa: "+d.Question.WhyItMatters, cardInnerW, ColorMuted, bg, false))
+	bodyLines = append(bodyLines, StyleOnBG(bg, bg, false).Width(cardInnerW).Render(""))
 
 	if d.Question.Type == "free_text" {
-		b.WriteString(theme.ItemMuted.Render("Resposta:") + "\n")
-		b.WriteString("  " + d.CustomInput.View() + "\n")
+		bodyLines = append(bodyLines, StyleOnBG(ColorSubtext, bg, true).Render("Resposta:"))
+		bodyLines = append(bodyLines, "  "+d.CustomInput.View())
 	} else {
 		for idx, opt := range d.Question.Options {
-			cursor := "  "
-			if idx == d.OptionCursor {
-				cursor = "▸ "
+			isCursor := idx == d.OptionCursor
+			isSelected := d.SelectedOptions[idx]
+			rowBG := bg
+			if isCursor {
+				rowBG = ColorAccentSoft
 			}
+
 			mark := "( )"
 			if d.Question.Type == "multi_choice" {
 				mark = "[ ]"
 			}
-			if d.SelectedOptions[idx] {
+			if isSelected {
 				if d.Question.Type == "multi_choice" {
 					mark = "[x]"
 				} else {
 					mark = "(●)"
 				}
 			}
-			line := WrapText(fmt.Sprintf("%s%s %s", cursor, mark, opt), maxInt(20, width-2))
-			if idx == d.OptionCursor {
-				b.WriteString(theme.AccentBar.Render("▎") + theme.ItemSelected.Render(" "+line) + "\n")
-			} else {
-				b.WriteString("  " + line + "\n")
+
+			bar := StyleOnBG(ColorDim, rowBG, false).Render(" ")
+			if isCursor {
+				bar = StyleOnBG(ColorAccent, rowBG, true).Render("▎")
+			}
+			markFG := ColorMuted
+			if isSelected {
+				markFG = ColorOK
+			}
+			prefix := bar + StyleOnBG(markFG, rowBG, isSelected).Render(" "+mark+" ")
+			wrappedOpt := WrapText(opt, maxInt(12, cardInnerW-7))
+			optLines := strings.Split(wrappedOpt, "\n")
+			for li, ol := range optLines {
+				if li == 0 {
+					bodyLines = append(bodyLines, alignOnBG(prefix+StyleOnBG(ColorText, rowBG, isCursor || isSelected).Render(ol), "", cardInnerW, rowBG))
+				} else {
+					bodyLines = append(bodyLines, alignOnBG(StyleOnBG(ColorText, rowBG, isCursor || isSelected).Render("      "+ol), "", cardInnerW, rowBG))
+				}
 			}
 		}
-		b.WriteString("\n" + theme.ItemMuted.Render("Nota opcional ([e] editar):") + "\n  " + d.CustomInput.View() + "\n")
+		bodyLines = append(bodyLines, StyleOnBG(bg, bg, false).Width(cardInnerW).Render(""))
+		bodyLines = append(bodyLines, StyleOnBG(ColorMuted, bg, false).Width(cardInnerW).Render("Nota opcional ([e] editar):"))
+		bodyLines = append(bodyLines, "  "+d.CustomInput.View())
 	}
-	return b.String()
+
+	qHeaderLeft := theme.PillWarn.Render(d.Question.ID) +
+		StyleOnBG(ColorAccent, bg, true).Render("  @"+d.Question.Project) +
+		StyleOnBG(ColorMuted, bg, false).Render(" · "+d.Question.Type)
+	qHeaderRight := StyleOnBG(ColorMuted, bg, false).Render(fmt.Sprintf("Pergunta %d/%d", p.QuestionIdx+1, len(p.Drafts)))
+
+	card := theme.RenderCard(width, qHeaderLeft, qHeaderRight, strings.Join(bodyLines, "\n"), false)
+	return stepperBar + "\n\n" + card
 }
 
-func (p *RightPane) renderReadOnlyQuestions() string {
+func (p *RightPane) renderReadOnlyQuestions(wrapW int) string {
+	t := p.Theme
 	if p.Artifacts.Questions == nil {
-		return "Nenhuma pergunta gerada para esta demanda ainda."
+		empty := renderWrappedLinesOnBG("Nenhuma pergunta gerada para esta demanda ainda.", maxInt(16, wrapW-6), ColorMuted, ColorSurface, false)
+		return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorSurface, true).Render("PERGUNTAS DE CLARIFICAÇÃO"), "", empty, false)
 	}
 	qr := p.Artifacts.Questions
-	var b strings.Builder
-	fmt.Fprintf(&b, "Status: %s | Perguntas: %d\n\n", qr.Status, len(qr.Questions))
 	ansMap := make(map[string]contracts.Answer)
 	if p.Artifacts.Answers != nil {
 		for _, a := range p.Artifacts.Answers.Answers {
 			ansMap[a.QuestionID] = a
 		}
 	}
-	for _, q := range qr.Questions {
-		fmt.Fprintf(&b, "[%s] (@%s) %s\n", q.ID, q.Project, q.Question)
-		fmt.Fprintf(&b, "  Motivo: %s\n", q.WhyItMatters)
-		if a, ok := ansMap[q.ID]; ok {
-			fmt.Fprintf(&b, "  Resposta: %s", strings.Join(a.SelectedOptions, ", "))
-			if a.CustomNote != "" {
-				fmt.Fprintf(&b, " (nota: %s)", a.CustomNote)
-			}
-			b.WriteByte('\n')
-		}
-		b.WriteByte('\n')
+
+	var blocks []string
+	// Status header strip
+	statusPill := t.PillOK.Render("✓ " + qr.Status)
+	if len(ansMap) < len(qr.Questions) {
+		statusPill = t.PillWarn.Render("? " + qr.Status)
 	}
-	return b.String()
+	topMeta := alignOnBG(
+		statusPill+StyleOnBG(ColorSubtext, ColorBG, false).Render(fmt.Sprintf("  %d/%d respondidas", len(ansMap), len(qr.Questions))),
+		StyleOnBG(ColorMuted, ColorBG, false).Render("Contrato B · read-only"),
+		wrapW, ColorBG,
+	)
+	blocks = append(blocks, topMeta)
+
+	bg := ColorSurface
+	cardInnerW := maxInt(16, wrapW-6)
+
+	for _, q := range qr.Questions {
+		ans, answered := ansMap[q.ID]
+		badge := t.PillMuted.Render("○ Pendente")
+		if answered {
+			badge = t.PillOK.Render("✓ Respondida")
+		}
+		hLeft := t.PillWarn.Render(q.ID) + StyleOnBG(ColorAccent, bg, true).Render("  @"+q.Project)
+
+		var qLines []string
+		qLines = append(qLines, renderWrappedLinesOnBG(q.Question, cardInnerW, ColorText, bg, true))
+		qLines = append(qLines, renderWrappedLinesOnBG("Motivo: "+q.WhyItMatters, cardInnerW, ColorMuted, bg, false))
+		if answered {
+			qLines = append(qLines, StyleOnBG(bg, bg, false).Width(cardInnerW).Render(""))
+			ansText := "✓ Resposta: " + strings.Join(ans.SelectedOptions, ", ")
+			if ans.CustomNote != "" {
+				ansText += " (nota: " + ans.CustomNote + ")"
+			}
+			qLines = append(qLines, renderWrappedLinesOnBG(ansText, cardInnerW, ColorOK, ColorOKSoft, true))
+		}
+		blocks = append(blocks, t.RenderCard(wrapW, hLeft, badge, strings.Join(qLines, "\n"), false))
+	}
+
+	return strings.Join(blocks, "\n\n")
 }
 
-func (p *RightPane) renderSpecContent() string {
+func (p *RightPane) renderSpecContent(wrapW int) string {
+	t := p.Theme
 	md := strings.TrimSpace(p.Artifacts.SpecMD)
 	if md == "" {
-		return p.Theme.ItemMuted.Render("Spec (05-spec.md) ainda não gerada para esta demanda.")
+		empty := renderWrappedLinesOnBG("Spec (05-spec.md) ainda não gerada para esta demanda.", maxInt(16, wrapW-6), ColorMuted, ColorSurface, false)
+		return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorSurface, true).Render("ESPECIFICAÇÃO CANÔNICA"), "", empty, false)
 	}
-	wrapWidth := maxInt(30, p.Viewport.Width-2)
-	if md == p.lastRenderedSpecMD && wrapWidth == p.lastRenderedWidth && p.cachedSpecRender != "" {
-		return p.cachedSpecRender
+	renderW := maxInt(30, p.Viewport.Width-2)
+	if md != p.lastRenderedSpecMD || renderW != p.lastRenderedWidth || p.cachedSpecRender == "" {
+		rendered, err := renderMarkdownGlamour(md, renderW)
+		if err != nil || strings.TrimSpace(rendered) == "" {
+			rendered = md
+		}
+		p.lastRenderedSpecMD = md
+		p.lastRenderedWidth = renderW
+		p.cachedSpecRender = rendered
 	}
-	rendered, err := renderMarkdownGlamour(md, wrapWidth)
-	if err != nil || strings.TrimSpace(rendered) == "" {
-		rendered = md
+
+	if p.Artifacts.Spec != nil {
+		sp := p.Artifacts.Spec
+		bg := ColorSurface
+		cardInnerW := maxInt(16, wrapW-6)
+		hLeft := StyleOnBG(ColorAccent, bg, true).Render(sp.Title)
+		hRight := t.PillRun.Render(sp.CommitType) + StyleOnBG(bg, bg, false).Render(" ") + t.PillMuted.Render(sp.BranchSlug)
+		metaLine := fmt.Sprintf("Ordem de execução: %s", formatProjectTags(sp.ExecutionOrder))
+		headerCard := t.RenderCard(wrapW, hLeft, hRight, renderWrappedLinesOnBG(metaLine, cardInnerW, ColorSubtext, bg, false), false)
+		return headerCard + "\n" + p.cachedSpecRender
 	}
-	p.lastRenderedSpecMD = md
-	p.lastRenderedWidth = wrapWidth
-	p.cachedSpecRender = rendered
-	return rendered
+	return p.cachedSpecRender
 }
 
 func renderMarkdownGlamour(md string, width int) (string, error) {
@@ -1109,117 +1228,156 @@ func (p *RightPane) renderLogsContent(wrapW int) string {
 		raw.WriteString(p.Artifacts.ExecutionLog)
 	}
 	if raw.Len() == 0 {
-		return p.Theme.ItemMuted.Render("Nenhum log -p disponível para esta demanda ainda.")
+		empty := renderWrappedLinesOnBG("Nenhum log -p disponível para esta demanda ainda.", maxInt(16, wrapW-6), ColorMuted, ColorSurface, false)
+		return p.Theme.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorSurface, true).Render("STREAM -p"), "", empty, false)
 	}
+
+	header := alignOnBG(
+		StyleOnBG(ColorOK, ColorBG, true).Render("● ")+StyleOnBG(ColorMuted, ColorBG, false).Render("Stream -p · Process Group isolado"),
+		StyleOnBG(ColorMuted, ColorBG, false).Render("[g] topo · [G] fim"),
+		wrapW, ColorBG,
+	)
 
 	wrapped := WrapText(raw.String(), wrapW)
 	lines := strings.Split(wrapped, "\n")
-	out := make([]string, len(lines))
-	for i, ln := range lines {
-		out[i] = p.Theme.FormatLogLine(ln)
+	out := make([]string, 0, len(lines)+2)
+	out = append(out, header, StyleOnBG(ColorHairline, ColorBG, false).Render(strings.Repeat("─", wrapW)))
+	for _, ln := range lines {
+		out = append(out, p.Theme.FormatLogLine(ln))
 	}
 	return strings.Join(out, "\n")
 }
 
 func (p *RightPane) renderDeliverySelector(theme Theme, width int) string {
-	var b strings.Builder
-	b.WriteString(theme.CardTitle.Render("ENTREGA DETERMINÍSTICA (0 TOKENS · internal/gitops)") + "\n")
+	bg := ColorSurface
+	innerW := maxInt(16, width-6)
+	var rows []string
 	for i, s := range DeliveryStrategies {
 		desc := deliveryStrategyDescriptions[s]
 		if i == p.DeliveryIdx {
+			bar := StyleOnBG(ColorAccent, ColorAccentSoft, true).Render("▎")
 			row := fmt.Sprintf(" ▸ %-15s  %s", s, desc)
-			b.WriteString(theme.AccentBar.Render("▎") + theme.ItemSelected.Width(maxInt(10, width-1)).Render(Truncate(row, maxInt(10, width-1))) + "\n")
+			rows = append(rows, bar+StyleOnBG(ColorText, ColorAccentSoft, true).Width(maxInt(10, innerW-1)).Render(Truncate(row, maxInt(10, innerW-1))))
 		} else {
 			row := fmt.Sprintf("   %-15s  %s", s, desc)
-			b.WriteString(theme.ItemMuted.Render(Truncate(row, width)) + "\n")
+			rows = append(rows, StyleOnBG(ColorMuted, bg, false).Width(innerW).Render(Truncate(row, innerW)))
 		}
 	}
-	return b.String()
+	return theme.RenderCard(
+		width,
+		StyleOnBG(ColorOK, bg, true).Render("▸ ENTREGA DETERMINÍSTICA (0 TOKENS)"),
+		StyleOnBG(ColorMuted, bg, false).Render("internal/gitops"),
+		strings.Join(rows, "\n"),
+		false,
+	)
 }
 
 func (p *RightPane) renderDiffPRContent(wrapW int) string {
 	t := p.Theme
-	var b strings.Builder
+	bg := ColorSurface
+	var blocks []string
 
-	if p.Artifacts.Gate1 != nil {
+	renderGate1 := func(w int) string {
 		g := p.Artifacts.Gate1
-		badge := t.BadgeOK.Render("✓ PASS")
+		iw := maxInt(14, w-6)
+		badge := t.PillOK.Render("✓ PASS")
 		if !g.Passed {
-			badge = t.BadgeErr.Render("✗ FAIL")
+			badge = t.PillErr.Render("✗ FAIL")
 		}
-		b.WriteString(t.CardTitle.Render(fmt.Sprintf("GATE 1 — CHECKS & SCOPE GUARD (Pass %d)", g.Pass)) + "  " + badge + "\n")
-		b.WriteString(t.Divider.Render(strings.Repeat("─", minInt(wrapW, 56))) + "\n")
+		var lines []string
 		if len(g.ScopeViolations) > 0 {
-			b.WriteString(t.ErrorText.Render("  Scope Violations:") + "\n")
+			lines = append(lines, StyleOnBG(ColorErr, bg, true).Width(iw).Render("Scope Violations:"))
 			for _, v := range g.ScopeViolations {
-				b.WriteString(t.ErrorText.Render(WrapText(fmt.Sprintf("    ✗ @%s %s (%s)", v.Project, v.File, v.Status), wrapW)) + "\n")
+				lines = append(lines, renderWrappedLinesOnBG(fmt.Sprintf("✗ @%s %s (%s)", v.Project, v.File, v.Status), iw, ColorErr, bg, false))
 			}
 		} else {
-			b.WriteString(t.BadgeOK.Render("  ✓ Scope Guard: 0 violações fora da Spec") + "\n")
+			lines = append(lines, StyleOnBG(ColorOK, bg, true).Width(iw).Render("✓ Scope Guard: 0 violações fora da Spec"))
 		}
 		for _, c := range g.ProjectChecks {
-			mark := t.BadgeOK.Render("✓")
+			mark := "✓"
+			fg := ColorOK
 			if c.ExitCode != 0 {
-				mark = t.BadgeErr.Render("✗")
+				mark = "✗"
+				fg = ColorErr
 			}
-			line := WrapText(fmt.Sprintf("@%s `%s` -> exit=%d (%dms)", c.Project, c.Command, c.ExitCode, c.DurationMs), maxInt(16, wrapW-4))
-			b.WriteString("  " + mark + " " + line + "\n")
+			lines = append(lines, renderWrappedLinesOnBG(
+				fmt.Sprintf("%s @%s `%s` -> exit=%d (%dms)", mark, c.Project, c.Command, c.ExitCode, c.DurationMs),
+				iw, fg, bg, false,
+			))
 		}
-		b.WriteByte('\n')
+		return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render(fmt.Sprintf("GATE 1 (Pass %d)", g.Pass)), badge, strings.Join(lines, "\n"), !g.Passed)
 	}
 
-	if p.Artifacts.Review != nil {
+	renderCritic := func(w int) string {
 		r := p.Artifacts.Review
-		badge := t.BadgeOK.Render("✓ APPROVE")
+		iw := maxInt(14, w-6)
+		badge := t.PillOK.Render("✓ APPROVE")
 		if r.Verdict != "approve" {
-			badge = t.BadgeErr.Render("✗ " + strings.ToUpper(r.Verdict))
+			badge = t.PillErr.Render("✗ " + strings.ToUpper(r.Verdict))
 		}
-		b.WriteString(t.CardTitle.Render(fmt.Sprintf("BLIND CRITIC (Pass %d)", r.Pass)) + "  " + badge + "\n")
-		b.WriteString(t.Divider.Render(strings.Repeat("─", minInt(wrapW, 56))) + "\n")
+		var lines []string
 		if len(r.Defects) == 0 {
-			b.WriteString(t.BadgeOK.Render("  ✓ Sem defeitos apontados.") + "\n")
+			lines = append(lines, StyleOnBG(ColorOK, bg, true).Width(iw).Render("✓ Sem defeitos apontados."))
 		}
 		for _, d := range r.Defects {
-			sevStyle := t.BadgeMuted
+			sevPill := t.PillMuted.Render(strings.ToUpper(d.Severity))
 			if d.Severity == "blocker" || d.Severity == "major" {
-				sevStyle = t.BadgeErr
+				sevPill = t.PillErr.Render(strings.ToUpper(d.Severity))
 			} else if d.Severity == "minor" {
-				sevStyle = t.BadgeWarn
+				sevPill = t.PillWarn.Render(strings.ToUpper(d.Severity))
 			}
-			head := fmt.Sprintf("  %s %s @%s %s", sevStyle.Render("["+strings.ToUpper(d.Severity)+"]"), t.ItemMuted.Render(d.ID), d.Project, d.File)
-			b.WriteString(head + "\n")
-			b.WriteString("    " + WrapText(d.Issue, maxInt(16, wrapW-4)) + "\n")
+			head := sevPill + StyleOnBG(ColorSubtext, bg, false).Render(fmt.Sprintf(" %s @%s %s", d.ID, d.Project, d.File))
+			lines = append(lines, alignOnBG(head, "", iw, bg))
+			lines = append(lines, renderWrappedLinesOnBG("  "+d.Issue, iw, ColorText, bg, false))
 		}
-		b.WriteByte('\n')
+		return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render(fmt.Sprintf("BLIND CRITIC (Pass %d)", r.Pass)), badge, strings.Join(lines, "\n"), r.Verdict != "approve")
+	}
+
+	if p.Artifacts.Gate1 != nil && p.Artifacts.Review != nil && wrapW >= 80 {
+		leftW := (wrapW - 2) / 2
+		rightW := wrapW - 2 - leftW
+		gap := StyleOnBG(ColorBG, ColorBG, false).Render("  ")
+		blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top, renderGate1(leftW), gap, renderCritic(rightW)))
+	} else {
+		if p.Artifacts.Gate1 != nil {
+			blocks = append(blocks, renderGate1(wrapW))
+		}
+		if p.Artifacts.Review != nil {
+			blocks = append(blocks, renderCritic(wrapW))
+		}
 	}
 
 	if p.Artifacts.Consolidation != nil {
 		c := p.Artifacts.Consolidation
-		b.WriteString(t.CardTitle.Render("CONSOLIDAÇÃO AS-BUILT & .koda/") + "\n")
-		b.WriteString(t.Divider.Render(strings.Repeat("─", minInt(wrapW, 56))) + "\n")
-		fmt.Fprintf(&b, "  Specs As-Built: %d  ·  Memory Updates: %d\n\n", len(c.AsBuiltSpecs), len(c.MemoryUpdates))
+		iw := maxInt(14, wrapW-6)
+		body := renderWrappedLinesOnBG(
+			fmt.Sprintf("Specs As-Built: %d  ·  Atualizações de memória .koda/: %d", len(c.AsBuiltSpecs), len(c.MemoryUpdates)),
+			iw, ColorText, bg, false,
+		)
+		blocks = append(blocks, t.RenderCard(wrapW, StyleOnBG(ColorAccent, bg, true).Render("CONSOLIDAÇÃO AS-BUILT & .koda/"), t.PillOK.Render("✓ OK"), body, false))
 	}
 
 	if p.Artifacts.Delivery != nil {
 		d := p.Artifacts.Delivery
-		b.WriteString(t.CardTitle.Render(fmt.Sprintf("DELIVERY (%s)", d.Strategy)) + "\n")
-		b.WriteString(t.Divider.Render(strings.Repeat("─", minInt(wrapW, 56))) + "\n")
+		iw := maxInt(14, wrapW-6)
+		var lines []string
 		for _, r := range d.Repositories {
-			b.WriteString("  " + t.PaneTitleFocus.Render("@"+r.Project) + "\n")
-			fmt.Fprintf(&b, "    Branch:  %s (base: %s)\n", r.Branch, r.BaseBranch)
-			fmt.Fprintf(&b, "    Commits: %d\n", len(r.Commits))
+			lines = append(lines, StyleOnBG(ColorAccent, bg, true).Width(iw).Render("@"+r.Project))
+			lines = append(lines, renderWrappedLinesOnBG(fmt.Sprintf("  Branch:  %s (base: %s)", r.Branch, r.BaseBranch), iw, ColorText, bg, false))
+			lines = append(lines, renderWrappedLinesOnBG(fmt.Sprintf("  Commits: %d · Pushed: %v", len(r.Commits), r.Pushed), iw, ColorSubtext, bg, false))
 			for _, cm := range r.Commits {
-				b.WriteString(WrapText(fmt.Sprintf("      - %s %s", cm.SHA, cm.Message), wrapW) + "\n")
+				lines = append(lines, renderWrappedLinesOnBG(fmt.Sprintf("    - %s %s", cm.SHA, cm.Message), iw, ColorMuted, bg, false))
 			}
-			fmt.Fprintf(&b, "    Pushed:  %v\n", r.Pushed)
 			if r.PRURL != "" {
-				b.WriteString("    PR URL:  " + t.BadgeOK.Render(r.PRURL) + "\n")
+				lines = append(lines, renderWrappedLinesOnBG("  PR URL:  "+r.PRURL, iw, ColorOK, bg, true))
 			}
 		}
+		blocks = append(blocks, t.RenderCard(wrapW, StyleOnBG(ColorOK, bg, true).Render("DELIVERY"), StyleOnBG(ColorMuted, bg, false).Render(d.Strategy), strings.Join(lines, "\n"), false))
 	}
 
-	if b.Len() == 0 {
-		return t.ItemMuted.Render("Aguardando resultados de Gate 1, Blind Critic e Delivery.")
+	if len(blocks) == 0 {
+		empty := renderWrappedLinesOnBG("Aguardando resultados de Gate 1, Blind Critic e Delivery.", maxInt(16, wrapW-6), ColorMuted, ColorSurface, false)
+		return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorSurface, true).Render("DUAL GATE & DELIVERY"), "", empty, false)
 	}
-	return b.String()
+	return strings.Join(blocks, "\n\n")
 }

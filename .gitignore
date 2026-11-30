@@ -6,5 +6,6 @@
 *.out
 coverage.txt
 
-# Local UI preview mockup
+# Local UI preview mockup & screenshots
 tui-preview.html
+tui-print.png
