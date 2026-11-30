@@ -50,3 +50,8 @@
 - **Decisão:** `agents.Result.Usage` é extraído apenas de campos reportados pelo CLI (claude `result`: `usage.*`, `total_cost_usd`, `num_turns`; codex `turn.completed.usage`); formatos não observados (agy) ficam zero, nunca estimados. `meta.json` acumula `usage` por fase (`omitempty`), com retries de reparo em `repair`.
 - **Motivo:** Medir antes de otimizar tokens, sem inventar números.
 
+## ADR-011: Backpressure por Coalescência de Stream e Render por Frame
+- **Status:** Aceito (`M8`)
+- **Decisão:** O orchestrator agrupa deltas de texto `EventAgentStream` do mesmo fase/projeto (≤ 50 ms ou 4 KB) sob um único mutex de envio; qualquer outro evento força o flush antes, então nada é descartado nem reordenado. Na TUI, append de log só atualiza caches incrementais e o `viewport.SetContent` acontece uma vez por `View()`; artefatos vêm de cache por `runID` + `mtime`/tamanho carregado via `tea.Cmd`, e eventos de estado atualizam a `RunMeta` em memória (sem `ListRuns`).
+- **Motivo:** Agentes verbosos geravam um evento e um re-render completo por token, bloqueando a FSM e deixando a TUI quadrática.
+

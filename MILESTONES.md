@@ -69,10 +69,10 @@
 
 ## M8 — Desempenho da TUI e Backpressure
 - **Entregas:**
-  - [ ] C1 — Aba Logs com cache incremental de wrap e ring buffer único.
-  - [ ] C2 — Cache de artefatos por `runID` + `mtime`, leitura via `tea.Cmd`, `ListRuns` só no init/refresh.
-  - [ ] C3 — Trabalho por frame (spinner só com run ativa, caches de render/estilos, layout em `SetSize`, glamour por largura).
-  - [ ] B4 — Coalescência de `EventAgentStream` no orchestrator (~50 ms / ~4 KB) sem reordenar eventos de estado.
+  - [x] C1 — Aba Logs com cache incremental de wrap e ring buffer único.
+  - [x] C2 — Cache de artefatos por `runID` + `mtime`, leitura via `tea.Cmd`, `ListRuns` só no init/refresh.
+  - [x] C3 — Trabalho por frame (spinner só com run ativa, caches de render/estilos, layout em `SetSize`, glamour por largura).
+  - [x] B4 — Coalescência de `EventAgentStream` no orchestrator (~50 ms / ~4 KB) sem reordenar eventos de estado.
 - **Aceite:** saída renderizada idêntica byte a byte nos testes existentes.
 
 ## M9 — Limpeza e Paralelismo de Checks

@@ -3,7 +3,9 @@ package panes
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
+	"unsafe"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -94,6 +96,11 @@ type RightPane struct {
 	LiveLogsRunID string
 	streamPrefix  string
 	streamOpen    bool
+	logs          logRenderCache
+	// logsDirty defers the Logs viewport refresh to the next View (once per frame instead of
+	// once per token); logsStick remembers whether the user was following the tail.
+	logsDirty bool
+	logsStick bool
 
 	// Live activity banner text shown while an LLM/FSM phase is running.
 	ActivityBannerText string
@@ -124,6 +131,36 @@ type RightPane struct {
 	lastRenderedSpecMD string
 	lastRenderedWidth  int
 	cachedSpecRender   string
+
+	// Render caches (C3): pure memoization, the rendered output is unchanged.
+	lastWrapWidth  int // width the viewport content was last wrapped at
+	tabsKey        tabSegmentsKey
+	tabsCache      []string
+	questionsKey   string
+	questionsCache string
+	welcomeKey     welcomeCacheKey
+}
+
+type tabSegmentsKey struct {
+	width          int
+	focused, valid bool
+	tab            RightTab
+	alerts         [3]bool
+}
+
+type welcomeCacheKey struct {
+	projects *ProjectItem
+	projN    int
+	agents   *AgentItem
+	agN      int
+	active   string
+	width    int
+}
+
+// viewportContentWidth is the single source of the viewport width for a pane width: content
+// is wrapped (SetSize/RefreshViewport) and displayed (View) at exactly this width.
+func viewportContentWidth(width int) int {
+	return maxInt(18, maxInt(20, width-2)-2)
 }
 
 // NewRightPane initializes a RightPane with default Atelier Noir theme, inputs, and viewport.
@@ -148,7 +185,7 @@ func (p *RightPane) SetSize(width, height int) {
 	p.Height = height
 	innerW := maxInt(20, width-4)
 	vpH := maxInt(4, height-5)
-	p.Viewport.Width = innerW
+	p.Viewport.Width = viewportContentWidth(width)
 	p.Viewport.Height = vpH
 	p.RevisionInput.Width = maxInt(20, innerW-4)
 	for i := range p.Drafts {
@@ -187,29 +224,22 @@ func (p *RightPane) ResetLiveLogs(runID string) {
 	p.LiveLogsRunID = runID
 	p.streamPrefix = ""
 	p.streamOpen = false
+	p.logs.reset()
 }
 
 // AppendLog appends a live log line and auto-scrolls when viewing TabLogs.
 func (p *RightPane) AppendLog(line string) {
-	const maxLiveLogs = 2000
 	p.streamOpen = false
 	p.streamPrefix = ""
 	p.LiveLogs = append(p.LiveLogs, line)
-	if len(p.LiveLogs) > maxLiveLogs {
-		p.LiveLogs = p.LiveLogs[len(p.LiveLogs)-maxLiveLogs:]
-	}
-	if p.ActiveTab == TabLogs {
-		atBottom := p.Viewport.AtBottom()
-		p.RefreshViewport()
-		if atBottom {
-			p.Viewport.GotoBottom()
-		}
-	}
+	p.pruneLiveLogs()
+	p.refreshLogsTab()
 }
 
 // AppendStreamText appends incremental text deltas cleanly without starting a new line per token.
+// An open stream line is capped at maxStreamLineBytes: further text continues on a new line
+// with the same prefix, so a token storm never makes one line (and its re-wrap) unbounded.
 func (p *RightPane) AppendStreamText(prefix, delta string) {
-	const maxLiveLogs = 2000
 	if delta == "" {
 		return
 	}
@@ -222,8 +252,10 @@ func (p *RightPane) AppendStreamText(prefix, delta string) {
 		if part == "" {
 			continue
 		}
-		if p.streamOpen && p.streamPrefix == prefix && len(p.LiveLogs) > 0 {
-			p.LiveLogs[len(p.LiveLogs)-1] += part
+		last := len(p.LiveLogs) - 1
+		if p.streamOpen && p.streamPrefix == prefix && last >= 0 && len(p.LiveLogs[last])+len(part) <= maxStreamLineBytes {
+			p.LiveLogs[last] += part
+			p.logs.invalidateFrom(last)
 		} else {
 			p.LiveLogs = append(p.LiveLogs, prefix+part)
 			p.streamPrefix = prefix
@@ -233,15 +265,42 @@ func (p *RightPane) AppendStreamText(prefix, delta string) {
 	if strings.HasSuffix(delta, "\n") {
 		p.streamOpen = false
 	}
-	if len(p.LiveLogs) > maxLiveLogs {
-		p.LiveLogs = p.LiveLogs[len(p.LiveLogs)-maxLiveLogs:]
+	p.pruneLiveLogs()
+	p.refreshLogsTab()
+}
+
+// pruneLiveLogs keeps only the newest maxLiveLogs entries, copying them down in place so the
+// backing array never grows unbounded; the render cache is pruned in lockstep.
+func (p *RightPane) pruneLiveLogs() {
+	excess := len(p.LiveLogs) - maxLiveLogs
+	if excess <= 0 {
+		return
 	}
-	if p.ActiveTab == TabLogs {
-		atBottom := p.Viewport.AtBottom()
-		p.RefreshViewport()
-		if atBottom {
-			p.Viewport.GotoBottom()
-		}
+	n := copy(p.LiveLogs, p.LiveLogs[excess:])
+	clear(p.LiveLogs[n:])
+	p.LiveLogs = p.LiveLogs[:n]
+	p.logs.dropFront(excess)
+}
+
+func (p *RightPane) refreshLogsTab() {
+	if p.ActiveTab != TabLogs {
+		return
+	}
+	if !p.logsDirty {
+		p.logsStick = p.Viewport.AtBottom()
+	}
+	p.logsDirty = true
+}
+
+// FlushLogs applies a deferred Logs refresh (called by View; safe to call any time).
+func (p *RightPane) FlushLogs() {
+	if !p.logsDirty {
+		return
+	}
+	stick := p.logsStick
+	p.RefreshViewport()
+	if stick {
+		p.Viewport.GotoBottom()
 	}
 }
 
@@ -652,6 +711,19 @@ func (p *RightPane) tabHasAlert(tab RightTab) bool {
 // tabSegments renders each tab as embedded in the pane's top border: the active tab is a solid chip,
 // inactive tabs are muted labels; tabs awaiting a human checkpoint carry a ● marker.
 func (p *RightPane) tabSegments(focused bool) []string {
+	key := tabSegmentsKey{
+		width: p.Width, focused: focused, valid: true, tab: p.ActiveTab,
+		alerts: [3]bool{p.tabHasAlert(TabQuestions), p.tabHasAlert(TabSpec), p.tabHasAlert(TabDiffPR)},
+	}
+	if key == p.tabsKey {
+		return p.tabsCache
+	}
+	segs := p.computeTabSegments(focused)
+	p.tabsKey, p.tabsCache = key, segs
+	return segs
+}
+
+func (p *RightPane) computeTabSegments(focused bool) []string {
 	segs := p.buildTabSegments(rightTabLabels, focused)
 	total := len(segs) - 1 // "─" separators
 	for _, sg := range segs {
@@ -691,6 +763,8 @@ func (p *RightPane) buildTabSegments(labels []string, focused bool) []string {
 // RefreshViewport rebuilds the content for scrollable tabs (Summary, Questions read-only, Spec, Logs, Diff&PR).
 func (p *RightPane) RefreshViewport() {
 	wrapW := maxInt(20, p.Viewport.Width)
+	p.lastWrapWidth = p.Viewport.Width
+	p.questionsKey = "" // the viewport content is being replaced: re-render the form next View
 	switch p.ActiveTab {
 	case TabSummary:
 		p.Viewport.SetContent(p.renderSummaryContent(wrapW))
@@ -701,6 +775,7 @@ func (p *RightPane) RefreshViewport() {
 	case TabSpec:
 		p.Viewport.SetContent(p.renderSpecContent(wrapW))
 	case TabLogs:
+		p.logsDirty, p.logsStick = false, false
 		p.Viewport.SetContent(p.renderLogsContent(wrapW))
 	case TabDiffPR:
 		p.Viewport.SetContent(p.renderDiffPRContent(wrapW))
@@ -792,11 +867,12 @@ func (p *RightPane) renderStatusZone(theme Theme, innerW int) []string {
 // View renders the detail pane (Painéis layout): a rounded box with tabs embedded in the top border,
 // the FSM pipeline line, a scrollable viewport and a contextual status row pinned to the bottom.
 func (p *RightPane) View(theme Theme, width, height int, focused bool) string {
+	p.FlushLogs()
 	p.Theme = theme
 	p.lastFocused = focused
 	p.Width = width
 	innerW := maxInt(20, width-2)
-	contentW := maxInt(18, innerW-2)
+	contentW := viewportContentWidth(width)
 	border := paneBorder(focused)
 
 	sep := lipgloss.NewStyle().Foreground(border).Background(ColorBG).Render("─")
@@ -821,10 +897,18 @@ func (p *RightPane) View(theme Theme, width, height int, focused bool) string {
 	}
 
 	vpH := maxInt(3, height-2-len(rows)-len(bottom)-len(deliveryRows))
-	p.Viewport.Width = contentW
+	if p.Viewport.Width != contentW {
+		// Normally set by SetSize; only re-wrap when View is called with another width.
+		p.Viewport.Width = contentW
+		p.RefreshViewport()
+	}
 	p.Viewport.Height = vpH
 	if p.ActiveTab == TabQuestions && p.QuestionsActive {
-		p.Viewport.SetContent(p.renderInteractiveQuestions(theme, contentW))
+		if key := p.questionsFingerprint(contentW); key != p.questionsKey {
+			p.questionsKey = key
+			p.questionsCache = p.renderInteractiveQuestions(theme, contentW)
+			p.Viewport.SetContent(p.questionsCache)
+		}
 	}
 
 	rows = append(rows, deliveryRows...)
@@ -1229,32 +1313,41 @@ func (p *RightPane) renderSpecContent(wrapW int) string {
 	return p.cachedSpecRender
 }
 
+var (
+	glamourMu        sync.Mutex
+	glamourRenderers = map[int]*glamour.TermRenderer{}
+)
+
+// renderMarkdownGlamour renders md with one cached glamour renderer per wrap width.
 func renderMarkdownGlamour(md string, width int) (string, error) {
-	r, err := glamour.NewTermRenderer(
-		glamour.WithStandardStyle("dark"),
-		glamour.WithWordWrap(width),
-	)
-	if err != nil {
-		return "", err
+	glamourMu.Lock()
+	defer glamourMu.Unlock()
+	r, ok := glamourRenderers[width]
+	if !ok {
+		var err error
+		r, err = glamour.NewTermRenderer(
+			glamour.WithStandardStyle("dark"),
+			glamour.WithWordWrap(width),
+		)
+		if err != nil {
+			return "", err
+		}
+		glamourRenderers[width] = r
 	}
 	return r.Render(md)
 }
 
 func (p *RightPane) renderLogsContent(wrapW int) string {
-	var raw strings.Builder
 	showLive := len(p.LiveLogs) > 0 && (p.LiveLogsRunID == "" || (p.Artifacts.Meta != nil && p.Artifacts.Meta.RunID == p.LiveLogsRunID))
-	if showLive {
-		raw.WriteString(strings.Join(p.LiveLogs, "\n"))
-	} else if strings.TrimSpace(p.Artifacts.RunLog) != "" {
-		raw.WriteString(strings.TrimRight(p.Artifacts.RunLog, "\n"))
+	runLog := ""
+	if !showLive && strings.TrimSpace(p.Artifacts.RunLog) != "" {
+		runLog = strings.TrimRight(p.Artifacts.RunLog, "\n")
 	}
+	execLog := ""
 	if strings.TrimSpace(p.Artifacts.ExecutionLog) != "" {
-		if raw.Len() > 0 {
-			raw.WriteString("\n\n--- 06-execution.log ---\n")
-		}
-		raw.WriteString(p.Artifacts.ExecutionLog)
+		execLog = p.Artifacts.ExecutionLog
 	}
-	if raw.Len() == 0 {
+	if !showLive && runLog == "" && execLog == "" {
 		empty := renderWrappedLinesOnBG("Nenhum log -p disponível para esta demanda ainda.", maxInt(16, wrapW-2), ColorMuted, ColorCard, false)
 		return p.Theme.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorCard, true).Render("STREAM -p"), "", empty, false)
 	}
@@ -1265,14 +1358,33 @@ func (p *RightPane) renderLogsContent(wrapW int) string {
 		wrapW, ColorBG,
 	)
 
-	wrapped := WrapText(raw.String(), wrapW)
-	lines := strings.Split(wrapped, "\n")
-	out := make([]string, 0, len(lines)+2)
-	out = append(out, header, StyleOnBG(ColorHairline, ColorBG, false).Render(strings.Repeat("─", wrapW)))
-	for _, ln := range lines {
-		out = append(out, p.Theme.FormatLogLine(ln))
+	var b strings.Builder
+	b.WriteString(header)
+	b.WriteByte('\n')
+	b.WriteString(StyleOnBG(ColorHairline, ColorBG, false).Render(strings.Repeat("─", wrapW)))
+
+	hasBody := false
+	if showLive {
+		for _, block := range p.logs.liveBlocks(p.Theme, p.LiveLogs, wrapW) {
+			b.WriteByte('\n')
+			b.WriteString(block)
+		}
+		hasBody = true
+	} else if runLog != "" {
+		b.WriteByte('\n')
+		b.WriteString(p.logs.static(&p.logs.runLog, p.Theme, runLog, wrapW))
+		hasBody = true
 	}
-	return strings.Join(out, "\n")
+	if execLog != "" {
+		if hasBody {
+			// Same lines the former single-pass rendering produced for "\n\n--- 06-execution.log ---\n".
+			b.WriteString("\n\n")
+			b.WriteString(formatLogBlock(p.Theme, "--- 06-execution.log ---", wrapW))
+		}
+		b.WriteByte('\n')
+		b.WriteString(p.logs.static(&p.logs.execLog, p.Theme, execLog, wrapW))
+	}
+	return b.String()
 }
 
 func (p *RightPane) renderDeliverySelector(theme Theme, width int) string {
@@ -1422,6 +1534,7 @@ var kodaLogo = []string{"█▄▀ █▀█ █▀▄ ▄▀█", "█ █ █�
 // renderWelcomeDashboard renders the empty-state onboarding: wordmark, intro, quick-start checklist
 // and a workspace summary line, centered on the pane background.
 func (p *RightPane) renderWelcomeDashboard(wrapW int) string {
+	p.welcomeKey = p.currentWelcomeKey()
 	bg := ColorBG
 	w := p.Welcome
 	space := func(n int) string { return StyleOnBG(bg, bg, false).Render(strings.Repeat(" ", maxInt(0, n))) }
@@ -1514,13 +1627,33 @@ func styleInputOnBG(ti *textinput.Model) {
 // paintBG re-applies bg after every SGR reset inside s, covering unstyled padding emitted by
 // third-party components (e.g. textinput width padding). No-op when colors are disabled.
 func paintBG(s string, bg lipgloss.Color) string {
-	probe := lipgloss.NewStyle().Background(bg).Render("x")
-	i := strings.Index(probe, "x")
-	if i <= 0 {
+	seq := bgSequence(bg)
+	if seq == "" {
 		return s
 	}
-	seq := probe[:i]
 	return seq + strings.ReplaceAll(s, "\x1b[0m", "\x1b[0m"+seq) + "\x1b[0m"
+}
+
+type bgSeqKey struct {
+	bg      lipgloss.Color
+	profile int // termenv.Profile of the default renderer
+}
+
+var bgSeqCache sync.Map // bgSeqKey -> string
+
+// bgSequence returns the SGR prefix that paints bg under the current color profile (cached).
+func bgSequence(bg lipgloss.Color) string {
+	k := bgSeqKey{bg: bg, profile: int(lipgloss.ColorProfile())}
+	if v, ok := bgSeqCache.Load(k); ok {
+		return v.(string)
+	}
+	probe := bgStyle(bg).Render("x")
+	seq := ""
+	if i := strings.Index(probe, "x"); i > 0 {
+		seq = probe[:i]
+	}
+	bgSeqCache.Store(k, seq)
+	return seq
 }
 
 // FormatUsageLine renders the run token/cost total for the summary card ("" when unknown).
@@ -1550,4 +1683,177 @@ func formatTokenCount(n int64) string {
 	default:
 		return fmt.Sprintf("%d", n)
 	}
+}
+
+const (
+	// maxLiveLogs is the single cap on buffered live log entries (ring of the newest lines).
+	maxLiveLogs = 2000
+	// maxStreamLineBytes caps an open stream line before it continues on a new line.
+	maxStreamLineBytes = 4096
+)
+
+// logRenderCache keeps the wrapped + highlighted rendering of every live log entry so that
+// appending a line formats only the new/changed entries; a full re-wrap happens only when
+// the width changes. Static logs (run.log / 06-execution.log) are cached by identity.
+type logRenderCache struct {
+	width   int
+	blocks  []string // formatted block per LiveLogs entry (may span several wrapped lines)
+	valid   int      // blocks[:valid] are up to date
+	runLog  staticLogCache
+	execLog staticLogCache
+	open    openLogEntry
+}
+
+// openLogEntry incrementally renders the last (still growing) live entry: wrapped lines before
+// the remainder never change when text is appended, so only the remainder is re-wrapped.
+type openLogEntry struct {
+	idx       int
+	text      string // entry text already rendered
+	width     int
+	stable    strings.Builder
+	stableN   int
+	tail      string
+	hasTail   bool
+	populated bool
+}
+
+type staticLogCache struct {
+	src   string
+	width int
+	out   string
+}
+
+func (c *logRenderCache) reset() {
+	c.blocks = c.blocks[:0]
+	c.valid = 0
+	c.open = openLogEntry{}
+}
+
+// invalidateFrom marks entry i (and later ones) for re-formatting.
+func (c *logRenderCache) invalidateFrom(i int) {
+	if i < c.valid {
+		c.valid = i
+	}
+}
+
+func (c *logRenderCache) dropFront(n int) {
+	if n >= len(c.blocks) {
+		c.blocks = c.blocks[:0]
+		c.valid = 0
+		return
+	}
+	k := copy(c.blocks, c.blocks[n:])
+	clear(c.blocks[k:])
+	c.blocks = c.blocks[:k]
+	c.valid = maxInt(0, c.valid-n)
+	c.open.idx -= n
+}
+
+// liveBlocks returns the formatted block for every entry, formatting only stale entries.
+func (c *logRenderCache) liveBlocks(theme Theme, entries []string, width int) []string {
+	if width != c.width {
+		c.width = width
+		c.valid = 0
+	}
+	if c.valid > len(entries) {
+		c.valid = len(entries)
+	}
+	if cap(c.blocks) < len(entries) {
+		grown := make([]string, len(c.blocks), len(entries)+len(entries)/4+16)
+		copy(grown, c.blocks)
+		c.blocks = grown
+	}
+	c.blocks = c.blocks[:len(entries)]
+	for i := c.valid; i < len(entries); i++ {
+		if i == len(entries)-1 {
+			c.blocks[i] = c.open.render(theme, i, entries[i], width)
+			continue
+		}
+		c.blocks[i] = formatLogBlock(theme, entries[i], width)
+	}
+	c.valid = len(entries)
+	return c.blocks
+}
+
+func (c *logRenderCache) static(sc *staticLogCache, theme Theme, src string, width int) string {
+	if sc.width == width && len(sc.src) == len(src) && (len(src) == 0 || unsafe.StringData(sc.src) == unsafe.StringData(src) || sc.src == src) {
+		return sc.out
+	}
+	sc.src, sc.width, sc.out = src, width, formatLogBlock(theme, src, width)
+	return sc.out
+}
+
+// formatLogBlock wraps text to width and highlights every resulting line.
+func formatLogBlock(theme Theme, text string, width int) string {
+	lines := strings.Split(WrapText(text, width), "\n")
+	for i, ln := range lines {
+		lines[i] = theme.FormatLogLine(ln)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (o *openLogEntry) render(theme Theme, idx int, entry string, width int) string {
+	if strings.ContainsAny(entry, "\r\n") || width <= 0 {
+		o.populated = false
+		return formatLogBlock(theme, entry, width)
+	}
+	var lines []string
+	var hasTail bool
+	if o.populated && o.idx == idx && o.width == width && strings.HasPrefix(entry, o.text) {
+		lines, hasTail = wrapSingleLineTail(o.tail+entry[len(o.text):], width)
+		if !o.hasTail && o.tail == "" && entry == o.text {
+			lines, hasTail = nil, false
+		}
+	} else {
+		*o = openLogEntry{idx: idx, width: width, populated: true}
+		lines, hasTail = wrapSingleLineTail(entry, width)
+	}
+	o.text = entry
+	stableLines := lines
+	o.tail, o.hasTail = "", false
+	if hasTail && len(lines) > 0 {
+		stableLines = lines[:len(lines)-1]
+		o.tail, o.hasTail = lines[len(lines)-1], true
+	}
+	for _, ln := range stableLines {
+		if o.stableN > 0 {
+			o.stable.WriteByte('\n')
+		}
+		o.stable.WriteString(theme.FormatLogLine(ln))
+		o.stableN++
+	}
+	if !o.hasTail {
+		return o.stable.String()
+	}
+	if o.stableN == 0 {
+		return theme.FormatLogLine(o.tail)
+	}
+	return o.stable.String() + "\n" + theme.FormatLogLine(o.tail)
+}
+
+// questionsFingerprint captures every input of renderInteractiveQuestions, so the form is
+// re-rendered only when the user changed something (not on every frame).
+func (p *RightPane) questionsFingerprint(width int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d|%d|%d|", width, p.QuestionIdx, len(p.Drafts))
+	for i := range p.Drafts {
+		d := &p.Drafts[i]
+		fmt.Fprintf(&b, "%d,%t,%v,%q,%d,%t,%d;", d.OptionCursor, d.Confirmed, d.SelectedOptions,
+			d.CustomInput.Value(), d.CustomInput.Position(), d.CustomInput.Focused(), d.CustomInput.Width)
+	}
+	return b.String()
+}
+
+func (p *RightPane) currentWelcomeKey() welcomeCacheKey {
+	return welcomeCacheKey{
+		projects: unsafe.SliceData(p.Welcome.Projects), projN: len(p.Welcome.Projects),
+		agents: unsafe.SliceData(p.Welcome.Agents), agN: len(p.Welcome.Agents),
+		active: p.Welcome.ActiveAgent, width: p.Viewport.Width,
+	}
+}
+
+// WelcomeNeedsRefresh reports whether the empty-state dashboard inputs changed since it was
+// last rendered (avoids rebuilding it on every frame).
+func (p *RightPane) WelcomeNeedsRefresh() bool {
+	return p.currentWelcomeKey() != p.welcomeKey
 }

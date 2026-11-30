@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -14,7 +13,6 @@ import (
 
 	"koda/internal/agents"
 	"koda/internal/config"
-	"koda/internal/contracts"
 	"koda/internal/orchestrator"
 	"koda/internal/store"
 	"koda/internal/tui/modals"
@@ -89,6 +87,10 @@ type App struct {
 	spinner spinner.Model
 
 	activeSession *orchestrator.RunSession
+	// artCache serves run artifacts from memory; disk reads happen in tea.Cmds only.
+	artCache *artifactCache
+	// pendingQuestionsInit is the runID whose questions form opens once its artifacts load.
+	pendingQuestionsInit string
 	// fsmTerminations tracks, per runID, which of the two end-of-run signals (events channel
 	// closed, Done result) have arrived; finalization runs only once both are observed.
 	fsmTerminations    map[string]*fsmTermination
@@ -102,6 +104,34 @@ type App struct {
 
 	statusMsg   string
 	statusIsErr bool
+
+	// Per-frame render caches (C3): recomputed only when their inputs change.
+	headerKey    headerCacheKey
+	headerCache  string
+	footerKey    footerCacheKey
+	footerCache  string
+	pipelineKey  pipelineCacheKey
+	pipelineLine string
+}
+
+type headerCacheKey struct {
+	width                  int
+	agent, orch, exec      string
+	hasAgent, hasModels    bool
+	state                  store.RunState
+	elapsed, status        string
+	statusIsErr, populated bool
+}
+
+type footerCacheKey struct {
+	width             int
+	projectHints, set bool
+}
+
+type pipelineCacheKey struct {
+	width int
+	state store.RunState
+	set   bool
 }
 
 // NewApp constructs a ready-to-run KODA TUI model.
@@ -132,9 +162,15 @@ func NewApp(opts Options) *App {
 		spinner:      sp,
 		statusMsg:    "",
 	}
+	if opts.Store != nil {
+		app.artCache = newArtifactCache(opts.Store)
+	}
 	app.projectsPane.SetProjects(opts.ProjectsFile)
 	app.agentsPane.SetConfig(opts.Config)
-	app.reloadRuns("")
+	// Startup is outside Update: load the initial selection synchronously.
+	if cmd := app.reloadRuns(""); cmd != nil {
+		app.Update(cmd())
+	}
 	app.recalcLayout()
 	return app
 }
@@ -147,9 +183,13 @@ func Run(opts Options) error {
 	return err
 }
 
-// Init implements tea.Model.
+// Init implements tea.Model. The spinner only ticks while a run is active (started/resumed
+// runs arm it), so an idle TUI schedules no periodic work.
 func (a *App) Init() tea.Cmd {
-	return a.spinner.Tick
+	if a.activeSession != nil {
+		return a.spinner.Tick
+	}
+	return nil
 }
 
 // Update implements tea.Model.
@@ -164,6 +204,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case spinner.TickMsg:
 		var cmd tea.Cmd
 		a.spinner, cmd = a.spinner.Update(msg)
+		if a.activeSession == nil {
+			return a, nil // stop ticking once no run is active
+		}
 		return a, cmd
 
 	case fsmEventMsg:
@@ -178,6 +221,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case actionErrorMsg:
 		a.setStatus(msg.err.Error(), true)
 		return a, nil
+
+	case artifactsLoadedMsg:
+		return a, a.handleArtifactsLoaded(msg)
 
 	case tea.MouseMsg:
 		return a.handleMouse(msg)
@@ -315,8 +361,7 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.rightPane.NextTab()
 		return a, nil
 	case "R":
-		a.reloadAllFromDisk()
-		return a, nil
+		return a, a.reloadAllFromDisk()
 	}
 
 	// Focus-specific navigation
@@ -325,10 +370,10 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "j", "down":
 			a.demandsPane.Move(1)
-			a.loadSelectedRunArtifacts()
+			return a, a.loadSelectedRunArtifacts()
 		case "k", "up":
 			a.demandsPane.Move(-1)
-			a.loadSelectedRunArtifacts()
+			return a, a.loadSelectedRunArtifacts()
 		case "r":
 			return a, a.resumeSelectedDemand()
 		case "enter", "tab", "l":
@@ -561,7 +606,7 @@ func (a *App) startDemand(prompt, agentOverride string) tea.Cmd {
 	a.rightPane.SpecApprovalActive = false
 	a.rightPane.DeliveryApprovalActive = false
 
-	a.reloadRuns(a.activeRunID)
+	loadCmd := a.reloadRuns(a.activeRunID) // explicit action: a new run exists on disk
 	a.rightPane.AppendLog(fmt.Sprintf("[KODA] Run %s iniciada (agent=%s)", a.activeRunID, agentName))
 	a.rightPane.SetTab(panes.TabLogs)
 	a.setStatus(fmt.Sprintf("Demanda %s iniciada (%s)...", a.activeRunID, agentName), false)
@@ -569,6 +614,8 @@ func (a *App) startDemand(prompt, agentOverride string) tea.Cmd {
 	return tea.Batch(
 		waitForFSMEvent(a.activeRunID, sess.Events()),
 		waitForFSMDone(a.activeRunID, sess.Done()),
+		loadCmd,
+		a.spinner.Tick,
 	)
 }
 
@@ -642,7 +689,7 @@ func (a *App) resumeSelectedDemand() tea.Cmd {
 	a.rightPane.SpecApprovalActive = false
 	a.rightPane.DeliveryApprovalActive = false
 
-	a.reloadRuns(a.activeRunID)
+	loadCmd := a.reloadRuns(a.activeRunID) // explicit action: the resumed run's meta changed
 	a.rightPane.AppendLog(fmt.Sprintf("[KODA] Retomando run %s (agent=%s)...", a.activeRunID, agentName))
 	a.rightPane.SetTab(panes.TabLogs)
 	a.setStatus(fmt.Sprintf("Retomando demanda %s (%s)...", a.activeRunID, agentName), false)
@@ -650,12 +697,15 @@ func (a *App) resumeSelectedDemand() tea.Cmd {
 	return tea.Batch(
 		waitForFSMEvent(a.activeRunID, sess.Events()),
 		waitForFSMDone(a.activeRunID, sess.Done()),
+		loadCmd,
+		a.spinner.Tick,
 	)
 }
 
 func (a *App) handleFSMEvent(msg fsmEventMsg) (tea.Model, tea.Cmd) {
 	ev := msg.ev
 	ts := ev.Timestamp.Format("15:04:05")
+	var loadCmd tea.Cmd
 
 	switch ev.Type {
 	case orchestrator.EventStateChanged:
@@ -669,11 +719,19 @@ func (a *App) handleFSMEvent(msg fsmEventMsg) (tea.Model, tea.Cmd) {
 		}
 		a.rightPane.AppendLog(line)
 		a.setStatus(fmt.Sprintf("%s: %s", ev.State, ev.Message), false)
-		a.reloadRuns(a.selectedRunIDOr(msg.runID))
+		loadCmd = a.updateRunMeta(msg.runID, func(m *store.RunMeta) {
+			m.State = ev.State
+			m.UpdatedAt = ev.Timestamp
+		})
 
 	case orchestrator.EventArtifactWritten:
 		a.rightPane.AppendLog(fmt.Sprintf("[%s] ARTIFACT %s (%s)", ts, ev.Artifact, ev.Phase))
-		a.loadSelectedRunArtifacts()
+		if a.artCache != nil {
+			a.artCache.invalidate(msg.runID)
+		}
+		if a.selectedRunIDOr("") == msg.runID {
+			loadCmd = a.loadSelectedRunArtifacts()
+		}
 
 	case orchestrator.EventAgentStream:
 		if ev.Stream != nil && ev.Stream.Text != "" {
@@ -700,40 +758,47 @@ func (a *App) handleFSMEvent(msg fsmEventMsg) (tea.Model, tea.Cmd) {
 		a.rightPane.AppendLog(fmt.Sprintf("[%s] %s", ts, ev.Message))
 		// Refresh the selected run's total in place (meta.json already holds the per-phase map;
 		// it replaces this single-entry map on the next reload with the same total).
-		if meta := a.rightPane.Artifacts.Meta; ev.Usage != nil && meta != nil && meta.RunID == msg.runID {
-			meta.Usage = map[string]store.PhaseUsage{"total": *ev.Usage}
-			a.rightPane.RefreshViewport()
+		if ev.Usage != nil {
+			total := *ev.Usage
+			loadCmd = a.updateRunMeta(msg.runID, func(m *store.RunMeta) {
+				m.Usage = map[string]store.PhaseUsage{"total": total}
+			})
 		}
 
 	case orchestrator.EventGate1Result:
 		if ev.Gate1 != nil {
 			a.rightPane.AppendLog(fmt.Sprintf("[%s] GATE 1 (pass %d): passed=%v checks=%d scope_violations=%d",
 				ts, ev.Gate1.Pass, ev.Gate1.Passed, len(ev.Gate1.ProjectChecks), len(ev.Gate1.ScopeViolations)))
-			a.loadSelectedRunArtifacts()
 		}
 
 	case orchestrator.EventReviewResult:
 		if ev.Review != nil {
 			a.rightPane.AppendLog(fmt.Sprintf("[%s] BLIND CRITIC (pass %d): verdict=%s defects=%d",
 				ts, ev.Review.Pass, ev.Review.Verdict, len(ev.Review.Defects)))
-			a.loadSelectedRunArtifacts()
 		}
 
 	case orchestrator.EventConsolidationResult:
 		a.rightPane.AppendLog(fmt.Sprintf("[%s] CONSOLIDATE concluído", ts))
-		a.loadSelectedRunArtifacts()
 
 	case orchestrator.EventDeliveryResult:
 		a.rightPane.AppendLog(fmt.Sprintf("[%s] DELIVERY concluído", ts))
-		a.loadSelectedRunArtifacts()
 
 	case orchestrator.EventAwaitingHuman:
 		a.rightPane.AppendLog(fmt.Sprintf("[%s] CHECKPOINT %s: %s", ts, ev.State, ev.Message))
-		a.reloadRuns(msg.runID)
+		a.updateRunMeta(msg.runID, func(m *store.RunMeta) {
+			m.State = ev.State
+			m.UpdatedAt = ev.Timestamp
+		})
+		a.demandsPane.SelectByID(msg.runID)
+		loadCmd = a.loadSelectedRunArtifacts()
 		a.focus = FocusRight
 		switch ev.State {
 		case store.StateAwaitingAnswers:
-			a.rightPane.InitQuestionsForm(a.rightPane.Artifacts.Questions)
+			if meta := a.rightPane.Artifacts.Meta; meta != nil && meta.RunID == msg.runID && a.rightPane.Artifacts.Questions != nil {
+				a.rightPane.InitQuestionsForm(a.rightPane.Artifacts.Questions)
+			} else {
+				a.pendingQuestionsInit = msg.runID // opens when 03-questions.json lands
+			}
 			a.rightPane.SetTab(panes.TabQuestions)
 			a.setStatus("Aguardando respostas (aba Perguntas). Pressione Ctrl+S para enviar.", false)
 		case store.StateAwaitingSpecApproval:
@@ -752,12 +817,16 @@ func (a *App) handleFSMEvent(msg fsmEventMsg) (tea.Model, tea.Cmd) {
 	case orchestrator.EventError:
 		a.rightPane.AppendLog(fmt.Sprintf("[%s] ERROR: %v", ts, ev.Err))
 		a.setStatus(fmt.Sprintf("Erro: %v", ev.Err), true)
+		if ev.Err != nil {
+			errText := ev.Err.Error()
+			loadCmd = a.updateRunMeta(msg.runID, func(m *store.RunMeta) { m.Error = errText })
+		}
 	}
 
 	if msg.ch != nil {
-		return a, waitForFSMEvent(msg.runID, msg.ch)
+		return a, tea.Batch(waitForFSMEvent(msg.runID, msg.ch), loadCmd)
 	}
-	return a, nil
+	return a, loadCmd
 }
 
 // fsmTermination records the end-of-run signals received for a single run.
@@ -812,7 +881,16 @@ func (a *App) finalizeRun(msg fsmDoneMsg) (tea.Model, tea.Cmd) {
 	a.rightPane.SpecApprovalActive = false
 	a.rightPane.DeliveryApprovalActive = false
 
-	a.reloadRuns(msg.runID)
+	loadCmd := a.updateRunMeta(msg.runID, func(m *store.RunMeta) {
+		m.State = msg.res.FinalState
+		if msg.res.Err != nil {
+			m.Error = msg.res.Err.Error()
+		}
+	})
+	a.demandsPane.SelectByID(msg.runID)
+	if cmd := a.loadSelectedRunArtifacts(); cmd != nil {
+		loadCmd = cmd
+	}
 	a.rightPane.Artifacts.Worktrees = msg.res.Worktrees
 	a.rightPane.RefreshViewport()
 
@@ -833,7 +911,7 @@ func (a *App) finalizeRun(msg fsmDoneMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	return a, nil
+	return a, loadCmd
 }
 
 func (a *App) applyProjectSave(res *modals.ProjectModalResult) {
@@ -930,7 +1008,7 @@ func (a *App) switchActiveAgent() {
 	a.setStatus(fmt.Sprintf("Agente ativo alterado para %s (%s / %s).", it.Name, it.Config.Models.Orchestrator, it.Config.Models.Executor), false)
 }
 
-func (a *App) reloadAllFromDisk() {
+func (a *App) reloadAllFromDisk() tea.Cmd {
 	if a.opts.HomeDir != "" {
 		if cfg, err := config.LoadConfig(filepath.Join(a.opts.HomeDir, "config.yaml")); err == nil {
 			a.opts.Config = cfg
@@ -942,17 +1020,23 @@ func (a *App) reloadAllFromDisk() {
 		}
 		a.newModal.RefreshOptions(a.opts.ProjectsFile, a.opts.Config)
 	}
-	a.reloadRuns(a.selectedRunIDOr(""))
+	if a.artCache != nil {
+		a.artCache.invalidateAll()
+	}
+	cmd := a.reloadRuns(a.selectedRunIDOr(""))
 	a.setStatus("Workspace recarregado do disco.", false)
+	return cmd
 }
 
-func (a *App) reloadRuns(selectRunID string) {
+// reloadRuns re-lists every run (reads all meta.json): only at startup, on explicit refresh
+// and when a run is created/resumed. FSM events update the affected RunMeta in place instead.
+func (a *App) reloadRuns(selectRunID string) tea.Cmd {
 	if a.opts.Store == nil {
-		return
+		return nil
 	}
 	runs, err := a.opts.Store.ListRuns()
 	if err != nil {
-		return
+		return nil
 	}
 	a.demandsPane.Runs = runs
 	if selectRunID != "" {
@@ -960,7 +1044,23 @@ func (a *App) reloadRuns(selectRunID string) {
 	} else if a.demandsPane.Selected >= len(runs) && len(runs) > 0 {
 		a.demandsPane.Selected = len(runs) - 1
 	}
-	a.loadSelectedRunArtifacts()
+	return a.loadSelectedRunArtifacts()
+}
+
+// updateRunMeta mutates the in-memory RunMeta of runID (no disk I/O). It falls back to a full
+// reloadRuns only when the run is unknown to the list.
+func (a *App) updateRunMeta(runID string, mutate func(*store.RunMeta)) tea.Cmd {
+	for i := range a.demandsPane.Runs {
+		if a.demandsPane.Runs[i].RunID == runID {
+			mutate(&a.demandsPane.Runs[i])
+			if cur := a.demandsPane.Current(); cur != nil && cur.RunID == runID {
+				a.rightPane.Artifacts.Meta = cur
+				a.rightPane.RefreshViewport()
+			}
+			return nil
+		}
+	}
+	return a.reloadRuns(a.selectedRunIDOr(runID))
 }
 
 func (a *App) selectedRunIDOr(fallback string) string {
@@ -970,81 +1070,55 @@ func (a *App) selectedRunIDOr(fallback string) string {
 	return fallback
 }
 
-func (a *App) loadSelectedRunArtifacts() {
+// loadSelectedRunArtifacts shows the selected run's artifacts from the in-memory cache and,
+// when they are missing or stale, returns a tea.Cmd that refreshes them from disk.
+func (a *App) loadSelectedRunArtifacts() tea.Cmd {
 	cur := a.demandsPane.Current()
-	if cur == nil || a.opts.Store == nil {
+	if cur == nil || a.artCache == nil {
 		a.rightPane.Artifacts = panes.RunArtifacts{}
 		a.rightPane.RefreshViewport()
-		return
+		return nil
 	}
+	art, _, fresh := a.artCache.get(cur.RunID)
+	a.applyArtifacts(cur, art) // stale (or empty) data stays visible until the refresh lands
+	if fresh {
+		return nil
+	}
+	cache, runID := a.artCache, cur.RunID
+	return func() tea.Msg {
+		cache.load(runID)
+		return artifactsLoadedMsg{runID: runID}
+	}
+}
 
-	art := panes.RunArtifacts{
-		Meta:      cur,
-		Worktrees: a.rightPane.Artifacts.Worktrees,
-	}
-	st := a.opts.Store
-	runID := cur.RunID
-
-	if raw, err := st.ReadArtifact(runID, "01-context.md"); err == nil {
-		art.ContextMD = string(raw)
-	}
-	if raw, err := st.ReadArtifact(runID, "02-discovery.md"); err == nil {
-		art.DiscoveryMD = string(raw)
-	}
-	if raw, err := st.ReadArtifact(runID, "03-questions.json"); err == nil {
-		var qr contracts.QuestionsReport
-		if json.Unmarshal(raw, &qr) == nil {
-			art.Questions = &qr
-		}
-	}
-	if raw, err := st.ReadArtifact(runID, "04-answers.json"); err == nil {
-		var ar contracts.AnswersReport
-		if json.Unmarshal(raw, &ar) == nil {
-			art.Answers = &ar
-		}
-	}
-	if raw, err := st.ReadArtifact(runID, "05-spec.json"); err == nil {
-		var sp contracts.Spec
-		if json.Unmarshal(raw, &sp) == nil {
-			art.Spec = &sp
-		}
-	}
-	if raw, err := st.ReadArtifact(runID, "05-spec.md"); err == nil {
-		art.SpecMD = string(raw)
-	}
-	if raw, err := st.ReadArtifact(runID, "run.log"); err == nil {
-		art.RunLog = string(raw)
-	}
-	if raw, err := st.ReadArtifact(runID, "06-execution.log"); err == nil {
-		art.ExecutionLog = string(raw)
-	}
-	if raw, err := st.ReadArtifact(runID, "06-gate1.json"); err == nil {
-		var g1 contracts.Gate1Report
-		if json.Unmarshal(raw, &g1) == nil {
-			art.Gate1 = &g1
-		}
-	}
-	if raw, err := st.ReadArtifact(runID, "07-review.json"); err == nil {
-		var rv contracts.ReviewReport
-		if json.Unmarshal(raw, &rv) == nil {
-			art.Review = &rv
-		}
-	}
-	if raw, err := st.ReadArtifact(runID, "08-consolidation.json"); err == nil {
-		var cr contracts.ConsolidationReport
-		if json.Unmarshal(raw, &cr) == nil {
-			art.Consolidation = &cr
-		}
-	}
-	if raw, err := st.ReadArtifact(runID, "09-delivery.json"); err == nil {
-		var dr contracts.DeliveryReport
-		if json.Unmarshal(raw, &dr) == nil {
-			art.Delivery = &dr
-		}
-	}
-
+func (a *App) applyArtifacts(cur *store.RunMeta, art panes.RunArtifacts) {
+	art.Meta = cur
+	art.Worktrees = a.rightPane.Artifacts.Worktrees
 	a.rightPane.Artifacts = art
 	a.rightPane.RefreshViewport()
+}
+
+// handleArtifactsLoaded applies a finished background load if that run is still selected;
+// results for a selection the user already left are discarded.
+func (a *App) handleArtifactsLoaded(msg artifactsLoadedMsg) tea.Cmd {
+	cur := a.demandsPane.Current()
+	if cur == nil || cur.RunID != msg.runID || a.artCache == nil {
+		return nil
+	}
+	art, exists, fresh := a.artCache.get(msg.runID)
+	if !exists {
+		return nil
+	}
+	a.applyArtifacts(cur, art)
+	if a.pendingQuestionsInit == msg.runID && art.Questions != nil {
+		a.pendingQuestionsInit = ""
+		a.rightPane.InitQuestionsForm(art.Questions)
+		a.rightPane.SetTab(panes.TabQuestions)
+	}
+	if !fresh {
+		return a.loadSelectedRunArtifacts() // invalidated while loading: refresh once more
+	}
+	return nil
 }
 
 func (a *App) setStatus(msg string, isErr bool) {
@@ -1101,7 +1175,7 @@ func (a *App) executePaletteCommand(cmdID string) (tea.Model, tea.Cmd) {
 		a.focus = FocusAgents
 		a.recalcLayout()
 	case "reload":
-		a.reloadAllFromDisk()
+		return a, a.reloadAllFromDisk()
 	case "help":
 		a.showHelp = true
 	}
@@ -1122,7 +1196,7 @@ func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			switch {
 			case msg.Y < bodyTop+hDemands:
 				a.demandsPane.Move(-1)
-				a.loadSelectedRunArtifacts()
+				return a, a.loadSelectedRunArtifacts()
 			case msg.Y < bodyTop+hDemands+hProjects:
 				a.projectsPane.Move(-1)
 			default:
@@ -1138,7 +1212,7 @@ func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			switch {
 			case msg.Y < bodyTop+hDemands:
 				a.demandsPane.Move(1)
-				a.loadSelectedRunArtifacts()
+				return a, a.loadSelectedRunArtifacts()
 			case msg.Y < bodyTop+hDemands+hProjects:
 				a.projectsPane.Move(1)
 			default:
@@ -1161,7 +1235,7 @@ func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				a.focus = FocusDemands
 				rowOffset := msg.Y - (bodyTop + 1) // pane top border (1)
 				if a.demandsPane.SelectAtVisibleRow(rowOffset, hDemands) {
-					a.loadSelectedRunArtifacts()
+					return a, a.loadSelectedRunArtifacts()
 				}
 			case msg.Y < bodyTop+hDemands+hProjects:
 				a.focus = FocusProjects
@@ -1301,14 +1375,11 @@ func (a *App) View() string {
 		Agents:      a.agentsPane.Items,
 		ActiveAgent: a.agentsPane.ActiveAgent,
 	}
-	if a.rightPane.Artifacts.Meta == nil && a.rightPane.ActiveTab == panes.TabSummary {
+	if a.rightPane.Artifacts.Meta == nil && a.rightPane.ActiveTab == panes.TabSummary && a.rightPane.WelcomeNeedsRefresh() {
 		a.rightPane.Theme = a.theme
 		a.rightPane.RefreshViewport() // welcome dashboard reflects live projects/agents
 	}
 
-	// Header (Painéis layout): brand chip · active agent · state · mode ........ status · timer · ^K
-	bg := panes.ColorBG
-	sp := panes.StyleOnBG(bg, bg, false).Render(" ")
 	var currentState store.RunState
 	if curRun != nil {
 		currentState = curRun.State
@@ -1316,6 +1387,60 @@ func (a *App) View() string {
 	if a.activeSession != nil && a.activePhase != "" {
 		currentState = a.activePhase
 	}
+	header := a.renderHeader(currentState)
+
+	// Detail pane: pipeline line follows the selected demand (or the live phase of the active run).
+	pipeState := currentState
+	if curRun != nil && a.activeSession != nil && curRun.RunID != a.activeRunID {
+		pipeState = curRun.State
+	}
+	if pk := (pipelineCacheKey{width: rightW - 4, state: pipeState, set: true}); pk != a.pipelineKey {
+		a.pipelineKey, a.pipelineLine = pk, a.theme.RenderPipelineInline(rightW-4, pipeState)
+	}
+	a.rightPane.PipelineLine = a.pipelineLine
+	rightCol := a.rightPane.View(a.theme, rightW, bodyH, a.focus == FocusRight)
+
+	var body string
+	if a.sidebarHidden {
+		body = rightCol
+	} else {
+		a.demandsPane.ActiveGlyph = ""
+		if a.activeSession != nil {
+			a.demandsPane.ActiveGlyph = a.spinner.View()
+		}
+		p1 := a.demandsPane.View(a.theme, leftW, hDemands, a.focus == FocusDemands, a.activeRunID)
+		p2 := a.projectsPane.View(a.theme, leftW, hProjects, a.focus == FocusProjects)
+		p3 := a.agentsPane.View(a.theme, leftW, hAgents, a.focus == FocusAgents)
+		leftCol := lipgloss.JoinVertical(lipgloss.Left, p1, p2, p3)
+		body = lipgloss.JoinHorizontal(lipgloss.Top, leftCol, rightCol)
+	}
+
+	footer := a.renderFooter()
+
+	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
+}
+
+// renderHeader renders the top bar, cached by every input it reads (the elapsed timer
+// changes the key once per second while a run is active).
+func (a *App) renderHeader(currentState store.RunState) string {
+	key := headerCacheKey{width: a.width, state: currentState, status: a.statusMsg, statusIsErr: a.statusIsErr, populated: true}
+	if a.opts.Config != nil && a.opts.Config.ActiveAgent != "" {
+		key.hasAgent, key.agent = true, a.opts.Config.ActiveAgent
+		if ag, ok := a.opts.Config.Agents[key.agent]; ok && ag.Models.Orchestrator != "" {
+			key.hasModels, key.orch, key.exec = true, ag.Models.Orchestrator, ag.Models.Executor
+		}
+	}
+	if a.activeSession != nil && !a.activePhaseStarted.IsZero() {
+		elapsed := time.Since(a.activePhaseStarted).Round(time.Second)
+		key.elapsed = fmt.Sprintf("%02d:%02d", int(elapsed.Minutes()), int(elapsed.Seconds())%60)
+	}
+	if key == a.headerKey {
+		return a.headerCache
+	}
+
+	// Header (Painéis layout): brand chip · active agent · state · mode ........ status · timer · ^K
+	bg := panes.ColorBG
+	sp := panes.StyleOnBG(bg, bg, false).Render(" ")
 
 	headerLeft := panes.StyleOnBG(panes.ColorDarkText, panes.ColorAccent, true).Render(" ◆ KODA ") + sp + sp
 	if a.opts.Config != nil && a.opts.Config.ActiveAgent != "" {
@@ -1335,9 +1460,8 @@ func (a *App) View() string {
 
 	headerRight := panes.Keycap("^K") + panes.StyleOnBG(panes.ColorMuted, bg, false).Render(" comandos")
 	if a.activeSession != nil && !a.activePhaseStarted.IsZero() {
-		elapsed := time.Since(a.activePhaseStarted).Round(time.Second)
 		headerRight = panes.StyleOnBG(panes.ColorMuted, bg, false).Render("tempo ") +
-			panes.StyleOnBG(panes.ColorSubtext, bg, true).Render(fmt.Sprintf("%02d:%02d", int(elapsed.Minutes()), int(elapsed.Seconds())%60)) +
+			panes.StyleOnBG(panes.ColorSubtext, bg, true).Render(key.elapsed) +
 			sp + sp + sp + headerRight
 	}
 	if avail := a.width - lipgloss.Width(headerLeft) - lipgloss.Width(headerRight) - 6; a.statusMsg != "" && avail >= 12 {
@@ -1348,52 +1472,40 @@ func (a *App) View() string {
 		}
 		headerRight = panes.StyleOnBG(fg, bg, a.statusIsErr).Render(panes.Truncate(msg, avail)) + sp + sp + sp + headerRight
 	}
-	header := panes.FillLine(a.width, bg, headerLeft, headerRight)
+	a.headerKey, a.headerCache = key, panes.FillLine(a.width, bg, headerLeft, headerRight)
+	return a.headerCache
+}
 
-	// Detail pane: pipeline line follows the selected demand (or the live phase of the active run).
-	pipeState := currentState
-	if curRun != nil && a.activeSession != nil && curRun.RunID != a.activeRunID {
-		pipeState = curRun.State
+// renderFooter renders the key-hint bar, cached by width and focus.
+func (a *App) renderFooter() string {
+	key := footerCacheKey{width: a.width, projectHints: a.focus == FocusProjects, set: true}
+	if key == a.footerKey {
+		return a.footerCache
 	}
-	a.rightPane.PipelineLine = a.theme.RenderPipelineInline(rightW-4, pipeState)
-	rightCol := a.rightPane.View(a.theme, rightW, bodyH, a.focus == FocusRight)
-
-	var body string
-	if a.sidebarHidden {
-		body = rightCol
-	} else {
-		a.demandsPane.ActiveGlyph = ""
-		if a.activeSession != nil {
-			a.demandsPane.ActiveGlyph = a.spinner.View()
-		}
-		p1 := a.demandsPane.View(a.theme, leftW, hDemands, a.focus == FocusDemands, a.activeRunID)
-		p2 := a.projectsPane.View(a.theme, leftW, hProjects, a.focus == FocusProjects)
-		p3 := a.agentsPane.View(a.theme, leftW, hAgents, a.focus == FocusAgents)
-		leftCol := lipgloss.JoinVertical(lipgloss.Left, p1, p2, p3)
-		body = lipgloss.JoinHorizontal(lipgloss.Top, leftCol, rightCol)
-	}
-
+	bg := panes.ColorBG
 	// Footer (lazygit style): key · description │ … ............ ~/.koda
 	hints := GlobalKeyHints()
-	if a.focus == FocusProjects {
+	if key.projectHints {
 		hints = ProjectKeyHints()
 	}
 	footerRight := panes.StyleOnBG(panes.ColorDim, bg, false).Render("~/.koda · 0-token gitops")
 	fSep := panes.StyleOnBG(panes.ColorHairlineLo, bg, false).Render("  │  ")
-	footerLeft := ""
+	rightW := lipgloss.Width(footerRight)
+	footerLeft, leftW := "", 0
 	for i, h := range hints {
 		part := panes.StyleOnBG(panes.ColorAccent, bg, true).Render(h.Key) + panes.StyleOnBG(panes.ColorMuted, bg, false).Render(" "+h.Desc)
 		if i > 0 {
 			part = fSep + part
 		}
-		if lipgloss.Width(footerLeft)+lipgloss.Width(part)+lipgloss.Width(footerRight)+4 > a.width {
+		partW := lipgloss.Width(part)
+		if leftW+partW+rightW+4 > a.width {
 			break
 		}
 		footerLeft += part
+		leftW += partW
 	}
-	footer := panes.FillLine(a.width, bg, footerLeft, footerRight)
-
-	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
+	a.footerKey, a.footerCache = key, panes.FillLine(a.width, bg, footerLeft, footerRight)
+	return a.footerCache
 }
 
 func waitForFSMEvent(runID string, ch <-chan orchestrator.Event) tea.Cmd {

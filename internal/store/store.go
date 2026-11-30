@@ -1,8 +1,10 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -335,6 +337,58 @@ func (s *Store) ReadArtifact(runID, filename string) ([]byte, error) {
 		return nil, fmt.Errorf("invalid artifact filename: %w", err)
 	}
 	return os.ReadFile(filepath.Join(s.RunDir(runID), filename))
+}
+
+// artifactPath validates runID/filename and returns the artifact path.
+func (s *Store) artifactPath(runID, filename string) (string, error) {
+	if err := validateSingleSegment(runID); err != nil {
+		return "", fmt.Errorf("invalid run_id: %w", err)
+	}
+	if err := validateSingleSegment(filename); err != nil {
+		return "", fmt.Errorf("invalid artifact filename: %w", err)
+	}
+	return filepath.Join(s.RunDir(runID), filename), nil
+}
+
+// StatArtifact returns file info for a named artifact (cheap change detection for caches).
+func (s *Store) StatArtifact(runID, filename string) (os.FileInfo, error) {
+	p, err := s.artifactPath(runID, filename)
+	if err != nil {
+		return nil, err
+	}
+	return os.Stat(p)
+}
+
+// ReadArtifactTail reads at most the last maxBytes of a named artifact, starting at a line
+// boundary when the file is truncated (maxBytes <= 0 reads the whole file).
+func (s *Store) ReadArtifactTail(runID, filename string, maxBytes int64) ([]byte, error) {
+	p, err := s.artifactPath(runID, filename)
+	if err != nil {
+		return nil, err
+	}
+	if maxBytes <= 0 {
+		return os.ReadFile(p)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() <= maxBytes {
+		return io.ReadAll(f)
+	}
+	buf := make([]byte, maxBytes)
+	if _, err := f.ReadAt(buf, info.Size()-maxBytes); err != nil && err != io.EOF {
+		return nil, err
+	}
+	if nl := bytes.IndexByte(buf, '\n'); nl >= 0 && nl+1 < len(buf) {
+		buf = buf[nl+1:]
+	}
+	return buf, nil
 }
 
 // ListRuns returns all runs ordered by UpdatedAt descending (tie-broken by RunID descending).
