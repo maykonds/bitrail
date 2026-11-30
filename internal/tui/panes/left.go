@@ -5,11 +5,13 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/charmbracelet/lipgloss"
+
 	"koda/internal/config"
 	"koda/internal/store"
 )
 
-// LeftPaneID identifies one of the three stacked panes in the left column (30%).
+// LeftPaneID identifies one of the three stacked panes in the left column.
 type LeftPaneID int
 
 const (
@@ -18,7 +20,7 @@ const (
 	PaneAgents
 )
 
-// DemandListPane renders [1] Demandas.
+// DemandListPane renders [1] Demandas in Atelier Noir style.
 type DemandListPane struct {
 	Runs     []store.RunMeta
 	Selected int
@@ -55,44 +57,95 @@ func (p *DemandListPane) SelectByID(runID string) {
 	}
 }
 
-// View renders the [1] Demandas pane box.
+func (p *DemandListPane) useTwoLineCards(paneHeight int) bool {
+	// Inner height excluding bottom hairline border (1) and title line (1).
+	avail := paneHeight - 2
+	return avail >= 6
+}
+
+// View renders the [1] Demandas Atelier Noir sidebar section.
 func (p *DemandListPane) View(theme Theme, width, height int, focused bool, activeRunID string) string {
-	innerW := maxInt(10, width-4)
-	innerH := maxInt(1, height-2)
+	// SidebarSection has right border (1), bottom border (1), horizontal padding (2).
+	innerW := maxInt(12, width-3)
+	innerH := maxInt(2, height-1)
 
 	titleStyle := theme.PaneTitle
-	boxStyle := theme.PaneInactive
+	marker := theme.AccentBarDim.Render(" ")
 	if focused {
 		titleStyle = theme.PaneTitleFocus
-		boxStyle = theme.PaneActive
+		marker = theme.AccentBar.Render("▎")
 	}
 
 	var lines []string
-	lines = append(lines, titleStyle.Render(fmt.Sprintf("[1] Demandas (%d)", len(p.Runs))))
+	headerLeft := marker + " " + titleStyle.Render("[1] Demandas")
+	headerRight := theme.ItemMuted.Render(fmt.Sprintf("(%d)", len(p.Runs)))
+	lines = append(lines, alignLeftRight(headerLeft, headerRight, innerW))
 
-	maxItems := maxInt(1, innerH-1)
+	availRows := maxInt(1, innerH-1)
+	twoLine := p.useTwoLineCards(height)
+	maxItems := availRows
+	if twoLine {
+		maxItems = maxInt(1, availRows/2)
+	}
+
 	if len(p.Runs) == 0 {
-		lines = append(lines, theme.ItemMuted.Render("Nenhuma demanda. Pressione [n]."))
+		lines = append(lines, theme.ItemMuted.Render("  Nenhuma demanda. Pressione [n]."))
 	} else {
 		start := visibleStart(p.Selected, len(p.Runs), maxItems)
 		end := minInt(len(p.Runs), start+maxItems)
 		for i := start; i < end; i++ {
 			r := p.Runs[i]
-			prefix := " "
-			if r.RunID == activeRunID {
-				prefix = "▶"
+			selected := i == p.Selected
+
+			bar := " "
+			if selected {
+				bar = theme.AccentBar.Render("▎")
 			}
-			line := fmt.Sprintf("%s %s %s", prefix, shortStateGlyph(r.State), Truncate(r.RunID, innerW-4))
-			if i == p.Selected {
-				lines = append(lines, theme.ItemSelected.Width(innerW).Render(Truncate(line, innerW)))
+
+			runPrefix := ""
+			if r.RunID == activeRunID {
+				runPrefix = "▶ "
+			}
+
+			if twoLine {
+				// Line 1: indicator + glyph + slug
+				label := runPrefix + shortRunSlug(r.RunID)
+				textW := maxInt(6, innerW-5)
+				glyph := shortStateGlyph(r.State)
+				row1Plain := fmt.Sprintf(" %s %s", glyph, Truncate(label, textW))
+
+				// Line 2: @projects + mini progress bar
+				projs := formatProjectTags(r.Projects)
+				prog := theme.MiniProgressBar(r.State)
+				projMaxW := maxInt(4, innerW-11)
+				projStr := Truncate(projs, projMaxW)
+
+				if selected {
+					styledRow1 := bar + theme.ItemSelected.Width(maxInt(1, innerW-1)).Render(row1Plain)
+					row2Content := "   " + theme.ItemMuted.Render(projStr)
+					gap := maxInt(1, innerW-1-lipgloss.Width(row2Content)-lipgloss.Width(prog))
+					styledRow2 := bar + theme.ItemSelected.Width(maxInt(1, innerW-1)).Render(row2Content+strings.Repeat(" ", gap)+prog)
+					lines = append(lines, styledRow1, styledRow2)
+				} else {
+					styledRow1 := bar + " " + theme.StateGlyphStyled(r.State) + " " + theme.ItemNormal.Render(Truncate(label, textW))
+					row2Left := "   " + theme.ItemMuted.Render(projStr)
+					styledRow2 := alignLeftRight(row2Left, prog, innerW)
+					lines = append(lines, styledRow1, styledRow2)
+				}
 			} else {
-				lines = append(lines, theme.ItemNormal.Render(Truncate(line, innerW)))
+				line := fmt.Sprintf(" %s%s %s", runPrefix, shortStateGlyph(r.State), shortRunLabel(r.RunID))
+				if selected {
+					lines = append(lines, bar+theme.ItemSelected.Width(maxInt(1, innerW-1)).Render(Truncate(line, maxInt(1, innerW-1))))
+				} else {
+					styled := "  " + theme.StateGlyphStyled(r.State) + " " + theme.ItemNormal.Render(Truncate(runPrefix+shortRunLabel(r.RunID), maxInt(4, innerW-4)))
+					lines = append(lines, styled)
+				}
 			}
 		}
 	}
 
 	content := strings.Join(lines, "\n")
-	return boxStyle.Width(maxInt(12, width-2)).Height(innerH).Render(content)
+	return theme.SidebarSection.Width(maxInt(12, width-1)).Height(innerH).Render(content)
 }
 
 // ProjectItem pairs a project ID with its configuration for stable sorted rendering.
@@ -145,24 +198,39 @@ func (p *ProjectListPane) Current() *ProjectItem {
 	return &it
 }
 
-// View renders the [2] Projetos (@) pane box.
+// SelectByID moves selection to the project with the given ID if present.
+func (p *ProjectListPane) SelectByID(id string) {
+	for i, it := range p.Items {
+		if it.ID == id {
+			p.Selected = i
+			return
+		}
+	}
+	if p.Selected >= len(p.Items) && len(p.Items) > 0 {
+		p.Selected = len(p.Items) - 1
+	}
+}
+
+// View renders the [2] Projetos (@) Atelier Noir sidebar section.
 func (p *ProjectListPane) View(theme Theme, width, height int, focused bool) string {
-	innerW := maxInt(10, width-4)
-	innerH := maxInt(1, height-2)
+	innerW := maxInt(12, width-3)
+	innerH := maxInt(2, height-1)
 
 	titleStyle := theme.PaneTitle
-	boxStyle := theme.PaneInactive
+	marker := theme.AccentBarDim.Render(" ")
 	if focused {
 		titleStyle = theme.PaneTitleFocus
-		boxStyle = theme.PaneActive
+		marker = theme.AccentBar.Render("▎")
 	}
 
 	var lines []string
-	lines = append(lines, titleStyle.Render(fmt.Sprintf("[2] Projetos (@) (%d)", len(p.Items))))
+	headerLeft := marker + " " + titleStyle.Render("[2] Projetos (@)")
+	headerRight := theme.ItemMuted.Render(fmt.Sprintf("(%d)", len(p.Items)))
+	lines = append(lines, alignLeftRight(headerLeft, headerRight, innerW))
 
 	maxItems := maxInt(1, innerH-1)
 	if len(p.Items) == 0 {
-		lines = append(lines, theme.ItemMuted.Render("Nenhum projeto em projects.yaml"))
+		lines = append(lines, theme.ItemMuted.Render("  Nenhum projeto. [a] novo."))
 	} else {
 		start := visibleStart(p.Selected, len(p.Items), maxItems)
 		end := minInt(len(p.Items), start+maxItems)
@@ -172,17 +240,20 @@ func (p *ProjectListPane) View(theme Theme, width, height int, focused bool) str
 			if stack == "" {
 				stack = "-"
 			}
-			line := fmt.Sprintf("@%s (%s)", it.ID, stack)
 			if i == p.Selected {
-				lines = append(lines, theme.ItemSelected.Width(innerW).Render(Truncate(line, innerW)))
+				bar := theme.AccentBar.Render("▎")
+				row := fmt.Sprintf(" @%s (%s)", it.ID, stack)
+				lines = append(lines, bar+theme.ItemSelected.Width(maxInt(1, innerW-1)).Render(Truncate(row, maxInt(1, innerW-1))))
 			} else {
-				lines = append(lines, theme.ItemNormal.Render(Truncate(line, innerW)))
+				left := "  " + theme.PaneTitleFocus.Render("@"+Truncate(it.ID, maxInt(4, innerW-12)))
+				right := theme.ItemMuted.Render(Truncate(stack, 10))
+				lines = append(lines, alignLeftRight(left, right, innerW))
 			}
 		}
 	}
 
 	content := strings.Join(lines, "\n")
-	return boxStyle.Width(maxInt(12, width-2)).Height(innerH).Render(content)
+	return theme.SidebarSection.Width(maxInt(12, width-1)).Height(innerH).Render(content)
 }
 
 // AgentItem pairs an agent name with its configuration for sorted rendering.
@@ -238,24 +309,24 @@ func (p *AgentListPane) Current() *AgentItem {
 	return &it
 }
 
-// View renders the [3] Agentes & Modelos pane box.
+// View renders the [3] Agentes & Modelos Atelier Noir sidebar section.
 func (p *AgentListPane) View(theme Theme, width, height int, focused bool) string {
-	innerW := maxInt(10, width-4)
-	innerH := maxInt(1, height-2)
+	innerW := maxInt(12, width-3)
+	innerH := maxInt(2, height)
 
 	titleStyle := theme.PaneTitle
-	boxStyle := theme.PaneInactive
+	marker := theme.AccentBarDim.Render(" ")
 	if focused {
 		titleStyle = theme.PaneTitleFocus
-		boxStyle = theme.PaneActive
+		marker = theme.AccentBar.Render("▎")
 	}
 
 	var lines []string
-	lines = append(lines, titleStyle.Render("[3] Agentes & Modelos"))
+	lines = append(lines, marker+" "+titleStyle.Render("[3] Agentes & Modelos"))
 
 	maxItems := maxInt(1, innerH-1)
 	if len(p.Items) == 0 {
-		lines = append(lines, theme.ItemMuted.Render("Nenhum agente configurado"))
+		lines = append(lines, theme.ItemMuted.Render("  Nenhum agente configurado"))
 	} else {
 		start := visibleStart(p.Selected, len(p.Items), maxItems)
 		end := minInt(len(p.Items), start+maxItems)
@@ -265,19 +336,92 @@ func (p *AgentListPane) View(theme Theme, width, height int, focused bool) strin
 			if it.Name == p.ActiveAgent {
 				mark = "★"
 			}
-			line := fmt.Sprintf("%s %s (%s/%s)", mark, it.Name, it.Config.Models.Orchestrator, it.Config.Models.Executor)
+			models := fmt.Sprintf("%s/%s", it.Config.Models.Orchestrator, it.Config.Models.Executor)
 			if i == p.Selected {
-				lines = append(lines, theme.ItemSelected.Width(innerW).Render(Truncate(line, innerW)))
+				bar := theme.AccentBar.Render("▎")
+				line := fmt.Sprintf(" %s %s (%s)", mark, it.Name, models)
+				lines = append(lines, bar+theme.ItemSelected.Width(maxInt(1, innerW-1)).Render(Truncate(line, maxInt(1, innerW-1))))
 			} else if !it.Config.Enabled {
-				lines = append(lines, theme.ItemMuted.Render(Truncate(line, innerW)))
+				lines = append(lines, theme.ItemMuted.Render(Truncate(fmt.Sprintf("  %s %s (%s)", mark, it.Name, models), innerW)))
 			} else {
-				lines = append(lines, theme.ItemNormal.Render(Truncate(line, innerW)))
+				star := " "
+				if it.Name == p.ActiveAgent {
+					star = theme.BadgeWarn.Render("★")
+				}
+				left := "  " + star + " " + theme.ItemNormal.Render(it.Name)
+				right := theme.ItemMuted.Render(Truncate(models, maxInt(4, innerW-lipgloss.Width(left)-1)))
+				lines = append(lines, alignLeftRight(left, right, innerW))
 			}
 		}
 	}
 
 	content := strings.Join(lines, "\n")
-	return boxStyle.Width(maxInt(12, width-2)).Height(innerH).Render(content)
+	return theme.SidebarLast.Width(maxInt(12, width-1)).Height(innerH).Render(content)
+}
+
+// SelectAtVisibleRow selects the item displayed at 0-based rowOffset inside the pane (after title).
+func (p *DemandListPane) SelectAtVisibleRow(rowOffset, paneHeight int) bool {
+	if len(p.Runs) == 0 || rowOffset < 0 {
+		return false
+	}
+	availRows := maxInt(1, paneHeight-2)
+	twoLine := p.useTwoLineCards(paneHeight)
+	itemRow := rowOffset
+	maxItems := availRows
+	if twoLine {
+		itemRow = rowOffset / 2
+		maxItems = maxInt(1, availRows/2)
+	}
+	start := visibleStart(p.Selected, len(p.Runs), maxItems)
+	idx := start + itemRow
+	if idx < 0 || idx >= len(p.Runs) {
+		return false
+	}
+	p.Selected = idx
+	return true
+}
+
+func shortRunLabel(runID string) string {
+	// Compact "2026-11-30_01-my-demand-slug" -> "11-30 #01 my-demand-slug" for narrow sidebars.
+	if len(runID) > 14 && runID[4] == '-' && runID[7] == '-' && runID[10] == '_' {
+		datePart := runID[5:10]
+		rest := runID[11:]
+		if dash := strings.IndexByte(rest, '-'); dash > 0 && dash <= 3 {
+			return fmt.Sprintf("%s #%s %s", datePart, rest[:dash], rest[dash+1:])
+		}
+	}
+	return runID
+}
+
+func shortRunSlug(runID string) string {
+	// Extract "my-demand-slug" from "2026-11-30_01-my-demand-slug" for clean 2-line cards.
+	if len(runID) > 14 && runID[4] == '-' && runID[7] == '-' && runID[10] == '_' {
+		rest := runID[11:]
+		if dash := strings.IndexByte(rest, '-'); dash > 0 && dash <= 3 && dash+1 < len(rest) {
+			return rest[dash+1:]
+		}
+	}
+	return runID
+}
+
+func formatProjectTags(projects []string) string {
+	if len(projects) == 0 {
+		return "@-"
+	}
+	tags := make([]string, len(projects))
+	for i, p := range projects {
+		tags[i] = "@" + p
+	}
+	return strings.Join(tags, " ")
+}
+
+func alignLeftRight(left, right string, width int) string {
+	lw := lipgloss.Width(left)
+	rw := lipgloss.Width(right)
+	if lw+rw+1 >= width {
+		return left
+	}
+	return left + strings.Repeat(" ", width-lw-rw) + right
 }
 
 func shortStateGlyph(st store.RunState) string {

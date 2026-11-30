@@ -8,16 +8,31 @@ type KeyHint struct {
 	Desc string
 }
 
-// GlobalKeyHints returns the primary footer shortcuts (lazygit/lazydocker style).
+// GlobalKeyHints returns the primary footer shortcuts (Atelier Noir).
 func GlobalKeyHints() []KeyHint {
 	return []KeyHint{
 		{Key: "n", Desc: "Nova Demanda"},
-		{Key: "1/2/3/4", Desc: "Focar Painel"},
+		{Key: "Ctrl+K", Desc: "Comandos"},
+		{Key: "r", Desc: "Retomar"},
+		{Key: "1/2/3/4", Desc: "Painel"},
 		{Key: "[/]", Desc: "Abas"},
-		{Key: "j/k", Desc: "Navegar"},
-		{Key: "R", Desc: "Recarregar"},
+		{Key: "b", Desc: "Zoom"},
 		{Key: "?", Desc: "Ajuda"},
-		{Key: "Ctrl+C", Desc: "Cancelar/Sair"},
+		{Key: "Ctrl+C", Desc: "Sair"},
+	}
+}
+
+// ProjectKeyHints returns contextual footer shortcuts when [2] Projetos (@) is focused.
+func ProjectKeyHints() []KeyHint {
+	return []KeyHint{
+		{Key: "a", Desc: "Novo Projeto"},
+		{Key: "e", Desc: "Editar"},
+		{Key: "d", Desc: "Excluir"},
+		{Key: "Enter", Desc: "Nova Demanda"},
+		{Key: "Ctrl+K", Desc: "Comandos"},
+		{Key: "1/2/3/4", Desc: "Painel"},
+		{Key: "?", Desc: "Ajuda"},
+		{Key: "Ctrl+C", Desc: "Sair"},
 	}
 }
 
@@ -30,17 +45,27 @@ func RenderHelpOverlay(theme panes.Theme, width int) string {
 	if w < 44 {
 		w = 44
 	}
-	body := theme.PaneTitleFocus.Render("KODA — Atalhos de Teclado") + "\n\n" +
+	body := theme.PaneTitleFocus.Render("◆ KODA — Atalhos de Teclado") + "\n\n" +
 		"Navegação Global:\n" +
+		"  Ctrl+K         Abrir Command Palette (busca rápida de ações)\n" +
 		"  1 / 2 / 3      Focar [1] Demandas, [2] Projetos (@), [3] Agentes\n" +
 		"  4 ou Tab       Focar Painel Direito (Detalhes)\n" +
+		"  b              Expandir/recolher painel lateral (modo foco)\n" +
 		"  [ / ]          Alternar abas (Resumo, Perguntas, Spec, Logs -p, Diff & PR)\n" +
+		"  Mouse          Clique nas abas/itens e scroll do mouse para rolar\n" +
 		"  j / k ou ↑ / ↓ Mover cursor ou rolar conteúdo\n" +
+		"  h / l ou ← / → Rolar horizontalmente no painel direito (ex.: tabelas/código)\n" +
 		"  n              Abrir modal Nova Demanda (com autocomplete @projeto)\n" +
+		"  r              Retomar demanda selecionada com erro/interrompida (reaproveita artefatos e worktree)\n" +
 		"  Enter          No painel [3], define o agente ativo em config.yaml\n" +
 		"  R              Recarregar demandas, projetos e configuração do disco\n\n" +
+		"Projetos (@) — Painel [2]:\n" +
+		"  a              Adicionar projeto (nome/ID + diretório com autocomplete Tab)\n" +
+		"  e              Editar projeto selecionado\n" +
+		"  d              Excluir projeto selecionado de projects.yaml\n" +
+		"  Enter          Abrir Nova Demanda preenchida com @projeto\n\n" +
 		"Checkpoints Humanos da FSM:\n" +
-		"  Perguntas      Tab/Shift+Tab (pergunta), ↑/↓ + Space (opção), e (nota), Ctrl+S (enviar)\n" +
+		"  Perguntas      ↑/↓ (opção), Space (marcar), Enter (confirmar e próxima), ←/→ (navegar), e (nota), Ctrl+S (enviar todas)\n" +
 		"  Spec           a (aprovar), r (revisar com feedback), x (cancelar)\n" +
 		"  Delivery       ↑/↓ (estratégia), Enter (executar Git/PR determinístico)\n\n" +
 		"Segurança:\n" +

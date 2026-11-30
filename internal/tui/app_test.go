@@ -445,3 +445,143 @@ func TestTUISafeCtrlCCancel(t *testing.T) {
 		t.Fatalf("expected tea.QuitMsg")
 	}
 }
+
+func TestTUIProjectCRUDLifecycle(t *testing.T) {
+	repoDir := initTempGitRepo(t)
+	home, cfg, pf, st := setupTestWorkspace(t, repoDir)
+
+	extraRoot := t.TempDir()
+	extraDir := filepath.Join(extraRoot, "service-api")
+	if err := os.MkdirAll(extraDir, 0o755); err != nil {
+		t.Fatalf("mkdir extraDir: %v", err)
+	}
+
+	app := NewApp(Options{
+		HomeDir:      home,
+		Config:       cfg,
+		ProjectsFile: pf,
+		Store:        st,
+	})
+	app.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+
+	// 1. Focus [2] Projetos (@) and check contextual footer hints.
+	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'2'}})
+	if view := app.View(); !strings.Contains(view, "Novo Projeto") || !strings.Contains(view, "Editar") || !strings.Contains(view, "Excluir") {
+		t.Fatalf("expected project CRUD footer hints when FocusProjects is active")
+	}
+
+	// 2. Create project with 'a' using directory autocomplete + Tab + Ctrl+S.
+	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	if !app.projectModal.Open {
+		t.Fatalf("expected project modal to open on 'a'")
+	}
+	for _, r := range "api" {
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyEnter}) // move to directory field
+	for _, r := range filepath.Join(extraRoot, "serv") {
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyTab})   // autocomplete service-api
+	app.Update(tea.KeyMsg{Type: tea.KeyCtrlS}) // save
+
+	if app.projectModal.Open {
+		t.Fatalf("expected project modal to close after save, err=%q", app.projectModal.ErrorMsg)
+	}
+
+	// Verify persisted to projects.yaml on disk.
+	reloaded, err := config.LoadProjects(filepath.Join(home, "projects.yaml"))
+	if err != nil {
+		t.Fatalf("LoadProjects after create: %v", err)
+	}
+	created, ok := reloaded.Projects["api"]
+	if !ok || created.Path != extraDir {
+		t.Fatalf("expected @api persisted with path %q, got %+v", extraDir, reloaded.Projects)
+	}
+	if cur := app.projectsPane.Current(); cur == nil || cur.ID != "api" {
+		t.Fatalf("expected newly created @api to be selected, got %+v", cur)
+	}
+
+	// 3. Edit selected project (@api -> @api-v2, stack=go) with 'e'.
+	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'e'}})
+	if !app.projectModal.Open {
+		t.Fatalf("expected project modal to open in edit mode on 'e'")
+	}
+	app.projectModal.IDInput.SetValue("api-v2")
+	app.projectModal.StackInput.SetValue("go")
+	app.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+
+	reloaded, err = config.LoadProjects(filepath.Join(home, "projects.yaml"))
+	if err != nil {
+		t.Fatalf("LoadProjects after edit: %v", err)
+	}
+	if _, oldExists := reloaded.Projects["api"]; oldExists {
+		t.Fatalf("expected old project ID @api to be removed after rename")
+	}
+	if edited, ok := reloaded.Projects["api-v2"]; !ok || edited.Stack != "go" {
+		t.Fatalf("expected @api-v2 with stack 'go', got %+v", reloaded.Projects)
+	}
+
+	// 4. Delete selected project (@api-v2): first cancel with 'n', then confirm with 'y'.
+	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if !app.deleteModal.Open {
+		t.Fatalf("expected delete confirmation modal to open on 'd'")
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if app.deleteModal.Open {
+		t.Fatalf("expected delete modal to close on 'n'")
+	}
+	if _, stillThere := app.opts.ProjectsFile.Projects["api-v2"]; !stillThere {
+		t.Fatalf("expected @api-v2 to remain after cancelling delete")
+	}
+
+	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+
+	reloaded, err = config.LoadProjects(filepath.Join(home, "projects.yaml"))
+	if err != nil {
+		t.Fatalf("LoadProjects after delete: %v", err)
+	}
+	if _, exists := reloaded.Projects["api-v2"]; exists {
+		t.Fatalf("expected @api-v2 to be deleted from projects.yaml")
+	}
+	if _, demoExists := reloaded.Projects["demo"]; !demoExists {
+		t.Fatalf("expected @demo to remain intact")
+	}
+}
+
+func TestTUICommandPaletteAndAtelierNoirPipeline(t *testing.T) {
+	repoDir := initTempGitRepo(t)
+	home, cfg, pf, st := setupTestWorkspace(t, repoDir)
+
+	app := NewApp(Options{
+		HomeDir:      home,
+		Config:       cfg,
+		ProjectsFile: pf,
+		Store:        st,
+	})
+	app.Update(tea.WindowSizeMsg{Width: 132, Height: 38})
+
+	view := app.View()
+	for _, expected := range []string{"◆ KODA", "READ-ONLY", "Pre", "Disc", "Spec", "Exec", "Gates", "Ship"} {
+		if !strings.Contains(view, expected) {
+			t.Fatalf("expected Atelier Noir view to contain %q", expected)
+		}
+	}
+
+	// Open Command Palette via Ctrl+K, filter for "diff", and execute to switch to Diff & PR tab.
+	app.Update(tea.KeyMsg{Type: tea.KeyCtrlK})
+	if !app.cmdPalette.Open {
+		t.Fatal("expected Command Palette to open on Ctrl+K")
+	}
+	for _, r := range "diff" {
+		app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	app.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if app.cmdPalette.Open {
+		t.Fatal("expected Command Palette to close after Enter")
+	}
+	if app.rightPane.ActiveTab != panes.TabDiffPR {
+		t.Fatalf("expected active tab TabDiffPR after palette command, got %v", app.rightPane.ActiveTab)
+	}
+}

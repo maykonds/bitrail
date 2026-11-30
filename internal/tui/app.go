@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
@@ -78,13 +79,20 @@ type App struct {
 	agentsPane   panes.AgentListPane
 	rightPane    *panes.RightPane
 	newModal     *modals.NewDemandModal
+	projectModal *modals.ProjectModal
+	deleteModal  *modals.DeleteProjectModal
+	cmdPalette   *modals.CommandPaletteModal
 
 	spinner spinner.Model
 
-	activeSession   *orchestrator.RunSession
-	activeRunID     string
-	cancelRequested bool
-	showHelp        bool
+	activeSession      *orchestrator.RunSession
+	activeRunID        string
+	activePhase        store.RunState
+	activePhaseStarted time.Time
+	activeAgentName    string
+	cancelRequested    bool
+	showHelp           bool
+	sidebarHidden      bool
 
 	statusMsg   string
 	statusIsErr bool
@@ -110,10 +118,13 @@ func NewApp(opts Options) *App {
 		width:     120,
 		height:    36,
 		focus:     FocusDemands,
-		rightPane: panes.NewRightPane(),
-		newModal:  modals.NewDemand(opts.ProjectsFile, opts.Config),
-		spinner:   sp,
-		statusMsg: "Pronto. Pressione [n] para iniciar uma Nova Demanda.",
+		rightPane:    panes.NewRightPane(),
+		newModal:     modals.NewDemand(opts.ProjectsFile, opts.Config),
+		projectModal: modals.NewProjectModal(),
+		deleteModal:  modals.NewDeleteProjectModal(),
+		cmdPalette:   modals.NewCommandPalette(),
+		spinner:      sp,
+		statusMsg:    "Pronto · [n] Nova Demanda · [Ctrl+K] Comandos",
 	}
 	app.projectsPane.SetProjects(opts.ProjectsFile)
 	app.agentsPane.SetConfig(opts.Config)
@@ -122,10 +133,10 @@ func NewApp(opts Options) *App {
 	return app
 }
 
-// Run launches the Bubble Tea program in alt-screen mode.
+// Run launches the Bubble Tea program in alt-screen mode with mouse support.
 func Run(opts Options) error {
 	app := NewApp(opts)
-	p := tea.NewProgram(app, tea.WithAltScreen())
+	p := tea.NewProgram(app, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	_, err := p.Run()
 	return err
 }
@@ -162,6 +173,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.setStatus(msg.err.Error(), true)
 		return a, nil
 
+	case tea.MouseMsg:
+		return a.handleMouse(msg)
+
 	case tea.KeyMsg:
 		return a.handleKey(msg)
 	}
@@ -184,6 +198,15 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, tea.Quit
 	}
 
+	// Command Palette (Ctrl+K) takes precedence when open.
+	if a.cmdPalette.Open {
+		cmdID, cmd := a.cmdPalette.Update(msg)
+		if cmdID != "" {
+			return a.executePaletteCommand(cmdID)
+		}
+		return a, cmd
+	}
+
 	// Help overlay takes precedence when open.
 	if a.showHelp {
 		switch msg.String() {
@@ -203,6 +226,27 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, cmd
 	}
 
+	// Modal [a]/[e] Project CRUD takes precedence when open.
+	if a.projectModal.Open {
+		res, cmd := a.projectModal.Update(msg)
+		if res != nil {
+			a.applyProjectSave(res)
+		}
+		return a, cmd
+	}
+
+	// Modal [d] Delete project confirmation takes precedence when open.
+	if a.deleteModal.Open {
+		targetID := a.deleteModal.ProjectID
+		confirmed, handled := a.deleteModal.Update(msg)
+		if handled {
+			if confirmed && targetID != "" {
+				a.applyProjectDelete(targetID)
+			}
+			return a, nil
+		}
+	}
+
 	// If typing inside an inline right-pane input (question note / spec revision), route directly.
 	if a.rightPane.IsTyping() {
 		handled, cmd, action := a.rightPane.HandleInput(msg)
@@ -213,6 +257,8 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// Global shortcuts
 	switch msg.String() {
+	case "ctrl+k":
+		return a, a.cmdPalette.Show()
 	case "q":
 		if a.activeSession != nil {
 			a.setStatus("Run ativa em andamento. Use Ctrl+C para cancelar antes de sair.", true)
@@ -232,16 +278,29 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.newModal.RefreshOptions(a.opts.ProjectsFile, a.opts.Config)
 		return a, a.newModal.Show(prefill)
 	case "1":
+		a.sidebarHidden = false
 		a.focus = FocusDemands
+		a.recalcLayout()
 		return a, nil
 	case "2":
+		a.sidebarHidden = false
 		a.focus = FocusProjects
+		a.recalcLayout()
 		return a, nil
 	case "3":
+		a.sidebarHidden = false
 		a.focus = FocusAgents
+		a.recalcLayout()
 		return a, nil
 	case "4":
 		a.focus = FocusRight
+		return a, nil
+	case "b":
+		a.sidebarHidden = !a.sidebarHidden
+		if a.sidebarHidden {
+			a.focus = FocusRight
+		}
+		a.recalcLayout()
 		return a, nil
 	case "[":
 		a.rightPane.PrevTab()
@@ -264,6 +323,8 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "k", "up":
 			a.demandsPane.Move(-1)
 			a.loadSelectedRunArtifacts()
+		case "r":
+			return a, a.resumeSelectedDemand()
 		case "enter", "tab", "l":
 			a.focus = FocusRight
 		}
@@ -275,6 +336,19 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.projectsPane.Move(1)
 		case "k", "up":
 			a.projectsPane.Move(-1)
+		case "a":
+			return a, a.projectModal.ShowCreate(a.opts.ProjectsFile)
+		case "e":
+			if proj := a.projectsPane.Current(); proj != nil {
+				return a, a.projectModal.ShowEdit(proj.ID, proj.Config, a.opts.ProjectsFile)
+			}
+			a.setStatus("Nenhum projeto selecionado para editar. Pressione [a] para adicionar.", true)
+		case "d", "delete", "x":
+			if proj := a.projectsPane.Current(); proj != nil {
+				a.deleteModal.Show(proj.ID, proj.Config.Path)
+				return a, nil
+			}
+			a.setStatus("Nenhum projeto selecionado para excluir.", true)
 		case "enter":
 			if proj := a.projectsPane.Current(); proj != nil {
 				a.newModal.RefreshOptions(a.opts.ProjectsFile, a.opts.Config)
@@ -320,6 +394,9 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 	if action == "" {
 		return a, baseCmd
 	}
+	if action == "resume" {
+		return a, tea.Batch(baseCmd, a.resumeSelectedDemand())
+	}
 	if a.activeSession == nil {
 		a.setStatus("Nenhuma sessão FSM ativa para receber esta ação.", true)
 		return a, baseCmd
@@ -333,6 +410,11 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 		rep := a.rightPane.BuildAnswersReport(runID)
 		a.rightPane.QuestionsActive = false
 		a.rightPane.EditingNote = false
+		a.activePhase = store.StateSpec
+		a.activePhaseStarted = time.Now()
+		a.rightPane.AppendLog("[KODA] Respostas enviadas — iniciando geração da Spec...")
+		a.rightPane.SetTab(panes.TabLogs)
+		a.rightPane.Viewport.GotoBottom()
 		a.setStatus("Respostas enviadas! Gerando Spec...", false)
 		return a, tea.Batch(baseCmd, func() tea.Msg {
 			if err := sess.SubmitAnswers(rep); err != nil {
@@ -343,6 +425,11 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 
 	case "spec_approve":
 		a.rightPane.SpecApprovalActive = false
+		a.activePhase = store.StateExecute
+		a.activePhaseStarted = time.Now()
+		a.rightPane.AppendLog("[KODA] Spec aprovada — preparando worktree e executando ChangePlan...")
+		a.rightPane.SetTab(panes.TabLogs)
+		a.rightPane.Viewport.GotoBottom()
 		a.setStatus("Spec aprovada! Executando ChangePlan em worktree...", false)
 		return a, tea.Batch(baseCmd, func() tea.Msg {
 			if err := sess.SubmitSpecDecision(orchestrator.SpecDecision{
@@ -357,6 +444,11 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 	case "spec_revise":
 		fb := strings.TrimSpace(a.rightPane.RevisionInput.Value())
 		a.rightPane.SpecApprovalActive = false
+		a.activePhase = store.StateSpec
+		a.activePhaseStarted = time.Now()
+		a.rightPane.AppendLog("[KODA] Revisão da Spec solicitada — regenerando Spec...")
+		a.rightPane.SetTab(panes.TabLogs)
+		a.rightPane.Viewport.GotoBottom()
 		a.setStatus("Solicitando revisão da Spec com feedback...", false)
 		return a, tea.Batch(baseCmd, func() tea.Msg {
 			if err := sess.SubmitSpecDecision(orchestrator.SpecDecision{
@@ -383,6 +475,11 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 	case "delivery":
 		strat := a.rightPane.SelectedDeliveryStrategy()
 		a.rightPane.DeliveryApprovalActive = false
+		a.activePhase = store.StateDelivery
+		a.activePhaseStarted = time.Now()
+		a.rightPane.AppendLog(fmt.Sprintf("[KODA] Executando Delivery determinístico (%s)...", strat))
+		a.rightPane.SetTab(panes.TabLogs)
+		a.rightPane.Viewport.GotoBottom()
 		a.setStatus(fmt.Sprintf("Executando Delivery determinístico (%s)...", strat), false)
 		return a, tea.Batch(baseCmd, func() tea.Msg {
 			if err := sess.SubmitDeliveryDecision(orchestrator.DeliveryDecision{
@@ -449,8 +546,11 @@ func (a *App) startDemand(prompt, agentOverride string) tea.Cmd {
 
 	a.activeSession = sess
 	a.activeRunID = sess.RunID()
+	a.activePhase = store.StatePreflight
+	a.activePhaseStarted = time.Now()
+	a.activeAgentName = agentName
 	a.cancelRequested = false
-	a.rightPane.LiveLogs = nil
+	a.rightPane.ResetLiveLogs(a.activeRunID)
 	a.rightPane.QuestionsActive = false
 	a.rightPane.SpecApprovalActive = false
 	a.rightPane.DeliveryApprovalActive = false
@@ -466,12 +566,97 @@ func (a *App) startDemand(prompt, agentOverride string) tea.Cmd {
 	)
 }
 
+func (a *App) resumeSelectedDemand() tea.Cmd {
+	if a.activeSession != nil {
+		a.setStatus("Já existe uma demanda em execução. Aguarde concluir ou cancele com Ctrl+C.", true)
+		return nil
+	}
+	if a.opts.Config == nil || a.opts.ProjectsFile == nil || a.opts.Store == nil {
+		a.setStatus("Workspace KODA não carregado (execute 'koda init').", true)
+		return nil
+	}
+	cur := a.demandsPane.Current()
+	if cur == nil {
+		a.setStatus("Nenhuma demanda selecionada para retomar.", true)
+		return nil
+	}
+	if cur.State == store.StateDone {
+		a.setStatus(fmt.Sprintf("Demanda %s já está concluída (DONE).", cur.RunID), false)
+		return nil
+	}
+
+	agentName := strings.TrimSpace(a.opts.Config.ActiveAgent)
+	if agentName == "" {
+		agentName = strings.TrimSpace(cur.Agent)
+	}
+	agCfg, ok := a.opts.Config.Agents[agentName]
+	if !ok {
+		a.setStatus(fmt.Sprintf("Agente %q não encontrado em config.yaml.", agentName), true)
+		return nil
+	}
+	runner, err := a.opts.RunnerFactory(agentName, agCfg)
+	if err != nil {
+		a.setStatus(fmt.Sprintf("Erro ao criar runner %q: %v", agentName, err), true)
+		return nil
+	}
+
+	engine, err := orchestrator.NewEngine(orchestrator.Dependencies{
+		Config:       a.opts.Config,
+		ProjectsFile: a.opts.ProjectsFile,
+		Store:        a.opts.Store,
+		HomeDir:      a.opts.HomeDir,
+		SkillsDir:    filepath.Join(a.opts.HomeDir, "skills"),
+		Runner:       runner,
+		CheckRunner:  a.opts.CheckRunner,
+		GHBinary:     a.opts.GHBinary,
+		PushFunc:     a.opts.PushFunc,
+	})
+	if err != nil {
+		a.setStatus(fmt.Sprintf("Erro ao iniciar engine: %v", err), true)
+		return nil
+	}
+
+	sess, err := engine.Resume(context.Background(), orchestrator.ResumeOptions{
+		RunID:         cur.RunID,
+		AgentOverride: agentName,
+	})
+	if err != nil {
+		a.setStatus(fmt.Sprintf("Erro ao retomar demanda: %v", err), true)
+		return nil
+	}
+
+	a.activeSession = sess
+	a.activeRunID = sess.RunID()
+	a.activePhase = cur.State
+	a.activePhaseStarted = time.Now()
+	a.activeAgentName = agentName
+	a.cancelRequested = false
+	a.rightPane.ResetLiveLogs(a.activeRunID)
+	a.rightPane.QuestionsActive = false
+	a.rightPane.SpecApprovalActive = false
+	a.rightPane.DeliveryApprovalActive = false
+
+	a.reloadRuns(a.activeRunID)
+	a.rightPane.AppendLog(fmt.Sprintf("[KODA] Retomando run %s (agent=%s)...", a.activeRunID, agentName))
+	a.rightPane.SetTab(panes.TabLogs)
+	a.setStatus(fmt.Sprintf("Retomando demanda %s (%s)...", a.activeRunID, agentName), false)
+
+	return tea.Batch(
+		waitForFSMEvent(a.activeRunID, sess.Events()),
+		waitForFSMDone(a.activeRunID, sess.Done()),
+	)
+}
+
 func (a *App) handleFSMEvent(msg fsmEventMsg) (tea.Model, tea.Cmd) {
 	ev := msg.ev
 	ts := ev.Timestamp.Format("15:04:05")
 
 	switch ev.Type {
 	case orchestrator.EventStateChanged:
+		if msg.runID == a.activeRunID {
+			a.activePhase = ev.State
+			a.activePhaseStarted = time.Now()
+		}
 		line := fmt.Sprintf("[%s] STATE %s -> %s", ts, ev.PrevState, ev.State)
 		if ev.Message != "" {
 			line += ": " + ev.Message
@@ -485,12 +670,21 @@ func (a *App) handleFSMEvent(msg fsmEventMsg) (tea.Model, tea.Cmd) {
 		a.loadSelectedRunArtifacts()
 
 	case orchestrator.EventAgentStream:
-		if ev.Stream != nil && strings.TrimSpace(ev.Stream.Text) != "" {
+		if ev.Stream != nil && ev.Stream.Text != "" {
 			prefix := ev.Phase
 			if ev.Project != "" {
 				prefix += "/@" + ev.Project
 			}
-			a.rightPane.AppendLog(fmt.Sprintf("[%s] [%s] %s", ts, prefix, ev.Stream.Text))
+			switch ev.Stream.Type {
+			case agents.EventText:
+				a.rightPane.AppendStreamText(fmt.Sprintf("[%s] [%s] ", ts, prefix), ev.Stream.Text)
+			case agents.EventTool:
+				a.rightPane.AppendLog(fmt.Sprintf("[%s] [%s] ⚙ %s", ts, prefix, strings.TrimSpace(ev.Stream.Text)))
+			case agents.EventStderr:
+				if trimmed := strings.TrimSpace(ev.Stream.Text); trimmed != "" {
+					a.rightPane.AppendLog(fmt.Sprintf("[%s] [%s] [stderr] %s", ts, prefix, trimmed))
+				}
+			}
 		}
 
 	case orchestrator.EventLog:
@@ -554,6 +748,9 @@ func (a *App) handleFSMEvent(msg fsmEventMsg) (tea.Model, tea.Cmd) {
 func (a *App) handleFSMDone(msg fsmDoneMsg) (tea.Model, tea.Cmd) {
 	a.activeSession = nil
 	a.activeRunID = ""
+	a.activePhase = ""
+	a.activeAgentName = ""
+	a.rightPane.ActivityBannerText = ""
 	a.cancelRequested = false
 	a.rightPane.QuestionsActive = false
 	a.rightPane.SpecApprovalActive = false
@@ -581,6 +778,79 @@ func (a *App) handleFSMDone(msg fsmDoneMsg) (tea.Model, tea.Cmd) {
 	}
 
 	return a, nil
+}
+
+func (a *App) applyProjectSave(res *modals.ProjectModalResult) {
+	if res == nil {
+		return
+	}
+	if a.opts.ProjectsFile == nil {
+		a.opts.ProjectsFile = &config.ProjectsFile{
+			SchemaVersion: 1,
+			Projects:      make(map[string]config.ProjectConfig),
+		}
+	}
+	if a.opts.ProjectsFile.SchemaVersion == 0 {
+		a.opts.ProjectsFile.SchemaVersion = 1
+	}
+	if a.opts.ProjectsFile.Projects == nil {
+		a.opts.ProjectsFile.Projects = make(map[string]config.ProjectConfig)
+	}
+
+	// Snapshot for rollback if atomic disk persistence fails.
+	prevProjects := make(map[string]config.ProjectConfig, len(a.opts.ProjectsFile.Projects))
+	for k, v := range a.opts.ProjectsFile.Projects {
+		prevProjects[k] = v
+	}
+
+	if res.Mode == modals.ProjectModeEdit && res.OriginalID != "" && res.OriginalID != res.ID {
+		delete(a.opts.ProjectsFile.Projects, res.OriginalID)
+	}
+	a.opts.ProjectsFile.Projects[res.ID] = res.Config
+
+	if a.opts.HomeDir != "" {
+		projPath := filepath.Join(a.opts.HomeDir, "projects.yaml")
+		if err := config.SaveProjects(projPath, a.opts.ProjectsFile); err != nil {
+			a.opts.ProjectsFile.Projects = prevProjects
+			a.setStatus(fmt.Sprintf("Erro ao salvar projects.yaml: %v", err), true)
+			return
+		}
+	}
+
+	a.projectsPane.SetProjects(a.opts.ProjectsFile)
+	a.projectsPane.SelectByID(res.ID)
+	a.newModal.RefreshOptions(a.opts.ProjectsFile, a.opts.Config)
+
+	if res.Mode == modals.ProjectModeEdit {
+		a.setStatus(fmt.Sprintf("Projeto @%s atualizado (%s).", res.ID, res.Config.Path), false)
+	} else {
+		a.setStatus(fmt.Sprintf("Projeto @%s adicionado (%s).", res.ID, res.Config.Path), false)
+	}
+}
+
+func (a *App) applyProjectDelete(projectID string) {
+	if a.opts.ProjectsFile == nil || a.opts.ProjectsFile.Projects == nil {
+		return
+	}
+	prev, exists := a.opts.ProjectsFile.Projects[projectID]
+	if !exists {
+		return
+	}
+
+	delete(a.opts.ProjectsFile.Projects, projectID)
+
+	if a.opts.HomeDir != "" {
+		projPath := filepath.Join(a.opts.HomeDir, "projects.yaml")
+		if err := config.SaveProjects(projPath, a.opts.ProjectsFile); err != nil {
+			a.opts.ProjectsFile.Projects[projectID] = prev
+			a.setStatus(fmt.Sprintf("Erro ao salvar projects.yaml: %v", err), true)
+			return
+		}
+	}
+
+	a.projectsPane.SetProjects(a.opts.ProjectsFile)
+	a.newModal.RefreshOptions(a.opts.ProjectsFile, a.opts.Config)
+	a.setStatus(fmt.Sprintf("Projeto @%s excluído de projects.yaml.", projectID), false)
 }
 
 func (a *App) switchActiveAgent() {
@@ -686,6 +956,9 @@ func (a *App) loadSelectedRunArtifacts() {
 	if raw, err := st.ReadArtifact(runID, "05-spec.md"); err == nil {
 		art.SpecMD = string(raw)
 	}
+	if raw, err := st.ReadArtifact(runID, "run.log"); err == nil {
+		art.RunLog = string(raw)
+	}
 	if raw, err := st.ReadArtifact(runID, "06-execution.log"); err == nil {
 		art.ExecutionLog = string(raw)
 	}
@@ -723,6 +996,183 @@ func (a *App) setStatus(msg string, isErr bool) {
 	a.statusIsErr = isErr
 }
 
+func (a *App) executePaletteCommand(cmdID string) (tea.Model, tea.Cmd) {
+	switch cmdID {
+	case "new_demand":
+		prefill := ""
+		if a.focus == FocusProjects {
+			if proj := a.projectsPane.Current(); proj != nil {
+				prefill = "@" + proj.ID + " "
+			}
+		}
+		a.newModal.RefreshOptions(a.opts.ProjectsFile, a.opts.Config)
+		return a, a.newModal.Show(prefill)
+	case "resume_demand":
+		return a, a.resumeSelectedDemand()
+	case "new_project":
+		return a, a.projectModal.ShowCreate(a.opts.ProjectsFile)
+	case "toggle_sidebar":
+		a.sidebarHidden = !a.sidebarHidden
+		if a.sidebarHidden {
+			a.focus = FocusRight
+		}
+		a.recalcLayout()
+	case "tab_summary":
+		a.focus = FocusRight
+		a.rightPane.SetTab(panes.TabSummary)
+	case "tab_questions":
+		a.focus = FocusRight
+		a.rightPane.SetTab(panes.TabQuestions)
+	case "tab_spec":
+		a.focus = FocusRight
+		a.rightPane.SetTab(panes.TabSpec)
+	case "tab_logs":
+		a.focus = FocusRight
+		a.rightPane.SetTab(panes.TabLogs)
+	case "tab_diff":
+		a.focus = FocusRight
+		a.rightPane.SetTab(panes.TabDiffPR)
+	case "focus_demands":
+		a.sidebarHidden = false
+		a.focus = FocusDemands
+		a.recalcLayout()
+	case "focus_projects":
+		a.sidebarHidden = false
+		a.focus = FocusProjects
+		a.recalcLayout()
+	case "focus_agents":
+		a.sidebarHidden = false
+		a.focus = FocusAgents
+		a.recalcLayout()
+	case "reload":
+		a.reloadAllFromDisk()
+	case "help":
+		a.showHelp = true
+	}
+	return a, nil
+}
+
+func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if a.newModal.Open || a.projectModal.Open || a.deleteModal.Open || a.cmdPalette.Open || a.showHelp {
+		return a, nil
+	}
+	const bodyTop = 2 // header (1) + pipeline strip (1)
+	leftW, _, _, hDemands, hProjects, _ := a.layoutDims()
+
+	// Mouse wheel scrolling
+	switch msg.Button {
+	case tea.MouseButtonWheelUp:
+		if msg.X < leftW && !a.sidebarHidden {
+			switch {
+			case msg.Y < bodyTop+hDemands:
+				a.demandsPane.Move(-1)
+				a.loadSelectedRunArtifacts()
+			case msg.Y < bodyTop+hDemands+hProjects:
+				a.projectsPane.Move(-1)
+			default:
+				a.agentsPane.Move(-1)
+			}
+		} else {
+			a.rightPane.Viewport.ScrollUp(3)
+		}
+		return a, nil
+
+	case tea.MouseButtonWheelDown:
+		if msg.X < leftW && !a.sidebarHidden {
+			switch {
+			case msg.Y < bodyTop+hDemands:
+				a.demandsPane.Move(1)
+				a.loadSelectedRunArtifacts()
+			case msg.Y < bodyTop+hDemands+hProjects:
+				a.projectsPane.Move(1)
+			default:
+				a.agentsPane.Move(1)
+			}
+		} else {
+			a.rightPane.Viewport.ScrollDown(3)
+		}
+		return a, nil
+	}
+
+	// Left click: focus panes, select demands, or switch right-pane tabs
+	if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+		if msg.Y < bodyTop || msg.Y >= a.height-1 {
+			return a, nil
+		}
+		if !a.sidebarHidden && msg.X < leftW {
+			switch {
+			case msg.Y < bodyTop+hDemands:
+				a.focus = FocusDemands
+				rowOffset := msg.Y - (bodyTop + 1) // header(1) + pipeline(1) + section title(1)
+				if a.demandsPane.SelectAtVisibleRow(rowOffset, hDemands) {
+					a.loadSelectedRunArtifacts()
+				}
+			case msg.Y < bodyTop+hDemands+hProjects:
+				a.focus = FocusProjects
+			default:
+				a.focus = FocusAgents
+			}
+			return a, nil
+		}
+
+		// Right pane click
+		a.focus = FocusRight
+		if msg.Y == bodyTop || msg.Y == bodyTop+1 { // underline tab bar (2 lines tall)
+			relX := msg.X - leftW - 2 // RightFrame left padding (2)
+			if tab, ok := a.rightPane.TabAtX(a.theme, relX); ok {
+				a.rightPane.SetTab(tab)
+			}
+		}
+	}
+
+	return a, nil
+}
+
+func (a *App) formatActivityBanner() string {
+	if a.activeSession == nil {
+		return ""
+	}
+	// Do not show running spinner banner when paused at an interactive human checkpoint.
+	switch a.activePhase {
+	case store.StateAwaitingAnswers, store.StateAwaitingSpecApproval, store.StateAwaitingDeliveryApproval:
+		return ""
+	}
+
+	elapsed := time.Since(a.activePhaseStarted)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	mins := int(elapsed.Minutes())
+	secs := int(elapsed.Seconds()) % 60
+
+	phaseLabel := string(a.activePhase)
+	switch a.activePhase {
+	case store.StatePreflight:
+		phaseLabel = "PREFLIGHT (coletando contexto)"
+	case store.StateDiscovery:
+		phaseLabel = "DISCOVERY (mapeando arquitetura)"
+	case store.StateSpec:
+		phaseLabel = "SPEC (gerando especificação canônica)"
+	case store.StateExecute:
+		phaseLabel = "EXECUTE (aplicando plano em worktree)"
+	case store.StateGate1:
+		phaseLabel = "GATE 1 (checks determinísticos e scope guard)"
+	case store.StateCritic:
+		phaseLabel = "BLIND CRITIC (revisão independente)"
+	case store.StateConsolidate:
+		phaseLabel = "CONSOLIDATE (memória .koda/ e Spec As-Built)"
+	case store.StateDelivery:
+		phaseLabel = "DELIVERY (branch, commits e PR)"
+	}
+
+	agentInfo := a.activeAgentName
+	if agentInfo == "" && a.opts.Config != nil {
+		agentInfo = a.opts.Config.ActiveAgent
+	}
+	return fmt.Sprintf("%s %s (%02d:%02d) · %s — aguarde, acompanhe em Logs -p",
+		a.spinner.View(), phaseLabel, mins, secs, agentInfo)
+}
+
 func (a *App) layoutDims() (leftW, rightW, bodyH, hDemands, hProjects, hAgents int) {
 	w := a.width
 	if w < 60 {
@@ -733,21 +1183,26 @@ func (a *App) layoutDims() (leftW, rightW, bodyH, hDemands, hProjects, hAgents i
 		h = 18
 	}
 
-	leftW = (w * 30) / 100
-	if leftW < 26 {
-		leftW = 26
-	}
-	if leftW > 46 {
-		leftW = 46
-	}
-	rightW = w - leftW
-	if rightW < 34 {
-		rightW = 34
+	if a.sidebarHidden {
+		leftW = 0
+		rightW = w
+	} else {
+		leftW = (w * 28) / 100
+		if leftW < 26 {
+			leftW = 26
+		}
+		if leftW > 42 {
+			leftW = 42
+		}
+		rightW = w - leftW
+		if rightW < 34 {
+			rightW = 34
+		}
 	}
 
-	bodyH = h - 2 // header (1) + footer (1)
-	hDemands = (bodyH * 46) / 100
-	hProjects = (bodyH * 28) / 100
+	bodyH = h - 3 // header (1) + pipeline strip (1) + footer (1)
+	hDemands = (bodyH * 54) / 100
+	hProjects = (bodyH * 25) / 100
 	hAgents = bodyH - hDemands - hProjects
 	if hDemands < 5 {
 		hDemands = 5
@@ -765,12 +1220,24 @@ func (a *App) recalcLayout() {
 	_, rightW, bodyH, _, _, _ := a.layoutDims()
 	a.rightPane.SetSize(rightW, bodyH)
 	a.newModal.SetWidth(a.width)
+	a.projectModal.SetWidth(a.width)
+	a.deleteModal.SetWidth(a.width)
+	a.cmdPalette.SetWidth(a.width)
 }
 
 // View implements tea.Model.
 func (a *App) View() string {
+	if a.cmdPalette.Open {
+		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.cmdPalette.View(a.theme))
+	}
 	if a.newModal.Open {
 		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.newModal.View(a.theme))
+	}
+	if a.projectModal.Open {
+		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.projectModal.View(a.theme))
+	}
+	if a.deleteModal.Open {
+		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.deleteModal.View(a.theme))
 	}
 	if a.showHelp {
 		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, RenderHelpOverlay(a.theme, a.width))
@@ -778,56 +1245,93 @@ func (a *App) View() string {
 
 	leftW, rightW, bodyH, hDemands, hProjects, hAgents := a.layoutDims()
 
-	// Header
-	agentName := "-"
+	// Update live activity banner & resume eligibility before rendering right pane.
+	a.rightPane.ActivityBannerText = a.formatActivityBanner()
+	curRun := a.demandsPane.Current()
+	a.rightPane.CanResume = a.activeSession == nil && curRun != nil && curRun.State != store.StateDone
+
+	// Atelier Noir Header
+	agentLabel := "-"
 	if a.opts.Config != nil && a.opts.Config.ActiveAgent != "" {
-		agentName = a.opts.Config.ActiveAgent
+		agentLabel = a.opts.Config.ActiveAgent
+		if ag, ok := a.opts.Config.Agents[agentLabel]; ok && ag.Models.Orchestrator != "" {
+			agentLabel = fmt.Sprintf("★ %s · %s/%s", agentLabel, ag.Models.Orchestrator, ag.Models.Executor)
+		}
 	}
-	var stateBadge string
-	if cur := a.demandsPane.Current(); cur != nil {
-		stateBadge = a.theme.StateBadge(cur.State)
-	} else {
-		stateBadge = a.theme.StateBadge("")
+	var currentState store.RunState
+	if curRun != nil {
+		currentState = curRun.State
+	}
+	if a.activeSession != nil && a.activePhase != "" {
+		currentState = a.activePhase
+	}
+	stateBadge := a.theme.StateBadge(currentState)
+	modePill := a.theme.HeaderModeRO.Render("🔒 READ-ONLY")
+	if panes.IsWorktreePhase(currentState) {
+		modePill = a.theme.HeaderModeWT.Render("⚡ WORKTREE")
 	}
 	runIndicator := ""
 	if a.activeSession != nil {
-		runIndicator = " " + a.spinner.View() + " " + a.activeRunID
+		runIndicator = " " + a.spinner.View()
 	}
-	statusText := a.statusMsg
-	if a.statusIsErr {
-		statusText = a.theme.ErrorText.Render(statusText)
-	} else {
-		statusText = a.theme.HeaderMeta.Render(statusText)
-	}
-	headerLine := fmt.Sprintf("%s  %s  %s%s  │  %s",
-		a.theme.HeaderBrand.Render("KODA"),
-		a.theme.HeaderMeta.Render("agent:"+agentName),
+
+	headerLeft := fmt.Sprintf("%s %s %s %s%s %s ",
+		a.theme.HeaderBrand.Render("◆ KODA"),
+		a.theme.HeaderSep.Render("│"),
+		a.theme.HeaderPill.Render(agentLabel),
 		stateBadge,
 		runIndicator,
-		statusText,
+		modePill,
 	)
+	cmdHint := a.theme.HeaderCmdHint.Render("⌘ Ctrl+K")
+	availForStatus := a.width - lipgloss.Width(headerLeft) - lipgloss.Width(cmdHint) - 6
+	var headerLine string
+	if availForStatus >= 14 {
+		statusText := panes.Truncate(a.statusMsg, availForStatus)
+		if a.statusIsErr {
+			statusText = a.theme.ErrorText.Render(statusText)
+		} else {
+			statusText = a.theme.HeaderMeta.Render(statusText)
+		}
+		gap := a.width - 2 - lipgloss.Width(headerLeft) - lipgloss.Width(statusText) - lipgloss.Width(cmdHint)
+		if gap < 1 {
+			gap = 1
+		}
+		headerLine = headerLeft + statusText + strings.Repeat(" ", gap) + cmdHint
+	} else {
+		headerLine = headerLeft
+	}
 	header := a.theme.Header.Width(a.width).Render(headerLine)
 
-	// Left 30% column: [1] Demandas, [2] Projetos (@), [3] Agentes & Modelos
-	p1 := a.demandsPane.View(a.theme, leftW, hDemands, a.focus == FocusDemands, a.activeRunID)
-	p2 := a.projectsPane.View(a.theme, leftW, hProjects, a.focus == FocusProjects)
-	p3 := a.agentsPane.View(a.theme, leftW, hAgents, a.focus == FocusAgents)
-	leftCol := lipgloss.JoinVertical(lipgloss.Left, p1, p2, p3)
+	// Horizontal FSM Pipeline Strip
+	pipelineStrip := a.theme.RenderPipelineStrip(a.width, curRun, a.activePhase, a.activeRunID)
 
-	// Right 70% panel
+	// Right detail panel (72% or 100% when sidebar is collapsed with [b])
 	rightCol := a.rightPane.View(a.theme, rightW, bodyH, a.focus == FocusRight)
 
-	body := lipgloss.JoinHorizontal(lipgloss.Top, leftCol, rightCol)
+	var body string
+	if a.sidebarHidden {
+		body = rightCol
+	} else {
+		p1 := a.demandsPane.View(a.theme, leftW, hDemands, a.focus == FocusDemands, a.activeRunID)
+		p2 := a.projectsPane.View(a.theme, leftW, hProjects, a.focus == FocusProjects)
+		p3 := a.agentsPane.View(a.theme, leftW, hAgents, a.focus == FocusAgents)
+		leftCol := lipgloss.JoinVertical(lipgloss.Left, p1, p2, p3)
+		body = lipgloss.JoinHorizontal(lipgloss.Top, leftCol, rightCol)
+	}
 
 	// Footer
 	hints := GlobalKeyHints()
+	if a.focus == FocusProjects {
+		hints = ProjectKeyHints()
+	}
 	hintParts := make([]string, len(hints))
 	for i, h := range hints {
 		hintParts[i] = a.theme.FormatKeyHint(h.Key, h.Desc)
 	}
 	footer := a.theme.Footer.Width(a.width).Render(strings.Join(hintParts, "  "))
 
-	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
+	return lipgloss.JoinVertical(lipgloss.Left, header, pipelineStrip, body, footer)
 }
 
 func waitForFSMEvent(runID string, ch <-chan orchestrator.Event) tea.Cmd {
