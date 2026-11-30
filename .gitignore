@@ -1,6 +1,6 @@
 # Compiled binaries and build artifacts
-koda
-koda.exe
+/koda
+/koda.exe
 *.exe
 *.test
 *.out
