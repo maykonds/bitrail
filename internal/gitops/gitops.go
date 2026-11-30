@@ -171,3 +171,33 @@ func runGit(ctx context.Context, dir string, args ...string) (string, error) {
 	}
 	return stdout.String(), nil
 }
+
+// UniqueBranchName returns branch when it is free (or already checked out in worktreeDir,
+// i.e. a resumed delivery of the same run); otherwise branch-<suffix>, then -<suffix>-2 …
+// Concurrent runs may derive the same slug; callers hold the repository lock.
+func UniqueBranchName(ctx context.Context, repoDir, worktreeDir, branch, suffix string) (string, error) {
+	if worktreeDir != "" {
+		if cur, err := CurrentBranch(ctx, worktreeDir); err == nil && cur == branch {
+			return branch, nil
+		}
+	}
+	if suffix = strings.Trim(strings.TrimSpace(suffix), "-"); suffix == "" {
+		suffix = "koda"
+	}
+	for i := 0; i < 100; i++ {
+		cand := branch
+		switch {
+		case i == 1:
+			cand = branch + "-" + suffix
+		case i > 1:
+			cand = fmt.Sprintf("%s-%s-%d", branch, suffix, i)
+		}
+		if _, err := runGit(ctx, repoDir, "rev-parse", "--verify", "--quiet", "refs/heads/"+cand); err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return cand, nil
+		}
+	}
+	return "", fmt.Errorf("no free branch name for %s", branch)
+}

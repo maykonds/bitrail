@@ -52,6 +52,9 @@ type DeliverRequest struct {
 	PRDraft                  bool
 	CleanupWorktreeOnSuccess bool
 	GHBinary                 string // defaults to "gh"
+	// ScopeExempt globs (projects.yaml scope_exempt + worktree_links paths): matching changes
+	// are toolchain side effects and are never staged or committed.
+	ScopeExempt []string
 	// PushFunc optionally overrides `git push -u origin <branch>` (for offline/sandboxed unit tests).
 	PushFunc func(ctx context.Context, workDir, branch string) error
 }
@@ -143,6 +146,7 @@ func Deliver(ctx context.Context, req DeliverRequest) (contracts.RepoDelivery, e
 	if err != nil {
 		return result, err
 	}
+	changed, _ = SplitScopeExempt(changed, req.ScopeExempt)
 
 	var codeFiles, memoryFiles []string
 	for _, ch := range changed {

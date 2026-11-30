@@ -9,7 +9,7 @@ import (
 
 // naiveLogs reproduces the former full re-render of the live logs (reference output).
 func naiveLogs(p *RightPane, wrapW int) string {
-	wrapped := WrapText(strings.Join(p.LiveLogs, "\n"), wrapW)
+	wrapped := WrapText(strings.Join(p.LiveLogs(), "\n"), wrapW)
 	lines := strings.Split(wrapped, "\n")
 	for i, ln := range lines {
 		lines[i] = p.Theme.FormatLogLine(ln)
@@ -46,7 +46,7 @@ func TestLogCacheMatchesFullRenderAcrossAppendsAndResize(t *testing.T) {
 		if got, want := logsBody(p, w), naiveLogs(p, w); got != want {
 			t.Fatalf("render after resize to %d differs from a full re-wrap", w)
 		}
-		for _, ln := range strings.Split(WrapText(strings.Join(p.LiveLogs, "\n"), w), "\n") {
+		for _, ln := range strings.Split(WrapText(strings.Join(p.LiveLogs(), "\n"), w), "\n") {
 			if len([]rune(ln)) > w {
 				t.Fatalf("line wider than %d after resize: %q", w, ln)
 			}
@@ -59,23 +59,23 @@ func TestLiveLogsRingBufferAndStreamLineCap(t *testing.T) {
 	for i := 0; i < maxLiveLogs+500; i++ {
 		p.AppendLog(fmt.Sprintf("line %d", i))
 	}
-	if len(p.LiveLogs) != maxLiveLogs || p.LiveLogs[0] != "line 500" {
-		t.Fatalf("ring buffer kept %d entries, first=%q", len(p.LiveLogs), p.LiveLogs[0])
+	if len(p.LiveLogs()) != maxLiveLogs || p.LiveLogs()[0] != "line 500" {
+		t.Fatalf("ring buffer kept %d entries, first=%q", len(p.LiveLogs()), p.LiveLogs()[0])
 	}
-	if cap(p.LiveLogs) > 2*maxLiveLogs+64 {
-		t.Fatalf("backing array grew unbounded: cap=%d", cap(p.LiveLogs))
+	if cap(p.LiveLogs()) > 2*maxLiveLogs+64 {
+		t.Fatalf("backing array grew unbounded: cap=%d", cap(p.LiveLogs()))
 	}
 
 	p.ResetLiveLogs("")
 	for i := 0; i < 5000; i++ {
 		p.AppendStreamText("[p] ", "abcdefghij")
 	}
-	for _, ln := range p.LiveLogs {
+	for _, ln := range p.LiveLogs() {
 		if len(ln) > maxStreamLineBytes {
 			t.Fatalf("open stream line exceeded cap: %d bytes", len(ln))
 		}
 	}
-	if got := strings.Count(strings.Join(p.LiveLogs, ""), "abcdefghij"); got != 5000 {
+	if got := strings.Count(strings.Join(p.LiveLogs(), ""), "abcdefghij"); got != 5000 {
 		t.Fatalf("stream text lost while splitting long lines: %d/5000", got)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -96,6 +97,9 @@ func (m *RunMeta) TotalUsage() PhaseUsage {
 type Store struct {
 	baseDir string
 	now     func() time.Time
+	// createMu serializes run ID allocation within the process; os.Mkdir (exclusive)
+	// still guards against other processes.
+	createMu sync.Mutex
 }
 
 // New creates a Store rooted at baseDir (typically ~/.koda).
@@ -214,6 +218,9 @@ func (s *Store) CreateRun(prompt string, projects []string, agent, orchModel, ex
 		return nil, fmt.Errorf("create runs dir: %w", err)
 	}
 
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+
 	now := s.now().UTC()
 	datePrefix := now.Format("2006-01-02")
 	nextSeq, err := s.nextSequenceForDate(datePrefix)
@@ -221,11 +228,19 @@ func (s *Store) CreateRun(prompt string, projects []string, agent, orchModel, ex
 		return nil, err
 	}
 
+	// Concurrent runs: the run dir is claimed with an exclusive Mkdir, so two runs never
+	// share an ID (another process may have taken the sequence → try the next one).
 	slug := Slugify(prompt)
-	runID := fmt.Sprintf("%s_%02d-%s", datePrefix, nextSeq, slug)
-	runDir := s.RunDir(runID)
-	if err := os.MkdirAll(runDir, 0o755); err != nil {
-		return nil, fmt.Errorf("create run dir %s: %w", runDir, err)
+	var runID string
+	for attempt := 0; ; attempt++ {
+		runID = fmt.Sprintf("%s_%02d-%s", datePrefix, nextSeq+attempt, slug)
+		err := os.Mkdir(s.RunDir(runID), 0o755)
+		if err == nil {
+			break
+		}
+		if !os.IsExist(err) || attempt >= 1000 {
+			return nil, fmt.Errorf("create run dir %s: %w", s.RunDir(runID), err)
+		}
 	}
 
 	projCopy := make([]string, len(projects))

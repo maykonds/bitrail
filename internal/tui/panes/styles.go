@@ -431,7 +431,90 @@ func BoxRowLR(left, right string, innerW int, bg lipgloss.Color) string {
 	if lipgloss.Width(left) > w {
 		left = lipgloss.NewStyle().MaxWidth(w).Render(left)
 	}
-	return pad + alignOnBG(left, right, w, bg) + pad
+	return pad + alignOnBG(PaintBG(left, bg), PaintBG(right, bg), w, bg) + pad
+}
+
+// RenderModal draws body inside the modal box at width, keeping ColorSurface continuous
+// behind every inner styled segment (see PaintBG).
+func (t Theme) RenderModal(width int, body string) string {
+	return t.ModalBox.Width(width).Render(PaintBG(body, ColorSurface))
+}
+
+// PaintBG keeps bg continuous across s. Inner styled segments end with an SGR reset
+// (ESC[0m), which also clears the background painted by an enclosing style, so the text
+// after them showed the terminal's own background. PaintBG opens every line with bg and
+// re-applies it after each SGR that resets the background (0, empty, 49); explicit
+// backgrounds of inner segments (48;…, 40–47, 100–107) are preserved.
+func PaintBG(s string, bg lipgloss.Color) string {
+	seq := bgSequence(bg)
+	if seq == "" || s == "" {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 32)
+	for i, line := range strings.Split(s, "\n") {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		if line == "" {
+			continue
+		}
+		b.WriteString(seq)
+		for {
+			j := strings.Index(line, "\x1b[")
+			if j < 0 {
+				b.WriteString(line)
+				break
+			}
+			b.WriteString(line[:j])
+			k := j + 2
+			for k < len(line) && (line[k] < 0x40 || line[k] > 0x7e) {
+				k++
+			}
+			if k >= len(line) { // unterminated sequence: copy verbatim
+				b.WriteString(line[j:])
+				break
+			}
+			b.WriteString(line[j : k+1])
+			if line[k] == 'm' && sgrResetsBackground(line[j+2:k]) {
+				b.WriteString(seq)
+			}
+			line = line[k+1:]
+		}
+		b.WriteString("\x1b[0m")
+	}
+	return b.String()
+}
+
+// sgrResetsBackground reports whether the SGR parameter list leaves the background at the
+// terminal default (full reset or 49), skipping extended color arguments (38/48;5;n, ;2;r;g;b).
+func sgrResetsBackground(params string) bool {
+	if params == "" {
+		return true
+	}
+	ps := strings.FieldsFunc(params, func(r rune) bool { return r == ';' || r == ':' })
+	resets := false
+	for i := 0; i < len(ps); i++ {
+		switch ps[i] {
+		case "0", "00", "49":
+			resets = true
+		case "38", "48", "58":
+			isBG := ps[i] == "48"
+			if i+1 < len(ps) && ps[i+1] == "5" {
+				i += 2
+			} else if i+1 < len(ps) && ps[i+1] == "2" {
+				i += 4
+			}
+			if isBG {
+				resets = false
+			}
+		default:
+			if n := ps[i]; (len(n) == 2 && n[0] == '4' && n[1] >= '0' && n[1] <= '7') || (len(n) == 3 && n[0] == '1' && n[1] == '0' && n[2] >= '0' && n[2] <= '7') {
+				resets = false
+			}
+		}
+	}
+	return resets
 }
 
 // BoxTitle renders the "[n] Title" label embedded in a pane's top border.

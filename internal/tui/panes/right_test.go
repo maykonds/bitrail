@@ -75,11 +75,11 @@ func TestRightPaneAppendStreamTextAndRunLogIsolation(t *testing.T) {
 	rp.ResetLiveLogs("run-1")
 	rp.AppendStreamText("[10:00:00] [discovery] ", "Hello ")
 	rp.AppendStreamText("[10:00:00] [discovery] ", "world\nLine 2")
-	if len(rp.LiveLogs) != 2 {
-		t.Fatalf("expected 2 merged stream lines, got %d: %#v", len(rp.LiveLogs), rp.LiveLogs)
+	if len(rp.LiveLogs()) != 2 {
+		t.Fatalf("expected 2 merged stream lines, got %d: %#v", len(rp.LiveLogs()), rp.LiveLogs())
 	}
-	if rp.LiveLogs[0] != "[10:00:00] [discovery] Hello world" {
-		t.Fatalf("unexpected first merged stream line: %q", rp.LiveLogs[0])
+	if rp.LiveLogs()[0] != "[10:00:00] [discovery] Hello world" {
+		t.Fatalf("unexpected first merged stream line: %q", rp.LiveLogs()[0])
 	}
 
 	// Selecting another run should display its persisted RunLog instead of run-1 LiveLogs.

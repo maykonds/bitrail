@@ -60,6 +60,8 @@ type RunSession struct {
 	meta      *store.RunMeta
 	worktrees map[string]string
 	resuming  bool
+	// operatorNotes are the ResumeOptions.Instructions of this session ("" = none).
+	operatorNotes string
 
 	logMu  sync.Mutex
 	runLog strings.Builder
@@ -240,6 +242,7 @@ func (e *Engine) Resume(parentCtx context.Context, opts ResumeOptions) (*RunSess
 		meta:             meta,
 		worktrees:        make(map[string]string),
 		resuming:         true,
+		operatorNotes:    strings.TrimSpace(opts.Instructions),
 		events:           make(chan Event, 128),
 		done:             make(chan Result, 1),
 		answersCh:        make(chan *contracts.AnswersReport, 1),
@@ -255,10 +258,32 @@ func (e *Engine) Resume(parentCtx context.Context, opts ResumeOptions) (*RunSess
 		}
 	}
 	sess.appendRunLog(fmt.Sprintf("=== RESUMING RUN from state %s (agent=%s) ===", prevState, agentName))
+	if sess.operatorNotes != "" {
+		if err := appendResumeNotes(e.deps.Store, runID, prevState, sess.operatorNotes); err != nil {
+			cancel()
+			return nil, fmt.Errorf("save resume notes: %w", err)
+		}
+		sess.appendRunLog("Operator instructions for this resume:\n" + sess.operatorNotes)
+	}
 	sess.flushRunLog()
 
 	go sess.runLoop()
 	return sess, nil
+}
+
+// resumeNotesArtifact keeps the history of operator instructions given on each resume.
+const resumeNotesArtifact = "resume-notes.md"
+
+// appendResumeNotes appends one timestamped entry to resume-notes.md (atomic rewrite).
+func appendResumeNotes(st *store.Store, runID string, from store.RunState, notes string) error {
+	prev, _ := st.ReadArtifact(runID, resumeNotesArtifact)
+	var b strings.Builder
+	b.Write(prev)
+	if len(prev) > 0 && !strings.HasSuffix(string(prev), "\n") {
+		b.WriteByte('\n')
+	}
+	fmt.Fprintf(&b, "## %s — resume from %s\n\n%s\n\n", time.Now().UTC().Format(time.RFC3339), from, notes)
+	return st.WriteArtifact(runID, resumeNotesArtifact, []byte(b.String()))
 }
 
 func (s *RunSession) appendRunLog(line string) {
@@ -370,17 +395,14 @@ func (s *RunSession) prepareWorktrees(execOrder []string) (map[string]string, er
 
 	var baseDir string
 	if cfg.Guardrails.UseGitWorktree {
-		rawBase := strings.TrimSpace(cfg.Guardrails.WorktreeBaseDir)
-		if rawBase == "" {
-			rawBase = filepath.Join(s.engine.deps.HomeDir, "worktrees")
-		}
-		expanded, err := config.ExpandPath(rawBase)
+		expanded, err := WorktreeBaseDir(cfg, s.engine.deps.HomeDir)
 		if err != nil {
-			return nil, fmt.Errorf("expand worktree_base_dir: %w", err)
+			return nil, err
 		}
 		baseDir = expanded
 	}
 
+	repoDirs := make(map[string]string, len(execOrder))
 	for _, projID := range execOrder {
 		projCfg, ok := s.engine.deps.ProjectsFile.Projects[projID]
 		if !ok {
@@ -390,6 +412,7 @@ func (s *RunSession) prepareWorktrees(execOrder []string) (map[string]string, er
 		if err != nil {
 			return nil, fmt.Errorf("expand path for @%s: %w", projID, err)
 		}
+		repoDirs[projID] = repoDir
 
 		if !cfg.Guardrails.UseGitWorktree {
 			workDirs[projID] = repoDir
@@ -415,7 +438,13 @@ func (s *RunSession) prepareWorktrees(execOrder []string) (map[string]string, er
 				_ = os.RemoveAll(wtPath)
 			}
 		}
-		if err := gitops.CreateWorktree(s.ctx, repoDir, wtPath, projCfg.DefaultBranch); err != nil {
+		unlock, err := s.lockShared("execute", projID, repoLockKey(repoDir), fmt.Sprintf("o repositório de @%s (git worktree)", projID))
+		if err != nil {
+			return nil, err
+		}
+		err = gitops.CreateWorktree(s.ctx, repoDir, wtPath, projCfg.DefaultBranch)
+		unlock()
+		if err != nil {
 			return nil, fmt.Errorf("create worktree for @%s: %w", projID, err)
 		}
 		workDirs[projID] = wtPath
@@ -424,7 +453,91 @@ func (s *RunSession) prepareWorktrees(execOrder []string) (map[string]string, er
 		s.mu.Unlock()
 	}
 
+	if cfg.Guardrails.UseGitWorktree {
+		s.linkPathDeps(filepath.Join(baseDir, s.runID), execOrder, repoDirs, workDirs)
+		s.linkWorktreeFiles(execOrder, repoDirs, workDirs)
+	}
 	return workDirs, nil
+}
+
+// linkPathDeps makes relative path dependencies (pubspec `path:`, go.mod `replace => ../x`,
+// composer path repositories) that escape a worktree resolvable via symlinks in the run dir.
+// Dependencies on projects of the demand point to their worktrees; the rest to the original
+// directories. Best-effort: failures are logged and never fail the run.
+func (s *RunSession) linkPathDeps(runDir string, execOrder []string, repoDirs, workDirs map[string]string) {
+	demand := make(map[string]string, len(execOrder))
+	for _, projID := range execOrder {
+		demand[repoDirs[projID]] = workDirs[projID]
+	}
+	for _, projID := range execOrder {
+		links, err := gitops.LinkPathDeps(s.ctx, workDirs[projID], repoDirs[projID], runDir, demand)
+		if err != nil {
+			s.emit(Event{Type: EventLog, Phase: "execute", Project: projID, Message: fmt.Sprintf("Path deps: scan failed: %v", err)})
+			continue
+		}
+		for _, l := range links {
+			msg := fmt.Sprintf("Path dep %s (%s): linked %s -> %s", l.Dep, l.Manifest, l.Link, l.Target)
+			switch {
+			case l.Skipped == "already exists":
+				continue
+			case l.Skipped != "":
+				msg = fmt.Sprintf("Path dep %s (%s) not linked: %s", l.Dep, l.Manifest, l.Skipped)
+			}
+			s.emit(Event{Type: EventLog, Phase: "execute", Project: projID, Message: msg})
+			s.appendRunLog(fmt.Sprintf("@%s %s", projID, msg))
+		}
+	}
+}
+
+// linkWorktreeFiles creates the projects.yaml worktree_links symlinks and worktree_dirs (what a
+// fresh git worktree lacks, e.g. a gitignored library/Zend or public/tmp). Best-effort: skips are logged, never fail the run.
+func (s *RunSession) linkWorktreeFiles(execOrder []string, repoDirs, workDirs map[string]string) {
+	for _, projID := range execOrder {
+		projCfg := s.engine.deps.ProjectsFile.Projects[projID]
+		if len(projCfg.WorktreeLinks) == 0 && len(projCfg.WorktreeDirs) == 0 {
+			continue
+		}
+		links := make(map[string]string, len(projCfg.WorktreeLinks))
+		for rel, target := range projCfg.WorktreeLinks {
+			expanded, err := config.ExpandPath(strings.TrimSpace(target))
+			if err != nil {
+				expanded = target
+			}
+			links[rel] = expanded
+		}
+		created := gitops.LinkWorktreeFiles(workDirs[projID], repoDirs[projID], links)
+		nLinks := len(created)
+		created = append(created, gitops.EnsureWorktreeDirs(workDirs[projID], projCfg.WorktreeDirs)...)
+		for i, l := range created {
+			if l.Skipped == "already exists" {
+				continue
+			}
+			kind := "Worktree link"
+			if i >= nLinks {
+				kind = "Worktree dir"
+			}
+			msg := fmt.Sprintf("%s %s -> %s", kind, l.Path, l.Target)
+			if l.Skipped != "" {
+				msg = fmt.Sprintf("%s %s not created: %s", kind, l.Path, l.Skipped)
+			}
+			s.emit(Event{Type: EventLog, Phase: "execute", Project: projID, Message: msg})
+			s.appendRunLog(fmt.Sprintf("@%s %s", projID, msg))
+		}
+	}
+}
+
+// WorktreeBaseDir resolves guardrails.worktree_base_dir (default <home>/worktrees); a run's
+// worktree for a project lives at <base>/<run_id>/<project>.
+func WorktreeBaseDir(cfg *config.Config, homeDir string) (string, error) {
+	rawBase := strings.TrimSpace(cfg.Guardrails.WorktreeBaseDir)
+	if rawBase == "" {
+		rawBase = filepath.Join(homeDir, "worktrees")
+	}
+	expanded, err := config.ExpandPath(rawBase)
+	if err != nil {
+		return "", fmt.Errorf("expand worktree_base_dir: %w", err)
+	}
+	return expanded, nil
 }
 
 func isExistingGitWorktree(dir string) bool {
@@ -445,11 +558,7 @@ func (s *RunSession) hasExecutionStarted(spec *contracts.Spec) bool {
 	}
 	cfg := s.engine.deps.Config
 	if cfg.Guardrails.UseGitWorktree && spec != nil {
-		rawBase := strings.TrimSpace(cfg.Guardrails.WorktreeBaseDir)
-		if rawBase == "" {
-			rawBase = filepath.Join(s.engine.deps.HomeDir, "worktrees")
-		}
-		if baseDir, err := config.ExpandPath(rawBase); err == nil {
+		if baseDir, err := WorktreeBaseDir(cfg, s.engine.deps.HomeDir); err == nil {
 			for _, projID := range spec.ExecutionOrder {
 				if isExistingGitWorktree(filepath.Join(baseDir, s.runID, projID)) {
 					return true
@@ -465,7 +574,7 @@ func (s *RunSession) hasExecutionStarted(spec *contracts.Spec) bool {
 // of one project stay sequential. The report is assembled in execution order, so
 // 06-gate1.json is deterministic regardless of completion order. Cancellation reaches every
 // check through s.ctx (each check runs in its own process group).
-func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string, workDirs map[string]string) (*contracts.Gate1Report, error) {
+func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string, workDirs map[string]string, exts []contracts.ScopeExtension) (*contracts.Gate1Report, error) {
 	cfg := s.engine.deps.Config
 	report := &contracts.Gate1Report{
 		SchemaVersion:   1,
@@ -473,6 +582,9 @@ func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string
 		Passed:          true,
 		ScopeViolations: []contracts.ScopeViolation{},
 		ProjectChecks:   []contracts.ProjectCheck{},
+	}
+	for _, projID := range execOrder {
+		report.ScopeExtensions = append(report.ScopeExtensions, extensionsFor(exts, projID)...)
 	}
 
 	type projectGate struct {
@@ -490,7 +602,7 @@ func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string
 
 	runProject := func(i int) {
 		projID := planned[i]
-		plan, _ := findChangePlan(spec, projID)
+		plan, _ := effectivePlan(spec, projID, exts)
 		workDir := workDirs[projID]
 		res := &results[i]
 
@@ -500,13 +612,23 @@ func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string
 				res.err = fmt.Errorf("changed files for @%s: %w", projID, err)
 				return
 			}
+			changed, exempt := gitops.SplitScopeExempt(changed, s.engine.deps.ProjectsFile.Projects[projID].EffectiveScopeExempt())
+			for _, ch := range exempt {
+				s.emit(Event{Type: EventLog, Phase: "gate1", Project: projID, Message: fmt.Sprintf("Scope Guard: %s ignored (scope_exempt)", ch.Path)})
+			}
 			res.violations = gitops.CheckDiffScope(projID, changed, plan.Files, false)
 		}
 
-		cmds := plan.VerificationCommands
-		if len(cmds) == 0 {
-			projCfg := s.engine.deps.ProjectsFile.Projects[projID]
-			cmds = sortedCheckCommands(projCfg.Checks)
+		cmds := gate1Commands(plan, s.engine.deps.ProjectsFile.Projects[projID])
+		if len(cmds) > 0 {
+			// Checks of the same project never overlap across concurrent runs (fixed docker
+			// container names, ports, test databases…).
+			unlock, err := s.lockShared("gate1", projID, checksLockKey(projID), fmt.Sprintf("os checks de @%s", projID))
+			if err != nil {
+				res.err = err
+				return
+			}
+			defer unlock()
 		}
 		for _, cmdStr := range cmds {
 			trimmed := strings.TrimSpace(cmdStr)
@@ -739,7 +861,11 @@ func (s *RunSession) deliverRepositories(
 		if err != nil {
 			return nil, fmt.Errorf("expand repo path for @%s: %w", projID, err)
 		}
-		plan, _ := findChangePlan(spec, projID)
+		var exts []contracts.ScopeExtension
+		if gate1 != nil {
+			exts = gate1.ScopeExtensions
+		}
+		plan, _ := effectivePlan(spec, projID, exts)
 		ab := findAsBuiltSpec(consolidation, projID)
 
 		prBody, err := gitops.RenderPRBody(prTemplate, gitops.PRTemplateData{
@@ -765,12 +891,29 @@ func (s *RunSession) deliverRepositories(
 		codeCommitMsg := fmt.Sprintf("%s(%s): %s", spec.CommitType, projID, spec.Title)
 		memCommitMsg := fmt.Sprintf("docs(koda): update memory and as-built spec (%s)", s.runID)
 
+		// Git refs of the original repository are shared by concurrent runs: branch choice,
+		// commits, push, PR and worktree cleanup happen under the repository lock.
+		unlock, err := s.lockShared("delivery", projID, repoLockKey(repoDir), fmt.Sprintf("o repositório de @%s (entrega)", projID))
+		if err != nil {
+			return nil, err
+		}
+		projBranch := branchName
+		if strategy != "discard" {
+			projBranch, err = gitops.UniqueBranchName(s.ctx, repoDir, wtDir, branchName, runSequence(s.runID))
+			if err != nil {
+				unlock()
+				return nil, fmt.Errorf("choose branch for @%s: %w", projID, err)
+			}
+			if projBranch != branchName {
+				s.emit(Event{Type: EventLog, Phase: "delivery", Project: projID, Message: fmt.Sprintf("Branch %s já existe; usando %s", branchName, projBranch)})
+			}
+		}
 		repoDel, err := gitops.Deliver(s.ctx, gitops.DeliverRequest{
 			RepoDir:                  repoDir,
 			WorktreeDir:              wtDir,
 			Project:                  projID,
 			BaseBranch:               projCfg.DefaultBranch,
-			BranchName:               branchName,
+			BranchName:               projBranch,
 			Strategy:                 strategy,
 			SplitMemoryCommit:        cfg.Delivery.SplitMemoryCommit,
 			CodeCommitMessage:        codeCommitMsg,
@@ -782,7 +925,9 @@ func (s *RunSession) deliverRepositories(
 			CleanupWorktreeOnSuccess: cfg.Delivery.CleanupWorktreeOnSuccess,
 			GHBinary:                 s.engine.deps.GHBinary,
 			PushFunc:                 s.engine.deps.PushFunc,
+			ScopeExempt:              projCfg.EffectiveScopeExempt(),
 		})
+		unlock()
 		if err != nil {
 			return nil, fmt.Errorf("deliver @%s: %w", projID, err)
 		}
@@ -925,7 +1070,8 @@ func (s *RunSession) errorOrCancelledState(err error) store.RunState {
 
 // collectConsolidatedDiff concatenates the per-project diffs under "### @proj" headers.
 // opts.MaxTotalBytes is shared across projects (each project gets the remaining budget).
-func collectConsolidatedDiff(ctx context.Context, execOrder []string, workDirs map[string]string, opts gitops.DiffOptions) (string, error) {
+// exempt adds per-project scope_exempt globs to opts.ExcludeGlobs.
+func collectConsolidatedDiff(ctx context.Context, execOrder []string, workDirs map[string]string, opts gitops.DiffOptions, exempt map[string][]string) (string, error) {
 	var b strings.Builder
 	for _, projID := range execOrder {
 		workDir, ok := workDirs[projID]
@@ -933,6 +1079,9 @@ func collectConsolidatedDiff(ctx context.Context, execOrder []string, workDirs m
 			continue
 		}
 		projOpts := opts
+		if extra := exempt[projID]; len(extra) > 0 {
+			projOpts.ExcludeGlobs = append(append([]string(nil), opts.ExcludeGlobs...), extra...)
+		}
 		if opts.MaxTotalBytes > 0 {
 			projOpts.MaxTotalBytes = opts.MaxTotalBytes - b.Len()
 			if projOpts.MaxTotalBytes < 1 {
@@ -961,7 +1110,11 @@ func (s *RunSession) reviewDiff(rs *runState) (string, error) {
 	if rs.diffCached {
 		return rs.diffCache, nil
 	}
-	diff, err := collectConsolidatedDiff(s.ctx, rs.execOrder, rs.workDirs, s.diffOptions())
+	exempt := make(map[string][]string, len(rs.execOrder))
+	for _, projID := range rs.execOrder {
+		exempt[projID] = s.engine.deps.ProjectsFile.Projects[projID].EffectiveScopeExempt()
+	}
+	diff, err := collectConsolidatedDiff(s.ctx, rs.execOrder, rs.workDirs, s.diffOptions(), exempt)
 	if err != nil {
 		return "", err
 	}
@@ -1014,6 +1167,26 @@ func summarizeReview(r *contracts.ReviewReport) string {
 		return "N/A"
 	}
 	return fmt.Sprintf("%s (pass %d, %d defect(s))", strings.ToUpper(r.Verdict), r.Pass, len(r.Defects))
+}
+
+// gate1Commands returns the verification commands Gate 1 runs for a project: the ChangePlan's
+// verification_commands, else the project's configured checks.
+func gate1Commands(plan contracts.ProjectChangePlan, projCfg config.ProjectConfig) []string {
+	if len(plan.VerificationCommands) > 0 {
+		return plan.VerificationCommands
+	}
+	return sortedCheckCommands(projCfg.Checks)
+}
+
+// executorAllowedCommands lists the command prefixes the Executor may run without approval:
+// every Gate 1 command, the project's checks and its allowed_commands. This lets a headless
+// Executor reproduce Gate 1 and confirm its own fixes inside the single bounded pass.
+func executorAllowedCommands(plan contracts.ProjectChangePlan, projCfg config.ProjectConfig) []string {
+	var out []string
+	out = append(out, gate1Commands(plan, projCfg)...)
+	out = append(out, sortedCheckCommands(projCfg.Checks)...)
+	out = append(out, projCfg.AllowedCommands...)
+	return out
 }
 
 func sortedCheckCommands(checks map[string]string) []string {

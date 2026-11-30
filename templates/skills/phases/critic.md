@@ -4,6 +4,7 @@
 - **Entradas exclusivas:** `05-spec.md`, `git diff` real consolidado e `06-gate1.json`.
 - **Severidades:** `blocker` (viola `CONSTRAINTS`, quebra contrato/compilação/segurança ou ignora objetivo central); `major` (omite edge case exigido, viola `PRIORITIES` ou edita arquivo fora do `CHANGE PLAN` sem justificativa); `minor` (melhoria pequena não bloqueante).
 - **Regra:** não inventar nitpicks subjetivos; todo `blocker`/`major` cita arquivo, linhas e cláusula da Spec. `verdict: "approve"` apenas com zero `blocker` e zero `major` (o KODA força `reject` automaticamente se houver qualquer `blocker`/`major`).
+- **Extensão de escopo:** se a correção de um defeito `blocker`/`major` exigir editar arquivo(s) FORA do `CHANGE PLAN` (ex.: o único chamador que liga a funcionalidade, a interface que ele implementa), liste TODOS esses arquivos (caminhos relativos ao projeto) em `scope_extension`. O KODA libera esses arquivos de forma determinística apenas para o FIX_PASS (limite de 8 por run). Sem `scope_extension`, qualquer arquivo fora do plano reprova no Diff Scope Guard. Nunca use `scope_extension` para pedir reversão de arquivo. Arquivos em `06-gate1.json` → `scope_extensions` já são escopo autorizado (não são "fora do CHANGE PLAN").
 - **Saída:** exclusivamente o bloco JSON delimitado por `<<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>` conforme Contrato D (`07-review.json`):
 
 ```json
@@ -24,7 +25,8 @@
       "file": "<relpath>",
       "line_hint": "L10-L20",
       "issue": "<descricao objetiva>",
-      "expected": "<comportamento exigido pela Spec>"
+      "expected": "<comportamento exigido pela Spec>",
+      "scope_extension": ["<relpath fora do CHANGE PLAN exigido pela correção; omitir se nenhum>"]
     }
   ]
 }

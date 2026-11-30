@@ -10,6 +10,7 @@ import (
 
 	"koda/internal/orchestrator"
 	"koda/internal/store"
+	"koda/internal/tui/panes"
 )
 
 // TestFSMDoneBeforeBufferedEventsKeepsAllEvents reproduces the race where Done is
@@ -34,12 +35,12 @@ func TestFSMDoneBeforeBufferedEventsKeepsAllEvents(t *testing.T) {
 	}
 	close(events)
 
-	app.activeRunID = runID
-	app.rightPane.ResetLiveLogs(runID)
+	slot := &runSlot{runID: runID, logs: panes.NewLiveLog(runID)}
+	app.runs[runID] = slot
 
 	// Done arrives first (the FSM closes events and immediately sends Done).
 	app.Update(fsmDoneMsg{runID: runID, res: orchestrator.Result{RunID: runID, FinalState: store.StateDone}})
-	if app.activeRunID != runID {
+	if app.slot(runID) == nil {
 		t.Fatal("run finalized before its buffered events were drained")
 	}
 
@@ -56,23 +57,23 @@ func TestFSMDoneBeforeBufferedEventsKeepsAllEvents(t *testing.T) {
 		t.Fatalf("expected exactly one events-closed message, got %d", closedSeen)
 	}
 
-	logs := strings.Join(app.rightPane.LiveLogs, "\n")
+	logs := strings.Join(slot.logs.Entries, "\n")
 	for i := 0; i < n; i++ {
 		if want := fmt.Sprintf("buffered-event-%03d", i); !strings.Contains(logs, want) {
 			t.Fatalf("event %q was dropped", want)
 		}
 	}
-	if app.activeRunID != "" {
-		t.Fatalf("run not finalized after both signals, activeRunID=%q", app.activeRunID)
+	if app.hasActiveRuns() {
+		t.Fatalf("run not finalized after both signals: %v", app.sortedActiveIDs())
 	}
 	if len(app.fsmTerminations) != 0 {
 		t.Fatalf("termination state leaked: %+v", app.fsmTerminations)
 	}
 
 	// A duplicate close for the same run must not finalize again.
-	app.activeRunID = "sentinel"
+	app.runs["sentinel"] = &runSlot{runID: "sentinel", logs: panes.NewLiveLog("sentinel")}
 	app.Update(fsmEventsClosedMsg{runID: runID})
-	if app.activeRunID != "sentinel" {
+	if app.slot("sentinel") == nil || len(app.runs) != 1 {
 		t.Fatal("run finalized twice")
 	}
 }

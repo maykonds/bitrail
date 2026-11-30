@@ -18,9 +18,21 @@ import (
 type DemandListPane struct {
 	Runs     []store.RunMeta
 	Selected int
-	// ActiveGlyph replaces the state glyph of the running demand (spinner frame), set per render.
+	// ActiveGlyph replaces the state glyph of every running demand (spinner frame), set per render.
 	ActiveGlyph string
+	// Active holds the run IDs executing right now (several with concurrent runs).
+	Active map[string]bool
+	// Attention marks runs that need the operator: AttentionAwaiting / AttentionEscalated.
+	Attention map[string]string
+	// Queued are the labels of demands waiting for a free run slot (shown above the list).
+	Queued []string
 }
+
+// Attention kinds shown as a badge on a demand row.
+const (
+	AttentionAwaiting  = "awaiting"
+	AttentionEscalated = "escalated"
+)
 
 // Move adjusts the selection cursor by delta.
 func (p *DemandListPane) Move(delta int) { p.Selected = moveCursor(p.Selected, len(p.Runs), delta) }
@@ -47,11 +59,20 @@ func (p *DemandListPane) listLayout(paneHeight int) (maxItems int, showDetail bo
 }
 
 // View renders the [1] Demandas pane (Painéis layout): one row per demand plus a detail block.
-func (p *DemandListPane) View(theme Theme, width, height int, focused bool, activeRunID string) string {
+func (p *DemandListPane) View(theme Theme, width, height int, focused bool) string {
 	innerW := maxInt(8, width-2)
 	maxItems, showDetail := p.listLayout(height)
 
 	var rows []string
+	// Queued demands (no run yet): non-selectable muted rows above the list.
+	for i, q := range p.Queued {
+		if maxItems <= 1 {
+			rows = append(rows, BoxRow(StyleOnBG(ColorWarn, ColorBG, false).Render(fmt.Sprintf("⏳ +%d na fila", len(p.Queued)-i)), innerW, ColorBG))
+			break
+		}
+		rows = append(rows, BoxRow(StyleOnBG(ColorWarn, ColorBG, false).Render("⏳ ")+StyleOnBG(ColorMuted, ColorBG, false).Render(Truncate(q, maxInt(4, innerW-6))), innerW, ColorBG))
+		maxItems--
+	}
 	if len(p.Runs) == 0 {
 		rows = append(rows,
 			"",
@@ -67,8 +88,14 @@ func (p *DemandListPane) View(theme Theme, width, height int, focused bool, acti
 		rowBG := listRowBG(selected, focused)
 
 		glyph := theme.StateGlyphOn(r.State, rowBG)
-		if r.RunID == activeRunID && p.ActiveGlyph != "" {
+		if p.Active[r.RunID] && p.ActiveGlyph != "" {
 			glyph = StyleOnBG(ColorInfo, rowBG, true).Render(p.ActiveGlyph)
+		}
+		switch p.Attention[r.RunID] {
+		case AttentionAwaiting:
+			glyph = StyleOnBG(ColorWarn, rowBG, true).Render("●")
+		case AttentionEscalated:
+			glyph = StyleOnBG(ColorErr, rowBG, true).Render("!")
 		}
 		slugFG := ColorSubtext
 		if selected {

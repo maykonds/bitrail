@@ -264,6 +264,9 @@ type Dependencies struct {
 	CheckRunner  CheckRunner
 	GHBinary     string
 	PushFunc     func(ctx context.Context, workDir, branch string) error
+	// Locks serializes shared-resource work across concurrent runs of the process (one
+	// table shared by every Engine; nil = package default).
+	Locks *KeyedLocks
 }
 
 // StartOptions configures a single FSM run.
@@ -276,6 +279,10 @@ type StartOptions struct {
 type ResumeOptions struct {
 	RunID         string
 	AgentOverride string
+	// Instructions are optional operator notes typed when resuming (e.g. how to unblock a
+	// failed Gate 1 check). They are appended to resume-notes.md and injected into every
+	// Executor prompt of the resumed session.
+	Instructions string
 }
 
 // Result is delivered on RunSession.Done() once the FSM reaches a terminal state.

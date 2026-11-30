@@ -320,5 +320,5 @@ func (m *NewDemandModal) View(theme panes.Theme) string {
 		theme.FormatKeyHint("Esc", "Cancelar"),
 	))
 
-	return theme.ModalBox.Width(m.width).Render(b.String())
+	return theme.RenderModal(m.width, b.String())
 }

@@ -75,7 +75,7 @@ Usage:
   koda run [--home <dir>] [--agent <name>] [--auto-approve] [--strategy <strategy>] "<prompt with @project>"
       Run the full headless FSM (Phases 1-8): Pre-flight -> Discovery -> Spec -> Execute -> Dual Gate -> Consolidate -> Delivery.
 
-  koda resume [--home <dir>] [--agent <name>] [--auto-approve] [--strategy <strategy>] <run_id>
+  koda resume [--home <dir>] [--agent <name>] [--auto-approve] [--strategy <strategy>] [--instructions <text>] <run_id>
       Resume an interrupted, failed, cancelled, or escalated run from its last saved artifacts and worktree.
 
   koda init-repo [--home <dir>] [--agent <name>] [--force] <project>
@@ -290,6 +290,7 @@ func runResume(args []string) error {
 	agentFlag := fs.String("agent", "", "override active_agent from config.yaml")
 	autoApprove := fs.Bool("auto-approve", false, "automatically accept defaults/approvals at human checkpoints")
 	strategyFlag := fs.String("strategy", "", "delivery strategy override (commit_push_pr, commit_push, commit_only, discard)")
+	instrFlag := fs.String("instructions", "", "operator instructions injected into the resumed Executor prompts (saved in resume-notes.md)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -345,6 +346,7 @@ func runResume(args []string) error {
 	sess, err := engine.Resume(ctx, orchestrator.ResumeOptions{
 		RunID:         runID,
 		AgentOverride: agentName,
+		Instructions:  *instrFlag,
 	})
 	if err != nil {
 		return err

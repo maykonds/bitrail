@@ -81,6 +81,13 @@
   - [x] D3 — Gate 1 paralelo por projeto (`guardrails.gate1_parallelism`, máx. 4) com relatório em ordem determinística.
 - **Aceite:** `-race` verde; 2 projetos com `sleep 1` < 1,8 s; ordem do `06-gate1.json` estável.
 
+## M10 — Demandas Simultâneas
+- **Entregas:**
+  - [x] Run id atômico (`os.Mkdir` exclusivo) e snapshot de `config`/`projects` por run.
+  - [x] `KeyedLocks`: git do repositório original e Gate 1 por projeto serializados entre runs; branch única na entrega.
+  - [x] TUI multi-run: `runSlot` por run, fila FIFO (`guardrails.max_concurrent_runs`, padrão 3), logs ao vivo por run, badges de checkpoint/escalada, decisões na run selecionada, Ctrl+C por run.
+- **Aceite:** `-race` verde; 2 runs ativas + 1 na fila; checks do mesmo projeto nunca sobrepostos entre runs; aprovação vai para a run selecionada.
+
 ## DONE WHEN (MVP v0.1)
 - [x] `go vet ./...` e `go test -race ./...` retornam exit code 0 em todos os pacotes.
 - [x] Nenhuma chamada de agente entra em loop aberto (`max_fix_passes: 1` respeitado e testado).

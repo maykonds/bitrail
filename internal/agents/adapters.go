@@ -94,6 +94,10 @@ func (r *CLIRunner) BuildArgs(req Request) ([]string, string, error) {
 
 	args = append(args, modeArgs...)
 
+	if mode == ModeExecute {
+		args = append(args, r.allowedToolArgs(req.AllowedCommands)...)
+	}
+
 	if r.cfg.AddDirFlag != "" {
 		for _, dir := range req.AddDirs {
 			trimmed := strings.TrimSpace(dir)
@@ -105,6 +109,29 @@ func (r *CLIRunner) BuildArgs(req Request) ([]string, string, error) {
 	}
 
 	return args, model, nil
+}
+
+// allowedToolArgs renders cmds as `<flag> <rule>...` (one rule per argv element, deduped).
+// Commands that would break the rule syntax (parentheses, newlines) are skipped.
+func (r *CLIRunner) allowedToolArgs(cmds []string) []string {
+	flag, format := r.cfg.EffectiveAllowedTools()
+	if flag == "" || len(cmds) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(cmds))
+	var rules []string
+	for _, c := range cmds {
+		c = strings.Join(strings.Fields(c), " ")
+		if c == "" || seen[c] || strings.ContainsAny(c, "()\n\r") {
+			continue
+		}
+		seen[c] = true
+		rules = append(rules, strings.ReplaceAll(format, "{cmd}", c))
+	}
+	if len(rules) == 0 {
+		return nil
+	}
+	return append([]string{flag}, rules...)
 }
 
 // Run spawns the CLI in an isolated process group, streams events, and returns the final Result.

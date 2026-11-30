@@ -13,6 +13,7 @@ import (
 
 	"koda/internal/agents"
 	"koda/internal/config"
+	"koda/internal/contracts"
 	"koda/internal/orchestrator"
 	"koda/internal/store"
 	"koda/internal/tui/modals"
@@ -49,7 +50,7 @@ type fsmEventMsg struct {
 	runID string
 	ev    orchestrator.Event
 	// ch is the session event channel the message came from; the listener is re-armed on it
-	// (not on activeSession) so events buffered after Done are never dropped.
+	// (not on a run slot) so events buffered after Done are never dropped.
 	ch <-chan orchestrator.Event
 }
 
@@ -83,24 +84,34 @@ type App struct {
 	projectModal *modals.ProjectModal
 	deleteModal  *modals.DeleteProjectModal
 	cmdPalette   *modals.CommandPaletteModal
+	resumeModal  *modals.ResumeModal
+	failModal    *modals.FailureActionsModal
 
 	spinner spinner.Model
 
-	activeSession *orchestrator.RunSession
+	// runs holds every executing run (M10: up to guardrails.max_concurrent_runs at once);
+	// queue holds demands waiting for a free slot (FIFO).
+	runs  map[string]*runSlot
+	queue []queuedDemand
+	// boundRunID is the run whose live logs / checkpoint state the right pane currently shows.
+	boundRunID string
+	// pendingRetry: escalated runs whose retry modal opens when the run is selected.
+	pendingRetry map[string][]string
+	// worktrees remembers each run's worktree dirs (from its final Result).
+	worktrees map[string]map[string]string
+	// locks is shared by every Engine of this process (git per repo, Gate 1 per project).
+	locks *orchestrator.KeyedLocks
 	// artCache serves run artifacts from memory; disk reads happen in tea.Cmds only.
 	artCache *artifactCache
 	// pendingQuestionsInit is the runID whose questions form opens once its artifacts load.
 	pendingQuestionsInit string
 	// fsmTerminations tracks, per runID, which of the two end-of-run signals (events channel
 	// closed, Done result) have arrived; finalization runs only once both are observed.
-	fsmTerminations    map[string]*fsmTermination
-	activeRunID        string
-	activePhase        store.RunState
-	activePhaseStarted time.Time
-	activeAgentName    string
-	cancelRequested    bool
-	showHelp           bool
-	sidebarHidden      bool
+	fsmTerminations map[string]*fsmTermination
+	// quitArmed: Ctrl+C pressed once with runs active and none selected → next one quits.
+	quitArmed     bool
+	showHelp      bool
+	sidebarHidden bool
 
 	statusMsg   string
 	statusIsErr bool
@@ -121,6 +132,7 @@ type headerCacheKey struct {
 	state                  store.RunState
 	elapsed, status        string
 	statusIsErr, populated bool
+	active, queued         int
 }
 
 type footerCacheKey struct {
@@ -159,8 +171,14 @@ func NewApp(opts Options) *App {
 		projectModal: modals.NewProjectModal(),
 		deleteModal:  modals.NewDeleteProjectModal(),
 		cmdPalette:   modals.NewCommandPalette(),
+		resumeModal:  modals.NewResumeModal(),
+		failModal:    modals.NewFailureActionsModal(),
 		spinner:      sp,
 		statusMsg:    "",
+		runs:         make(map[string]*runSlot),
+		pendingRetry: make(map[string][]string),
+		worktrees:    make(map[string]map[string]string),
+		locks:        orchestrator.NewKeyedLocks(),
 	}
 	if opts.Store != nil {
 		app.artCache = newArtifactCache(opts.Store)
@@ -186,7 +204,7 @@ func Run(opts Options) error {
 // Init implements tea.Model. The spinner only ticks while a run is active (started/resumed
 // runs arm it), so an idle TUI schedules no periodic work.
 func (a *App) Init() tea.Cmd {
-	if a.activeSession != nil {
+	if a.hasActiveRuns() {
 		return a.spinner.Tick
 	}
 	return nil
@@ -204,7 +222,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case spinner.TickMsg:
 		var cmd tea.Cmd
 		a.spinner, cmd = a.spinner.Update(msg)
-		if a.activeSession == nil {
+		if !a.hasActiveRuns() {
 			return a, nil // stop ticking once no run is active
 		}
 		return a, cmd
@@ -222,6 +240,20 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.setStatus(msg.err.Error(), true)
 		return a, nil
 
+	case clipboardResultMsg:
+		if msg.err != nil {
+			a.setStatus(fmt.Sprintf("Falha ao copiar %s: %v", msg.what, msg.err), true)
+		} else {
+			a.setStatus(fmt.Sprintf("%s copiado (%s).", msg.what, msg.via), false)
+		}
+		return a, nil
+
+	case editorClosedMsg:
+		if msg.err != nil {
+			a.setStatus(fmt.Sprintf("Editor encerrou com erro: %v", msg.err), true)
+		}
+		return a, nil
+
 	case artifactsLoadedMsg:
 		return a, a.handleArtifactsLoaded(msg)
 
@@ -229,25 +261,22 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.handleMouse(msg)
 
 	case tea.KeyMsg:
-		return a.handleKey(msg)
+		m, cmd := a.handleKey(msg)
+		if retry := a.maybeShowPendingRetry(); retry != nil {
+			cmd = tea.Batch(cmd, retry)
+		}
+		return m, cmd
 	}
 
 	return a, nil
 }
 
 func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	// Safe Ctrl+C handling: first cancels active FSM (killing -pgid), second or idle quits.
 	if msg.String() == "ctrl+c" {
-		if a.activeSession != nil {
-			if !a.cancelRequested {
-				a.cancelRequested = true
-				a.activeSession.Cancel()
-				a.setStatus("Cancelamento enviado à FSM (process group encerrado). Pressione Ctrl+C novamente para sair.", true)
-				return a, nil
-			}
-			return a, tea.Quit
-		}
-		return a, tea.Quit
+		return a, a.handleCtrlC()
+	}
+	if a.quitArmed {
+		a.quitArmed = false
 	}
 
 	// Command Palette (Ctrl+K) takes precedence when open.
@@ -259,13 +288,18 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, cmd
 	}
 
-	// Help overlay takes precedence when open.
-	if a.showHelp {
-		switch msg.String() {
-		case "esc", "?", "q":
-			a.showHelp = false
+	// Modal [r] Retomar (optional operator instructions) takes precedence when open.
+	if a.resumeModal.Open {
+		res, cmd := a.resumeModal.Update(msg)
+		if res != nil {
+			return a, tea.Batch(cmd, a.resumeRun(res.RunID, res.Instructions))
 		}
-		return a, nil
+		return a, cmd
+	}
+
+	// Modal [c] Falhas — Copiar / Abrir (Diff & PR) takes precedence when open.
+	if a.failModal.Open {
+		return a, a.handleFailureAction(a.failModal.Update(msg))
 	}
 
 	// Modal [n] Nova Demanda takes precedence when open.
@@ -297,6 +331,16 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return a, nil
 		}
+	}
+
+	// Help overlay: checked after the modals so key routing follows View()'s z-order (a
+	// modal opened on top of the help, e.g. the post-escalation retry, must receive the keys).
+	if a.showHelp {
+		switch msg.String() {
+		case "esc", "?", "q":
+			a.showHelp = false
+		}
+		return a, nil
 	}
 
 	// If typing inside an inline right-pane input (question note / spec revision), route directly.
@@ -351,7 +395,7 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "enter":
 			if proj := a.projectsPane.Current(); proj != nil {
 				a.newModal.RefreshOptions(a.opts.ProjectsFile, a.opts.Config)
-				return a, a.newModal.Show("@" + proj.ID + " ")
+				return a, a.showNewDemand("@" + proj.ID + " ")
 			}
 		case "tab", "l":
 			a.focus = FocusRight
@@ -376,6 +420,9 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			a.focus = FocusDemands
 			return a, nil
 		}
+		if msg.String() == "c" && a.rightPane.ActiveTab == panes.TabDiffPR && !a.rightPane.IsTyping() {
+			return a, a.openFailureActions()
+		}
 		handled, cmd, action := a.rightPane.HandleInput(msg)
 		if handled {
 			return a.dispatchRightAction(action, cmd)
@@ -396,25 +443,28 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 	if action == "resume" {
 		return a, tea.Batch(baseCmd, a.resumeSelectedDemand())
 	}
-	if a.activeSession == nil {
-		a.setStatus("Nenhuma sessão FSM ativa para receber esta ação.", true)
+	// Checkpoint decisions always go to the SELECTED demand's run (several may be waiting).
+	slot := a.selectedSlot()
+	if slot == nil {
+		a.setStatus("A demanda selecionada não está em execução para receber esta ação.", true)
 		return a, baseCmd
 	}
+	slot.awaiting = ""
 
-	sess := a.activeSession
+	sess := slot.session
 	switch action {
 	case "answers":
 		rep := a.rightPane.BuildAnswersReport(sess.RunID())
 		a.rightPane.QuestionsActive = false
 		a.rightPane.EditingNote = false
-		return a, a.submitCheckpoint(baseCmd, store.StateSpec,
+		return a, a.submitCheckpoint(slot, baseCmd, store.StateSpec,
 			"[KODA] Respostas enviadas — iniciando geração da Spec...",
 			"Respostas enviadas! Gerando Spec...",
 			func() error { return sess.SubmitAnswers(rep) })
 
 	case "spec_approve":
 		a.rightPane.SpecApprovalActive = false
-		return a, a.submitCheckpoint(baseCmd, store.StateExecute,
+		return a, a.submitCheckpoint(slot, baseCmd, store.StateExecute,
 			"[KODA] Spec aprovada — preparando worktree e executando ChangePlan...",
 			"Spec aprovada! Executando ChangePlan em worktree...",
 			func() error {
@@ -424,7 +474,7 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 	case "spec_revise":
 		fb := strings.TrimSpace(a.rightPane.RevisionInput.Value())
 		a.rightPane.SpecApprovalActive = false
-		return a, a.submitCheckpoint(baseCmd, store.StateSpec,
+		return a, a.submitCheckpoint(slot, baseCmd, store.StateSpec,
 			"[KODA] Revisão da Spec solicitada — regenerando Spec...",
 			"Solicitando revisão da Spec com feedback...",
 			func() error {
@@ -442,7 +492,7 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 		strat := a.rightPane.SelectedDeliveryStrategy()
 		a.rightPane.DeliveryApprovalActive = false
 		msg := fmt.Sprintf("Executando Delivery determinístico (%s)...", strat)
-		return a, a.submitCheckpoint(baseCmd, store.StateDelivery, "[KODA] "+msg, msg,
+		return a, a.submitCheckpoint(slot, baseCmd, store.StateDelivery, "[KODA] "+msg, msg,
 			func() error {
 				return sess.SubmitDeliveryDecision(orchestrator.DeliveryDecision{Strategy: strat})
 			})
@@ -453,10 +503,10 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 
 // submitCheckpoint applies the shared UI transition of a human checkpoint decision (next
 // phase, log line, Logs tab, status) and submits it to the FSM asynchronously.
-func (a *App) submitCheckpoint(baseCmd tea.Cmd, next store.RunState, logLine, status string, submit func() error) tea.Cmd {
-	a.activePhase = next
-	a.activePhaseStarted = time.Now()
-	a.rightPane.AppendLog(logLine)
+func (a *App) submitCheckpoint(slot *runSlot, baseCmd tea.Cmd, next store.RunState, logLine, status string, submit func() error) tea.Cmd {
+	slot.phase = next
+	slot.phaseStarted = time.Now()
+	a.rightPane.AppendLogTo(slot.logs, logLine)
 	a.rightPane.SetTab(panes.TabLogs)
 	a.rightPane.Viewport.GotoBottom()
 	a.setStatus(status, false)
@@ -473,10 +523,21 @@ func submitAsync(submit func() error) tea.Cmd {
 	}
 }
 
+// startDemand starts a new demand now, or queues it when max_concurrent_runs is reached.
 func (a *App) startDemand(prompt, agentOverride string) tea.Cmd {
 	if !a.canStartSession() {
 		return nil
 	}
+	if a.atCapacity() {
+		a.enqueue(queuedDemand{prompt: prompt, agentOverride: agentOverride})
+		return nil
+	}
+	return a.launchDemand(prompt, agentOverride, true)
+}
+
+// launchDemand creates and binds a new run. focus selects it and shows its logs (user
+// action); queued demands start in the background without stealing the selection.
+func (a *App) launchDemand(prompt, agentOverride string, focus bool) tea.Cmd {
 	agentName := strings.TrimSpace(agentOverride)
 	if agentName == "" {
 		agentName = a.opts.Config.ActiveAgent
@@ -495,7 +556,7 @@ func (a *App) startDemand(prompt, agentOverride string) tea.Cmd {
 	}
 	return a.bindSession(sess, agentName, store.StatePreflight,
 		fmt.Sprintf("[KODA] Run %s iniciada (agent=%s)", sess.RunID(), agentName),
-		fmt.Sprintf("Demanda %s iniciada (%s)...", sess.RunID(), agentName))
+		fmt.Sprintf("Demanda %s iniciada (%s)...", sess.RunID(), agentName), focus)
 }
 
 func (a *App) resumeSelectedDemand() tea.Cmd {
@@ -507,8 +568,52 @@ func (a *App) resumeSelectedDemand() tea.Cmd {
 		a.setStatus("Nenhuma demanda selecionada para retomar.", true)
 		return nil
 	}
+	if a.slot(cur.RunID) != nil {
+		a.setStatus(fmt.Sprintf("Demanda %s já está em execução.", cur.RunID), false)
+		return nil
+	}
+	if a.isQueued(cur.RunID) {
+		a.setStatus(fmt.Sprintf("Demanda %s já está na fila.", cur.RunID), false)
+		return nil
+	}
 	if cur.State == store.StateDone {
 		a.setStatus(fmt.Sprintf("Demanda %s já está concluída (DONE).", cur.RunID), false)
+		return nil
+	}
+	return a.resumeModal.Show(cur.RunID, string(cur.State))
+}
+
+// resumeRun resumes runID with optional operator instructions (confirmed in the resume modal).
+func (a *App) resumeRun(runID, instructions string) tea.Cmd {
+	if !a.canStartSession() {
+		return nil
+	}
+	delete(a.pendingRetry, runID)
+	if a.slot(runID) != nil || a.isQueued(runID) {
+		a.setStatus(fmt.Sprintf("Demanda %s já está em execução ou na fila.", runID), false)
+		return nil
+	}
+	if a.atCapacity() {
+		a.enqueue(queuedDemand{resumeRunID: runID, instructions: instructions})
+		return nil
+	}
+	return a.launchResume(runID, instructions, true)
+}
+
+func (a *App) isQueued(runID string) bool {
+	for _, q := range a.queue {
+		if q.resumeRunID == runID {
+			return true
+		}
+	}
+	return false
+}
+
+// launchResume resumes runID now (see launchDemand for focus).
+func (a *App) launchResume(runID, instructions string, focus bool) tea.Cmd {
+	cur := a.runMeta(runID)
+	if cur == nil {
+		a.setStatus(fmt.Sprintf("Demanda %s não encontrada para retomar.", runID), true)
 		return nil
 	}
 	agentName := strings.TrimSpace(a.opts.Config.ActiveAgent)
@@ -522,22 +627,65 @@ func (a *App) resumeSelectedDemand() tea.Cmd {
 	sess, err := engine.Resume(context.Background(), orchestrator.ResumeOptions{
 		RunID:         cur.RunID,
 		AgentOverride: agentName,
+		Instructions:  instructions,
 	})
 	if err != nil {
 		a.setStatus(fmt.Sprintf("Erro ao retomar demanda: %v", err), true)
 		return nil
 	}
+	logLine := fmt.Sprintf("[KODA] Retomando run %s (agent=%s)...", sess.RunID(), agentName)
+	if instructions != "" {
+		logLine += " com instruções do operador (resume-notes.md)"
+	}
 	return a.bindSession(sess, agentName, cur.State,
-		fmt.Sprintf("[KODA] Retomando run %s (agent=%s)...", sess.RunID(), agentName),
-		fmt.Sprintf("Retomando demanda %s (%s)...", sess.RunID(), agentName))
+		logLine,
+		fmt.Sprintf("Retomando demanda %s (%s)...", sess.RunID(), agentName), focus)
 }
 
-// canStartSession reports (and explains via the status line) whether a run can start now.
-func (a *App) canStartSession() bool {
-	if a.activeSession != nil {
-		a.setStatus("Já existe uma demanda em execução. Aguarde concluir ou cancele com Ctrl+C.", true)
-		return false
+// runMeta returns a copy of runID's RunMeta from the demands list (nil when unknown).
+func (a *App) runMeta(runID string) *store.RunMeta {
+	for i := range a.demandsPane.Runs {
+		if a.demandsPane.Runs[i].RunID == runID {
+			m := a.demandsPane.Runs[i]
+			return &m
+		}
 	}
+	return nil
+}
+
+// openFailureActions opens the Copiar / Abrir modal for the inspected run's failures.
+func (a *App) openFailureActions() tea.Cmd {
+	meta := a.rightPane.Artifacts.Meta
+	if meta == nil {
+		a.setStatus("Nenhuma demanda selecionada.", true)
+		return nil
+	}
+	a.failModal.Show(buildFailureItems(a.rightPane.Artifacts, meta.RunID, a.workDirFor))
+	return nil
+}
+
+func (a *App) handleFailureAction(act *modals.FailureAction) tea.Cmd {
+	if act == nil {
+		return nil
+	}
+	switch act.Kind {
+	case "copy":
+		return copyToClipboardCmd("Comando", act.Item.Copy)
+	case "copy_output":
+		return copyToClipboardCmd("Saída", act.Item.Output)
+	case "open":
+		if act.Item.File == "" {
+			a.setStatus("Nenhum arquivo referenciado neste item (use [c] para copiar o comando).", true)
+			return nil
+		}
+		return openInEditorCmd(act.Item.File, act.Item.Line)
+	}
+	return nil
+}
+
+// canStartSession reports (and explains via the status line) whether the workspace can run
+// demands at all; capacity (max_concurrent_runs) is handled by queueing.
+func (a *App) canStartSession() bool {
 	if a.opts.Config == nil || a.opts.ProjectsFile == nil || a.opts.Store == nil {
 		a.setStatus("Workspace KODA não carregado (execute 'koda init').", true)
 		return false
@@ -557,9 +705,12 @@ func (a *App) newEngine(agentName string) *orchestrator.Engine {
 		a.setStatus(fmt.Sprintf("Erro ao criar runner %q: %v", agentName, err), true)
 		return nil
 	}
+	// Each run gets its own snapshot of config/projects: TUI edits (projects, active agent)
+	// never race with sessions running in other goroutines.
 	engine, err := orchestrator.NewEngine(orchestrator.Dependencies{
-		Config:       a.opts.Config,
-		ProjectsFile: a.opts.ProjectsFile,
+		Locks:        a.locks,
+		Config:       a.opts.Config.Clone(),
+		ProjectsFile: a.opts.ProjectsFile.Clone(),
 		Store:        a.opts.Store,
 		HomeDir:      a.opts.HomeDir,
 		SkillsDir:    filepath.Join(a.opts.HomeDir, "skills"),
@@ -575,31 +726,44 @@ func (a *App) newEngine(agentName string) *orchestrator.Engine {
 	return engine
 }
 
-// bindSession makes sess the active run: resets live UI state, re-lists runs (a new or resumed
-// run changed on disk) and starts listening to its events, Done result and spinner.
-func (a *App) bindSession(sess *orchestrator.RunSession, agentName string, phase store.RunState, logLine, status string) tea.Cmd {
-	a.activeSession = sess
-	a.activeRunID = sess.RunID()
-	a.activePhase = phase
-	a.activePhaseStarted = time.Now()
-	a.activeAgentName = agentName
-	a.cancelRequested = false
-	a.rightPane.ResetLiveLogs(a.activeRunID)
-	a.rightPane.QuestionsActive = false
-	a.rightPane.SpecApprovalActive = false
-	a.rightPane.DeliveryApprovalActive = false
+// bindSession registers sess as an active run and starts listening to its events and Done
+// result. focus (user-initiated start/resume) selects the run and shows its Logs tab;
+// otherwise (started from the queue) the current selection is kept.
+func (a *App) bindSession(sess *orchestrator.RunSession, agentName string, phase store.RunState, logLine, status string, focus bool) tea.Cmd {
+	runID := sess.RunID()
+	first := !a.hasActiveRuns()
+	slot := &runSlot{
+		runID:        runID,
+		session:      sess,
+		phase:        phase,
+		phaseStarted: time.Now(),
+		agentName:    agentName,
+		logs:         panes.NewLiveLog(runID),
+	}
+	a.runs[runID] = slot
+	a.rightPane.AppendLogTo(slot.logs, logLine)
 
-	loadCmd := a.reloadRuns(a.activeRunID)
-	a.rightPane.AppendLog(logLine)
-	a.rightPane.SetTab(panes.TabLogs)
-	a.setStatus(status, false)
+	selectID := a.selectedRunIDOr(runID)
+	if focus {
+		selectID = runID
+	}
+	loadCmd := a.reloadRuns(selectID) // syncs the right pane to the (new) selection
+	if focus {
+		a.rightPane.SetTab(panes.TabLogs)
+		a.setStatus(status, false)
+	} else {
+		a.statusFor(runID, status+" (iniciada da fila)", false, true)
+	}
 
-	return tea.Batch(
-		waitForFSMEvent(a.activeRunID, sess.Events()),
-		waitForFSMDone(a.activeRunID, sess.Done()),
+	cmds := []tea.Cmd{
+		waitForFSMEvent(runID, sess.Events()),
+		waitForFSMDone(runID, sess.Done()),
 		loadCmd,
-		a.spinner.Tick,
-	)
+	}
+	if first {
+		cmds = append(cmds, a.spinner.Tick) // one tick loop for all runs
+	}
+	return tea.Batch(cmds...)
 }
 
 func (a *App) handleFSMEvent(msg fsmEventMsg) (tea.Model, tea.Cmd) {
@@ -613,25 +777,28 @@ func (a *App) handleFSMEvent(msg fsmEventMsg) (tea.Model, tea.Cmd) {
 	case orchestrator.EventArtifactWritten:
 		loadCmd = a.onArtifactWritten(msg.runID, ev, ts)
 	case orchestrator.EventAgentStream:
-		a.onAgentStream(ev, ts)
+		a.onAgentStream(msg.runID, ev, ts)
 	case orchestrator.EventLog:
-		a.rightPane.AppendLog(fmt.Sprintf("[%s] %s", ts, ev.Message))
+		a.logTo(msg.runID, fmt.Sprintf("[%s] %s", ts, ev.Message))
 	case orchestrator.EventUsage:
 		loadCmd = a.onUsage(msg.runID, ev, ts)
 	case orchestrator.EventGate1Result:
 		if ev.Gate1 != nil {
-			a.rightPane.AppendLog(fmt.Sprintf("[%s] GATE 1 (pass %d): passed=%v checks=%d scope_violations=%d",
+			if s := a.slot(msg.runID); s != nil {
+				s.lastGate1 = ev.Gate1
+			}
+			a.logTo(msg.runID, fmt.Sprintf("[%s] GATE 1 (pass %d): passed=%v checks=%d scope_violations=%d",
 				ts, ev.Gate1.Pass, ev.Gate1.Passed, len(ev.Gate1.ProjectChecks), len(ev.Gate1.ScopeViolations)))
 		}
 	case orchestrator.EventReviewResult:
 		if ev.Review != nil {
-			a.rightPane.AppendLog(fmt.Sprintf("[%s] BLIND CRITIC (pass %d): verdict=%s defects=%d",
+			a.logTo(msg.runID, fmt.Sprintf("[%s] BLIND CRITIC (pass %d): verdict=%s defects=%d",
 				ts, ev.Review.Pass, ev.Review.Verdict, len(ev.Review.Defects)))
 		}
 	case orchestrator.EventConsolidationResult:
-		a.rightPane.AppendLog(fmt.Sprintf("[%s] CONSOLIDATE concluído", ts))
+		a.logTo(msg.runID, fmt.Sprintf("[%s] CONSOLIDATE concluído", ts))
 	case orchestrator.EventDeliveryResult:
-		a.rightPane.AppendLog(fmt.Sprintf("[%s] DELIVERY concluído", ts))
+		a.logTo(msg.runID, fmt.Sprintf("[%s] DELIVERY concluído", ts))
 	case orchestrator.EventAwaitingHuman:
 		loadCmd = a.onAwaitingHuman(msg.runID, ev, ts)
 	case orchestrator.EventError:
@@ -645,16 +812,19 @@ func (a *App) handleFSMEvent(msg fsmEventMsg) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) onStateChanged(runID string, ev orchestrator.Event, ts string) tea.Cmd {
-	if runID == a.activeRunID {
-		a.activePhase = ev.State
-		a.activePhaseStarted = time.Now()
+	if s := a.slot(runID); s != nil {
+		s.phase = ev.State
+		s.phaseStarted = time.Now()
+		if !isAwaitingState(ev.State) {
+			s.awaiting = ""
+		}
 	}
 	line := fmt.Sprintf("[%s] STATE %s -> %s", ts, ev.PrevState, ev.State)
 	if ev.Message != "" {
 		line += ": " + ev.Message
 	}
-	a.rightPane.AppendLog(line)
-	a.setStatus(fmt.Sprintf("%s: %s", ev.State, ev.Message), false)
+	a.logTo(runID, line)
+	a.statusFor(runID, fmt.Sprintf("%s: %s", ev.State, ev.Message), false, false)
 	return a.updateRunMeta(runID, func(m *store.RunMeta) {
 		m.State = ev.State
 		m.UpdatedAt = ev.Timestamp
@@ -662,7 +832,7 @@ func (a *App) onStateChanged(runID string, ev orchestrator.Event, ts string) tea
 }
 
 func (a *App) onArtifactWritten(runID string, ev orchestrator.Event, ts string) tea.Cmd {
-	a.rightPane.AppendLog(fmt.Sprintf("[%s] ARTIFACT %s (%s)", ts, ev.Artifact, ev.Phase))
+	a.logTo(runID, fmt.Sprintf("[%s] ARTIFACT %s (%s)", ts, ev.Artifact, ev.Phase))
 	if a.artCache != nil {
 		a.artCache.invalidate(runID)
 	}
@@ -672,7 +842,7 @@ func (a *App) onArtifactWritten(runID string, ev orchestrator.Event, ts string) 
 	return nil
 }
 
-func (a *App) onAgentStream(ev orchestrator.Event, ts string) {
+func (a *App) onAgentStream(runID string, ev orchestrator.Event, ts string) {
 	if ev.Stream == nil || ev.Stream.Text == "" {
 		return
 	}
@@ -682,18 +852,20 @@ func (a *App) onAgentStream(ev orchestrator.Event, ts string) {
 	}
 	switch ev.Stream.Type {
 	case agents.EventText:
-		a.rightPane.AppendStreamText(fmt.Sprintf("[%s] [%s] ", ts, prefix), ev.Stream.Text)
+		if s := a.slot(runID); s != nil {
+			a.rightPane.AppendStreamTo(s.logs, fmt.Sprintf("[%s] [%s] ", ts, prefix), ev.Stream.Text)
+		}
 	case agents.EventTool:
-		a.rightPane.AppendLog(fmt.Sprintf("[%s] [%s] ⚙ %s", ts, prefix, strings.TrimSpace(ev.Stream.Text)))
+		a.logTo(runID, fmt.Sprintf("[%s] [%s] ⚙ %s", ts, prefix, strings.TrimSpace(ev.Stream.Text)))
 	case agents.EventStderr:
 		if trimmed := strings.TrimSpace(ev.Stream.Text); trimmed != "" {
-			a.rightPane.AppendLog(fmt.Sprintf("[%s] [%s] [stderr] %s", ts, prefix, trimmed))
+			a.logTo(runID, fmt.Sprintf("[%s] [%s] [stderr] %s", ts, prefix, trimmed))
 		}
 	}
 }
 
 func (a *App) onUsage(runID string, ev orchestrator.Event, ts string) tea.Cmd {
-	a.rightPane.AppendLog(fmt.Sprintf("[%s] %s", ts, ev.Message))
+	a.logTo(runID, fmt.Sprintf("[%s] %s", ts, ev.Message))
 	if ev.Usage == nil {
 		return nil
 	}
@@ -706,13 +878,34 @@ func (a *App) onUsage(runID string, ev orchestrator.Event, ts string) tea.Cmd {
 }
 
 func (a *App) onAwaitingHuman(runID string, ev orchestrator.Event, ts string) tea.Cmd {
-	a.rightPane.AppendLog(fmt.Sprintf("[%s] CHECKPOINT %s: %s", ts, ev.State, ev.Message))
-	a.updateRunMeta(runID, func(m *store.RunMeta) {
+	a.logTo(runID, fmt.Sprintf("[%s] CHECKPOINT %s: %s", ts, ev.State, ev.Message))
+	loadCmd := a.updateRunMeta(runID, func(m *store.RunMeta) {
 		m.State = ev.State
 		m.UpdatedAt = ev.Timestamp
 	})
-	a.demandsPane.SelectByID(runID)
-	loadCmd := a.loadSelectedRunArtifacts()
+	slot := a.slot(runID)
+	if slot == nil {
+		return loadCmd
+	}
+	slot.awaiting = ev.State
+
+	// Background run (M10): never steal the selection — badge the demand and say so.
+	if runID != a.boundRunID {
+		switch ev.State {
+		case store.StateAwaitingAnswers:
+			slot.checkpoint = panes.CheckpointState{QuestionsActive: false}
+		case store.StateAwaitingSpecApproval:
+			slot.checkpoint = panes.CheckpointState{SpecApprovalActive: true}
+		case store.StateAwaitingDeliveryApproval:
+			slot.checkpoint = panes.CheckpointState{DeliveryApprovalActive: true, DeliveryIdx: a.defaultDeliveryIdx()}
+		}
+		a.statusFor(runID, "aguardando você ("+awaitingLabel(ev.State)+") — selecione a demanda ●", false, true)
+		return loadCmd
+	}
+
+	if cmd := a.loadSelectedRunArtifacts(); cmd != nil {
+		loadCmd = cmd
+	}
 	a.focus = FocusRight
 	switch ev.State {
 	case store.StateAwaitingAnswers:
@@ -738,9 +931,40 @@ func (a *App) onAwaitingHuman(runID string, ev orchestrator.Event, ts string) te
 	return loadCmd
 }
 
+// defaultDeliveryIdx is the delivery selector index of the configured default strategy.
+func (a *App) defaultDeliveryIdx() int {
+	saved := a.rightPane.DeliveryIdx
+	if a.opts.Config != nil {
+		a.rightPane.SetDefaultDeliveryStrategy(a.opts.Config.Delivery.DefaultStrategy)
+	}
+	idx := a.rightPane.DeliveryIdx
+	a.rightPane.DeliveryIdx = saved
+	return idx
+}
+
+func isAwaitingState(st store.RunState) bool {
+	switch st {
+	case store.StateAwaitingAnswers, store.StateAwaitingSpecApproval, store.StateAwaitingDeliveryApproval:
+		return true
+	}
+	return false
+}
+
+func awaitingLabel(st store.RunState) string {
+	switch st {
+	case store.StateAwaitingAnswers:
+		return "responder perguntas"
+	case store.StateAwaitingSpecApproval:
+		return "aprovar Spec"
+	case store.StateAwaitingDeliveryApproval:
+		return "aprovar entrega"
+	}
+	return string(st)
+}
+
 func (a *App) onError(runID string, ev orchestrator.Event, ts string) tea.Cmd {
-	a.rightPane.AppendLog(fmt.Sprintf("[%s] ERROR: %v", ts, ev.Err))
-	a.setStatus(fmt.Sprintf("Erro: %v", ev.Err), true)
+	a.logTo(runID, fmt.Sprintf("[%s] ERROR: %v", ts, ev.Err))
+	a.statusFor(runID, fmt.Sprintf("Erro: %v", ev.Err), true, true)
 	if ev.Err == nil {
 		return nil
 	}
@@ -790,47 +1014,69 @@ func (a *App) maybeFinalizeRun(runID string) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) finalizeRun(msg fsmDoneMsg) (tea.Model, tea.Cmd) {
-	a.activeSession = nil
-	a.activeRunID = ""
-	a.activePhase = ""
-	a.activeAgentName = ""
-	a.rightPane.ActivityBannerText = ""
-	a.cancelRequested = false
-	a.rightPane.QuestionsActive = false
-	a.rightPane.SpecApprovalActive = false
-	a.rightPane.DeliveryApprovalActive = false
+	runID := msg.runID
+	var lastGate1 *contracts.Gate1Report
+	if slot := a.slot(runID); slot != nil {
+		lastGate1 = slot.lastGate1
+	}
+	delete(a.runs, runID)
+	if len(msg.res.Worktrees) > 0 {
+		a.worktrees[runID] = msg.res.Worktrees
+	}
+	selected := runID == a.selectedRunIDOr("")
+	if selected {
+		// The run is no longer interactive: drop its checkpoint state from the pane.
+		a.rightPane.RestoreCheckpoint(panes.CheckpointState{})
+		a.rightPane.ActivityBannerText = ""
+	}
 
-	loadCmd := a.updateRunMeta(msg.runID, func(m *store.RunMeta) {
+	loadCmd := a.updateRunMeta(runID, func(m *store.RunMeta) {
 		m.State = msg.res.FinalState
 		if msg.res.Err != nil {
 			m.Error = msg.res.Err.Error()
 		}
 	})
-	a.demandsPane.SelectByID(msg.runID)
-	if cmd := a.loadSelectedRunArtifacts(); cmd != nil {
-		loadCmd = cmd
+	if a.artCache != nil {
+		a.artCache.invalidate(runID)
 	}
-	a.rightPane.Artifacts.Worktrees = msg.res.Worktrees
-	a.rightPane.RefreshViewport()
+	if selected {
+		if cmd := a.loadSelectedRunArtifacts(); cmd != nil {
+			loadCmd = cmd
+		}
+		a.rightPane.RefreshViewport()
+	}
+	nextCmd := a.startQueued() // a slot is free: start the next queued demand
 
 	switch msg.res.FinalState {
 	case store.StateDone:
-		a.setStatus(fmt.Sprintf("Run %s finalizada com sucesso (DONE)!", msg.runID), false)
-		a.rightPane.SetTab(panes.TabDiffPR)
+		a.statusFor(runID, fmt.Sprintf("Run %s finalizada com sucesso (DONE)!", runID), false, true)
+		if selected {
+			a.rightPane.SetTab(panes.TabDiffPR)
+		}
 	case store.StateEscalated:
-		a.setStatus(fmt.Sprintf("Run %s ESCALATED após max_fix_passes. Inspecione os worktrees na aba Resumo.", msg.runID), true)
+		a.statusFor(runID, fmt.Sprintf("Run %s ESCALATED após max_fix_passes. Inspecione os worktrees na aba Resumo.", runID), true, true)
+		summary := escalationSummary(lastGate1)
+		if !selected || a.inputModalOpen() {
+			// Background run (or the user is typing in a modal): badge it; the retry modal
+			// opens once the demand is selected and no input modal is open.
+			a.pendingRetry[runID] = summary
+			return a, tea.Batch(loadCmd, nextCmd)
+		}
 		a.rightPane.SetTab(panes.TabSummary)
+		// The retry modal interrupts passive overlays (help, failures) so it owns the keys.
+		a.showHelp = false
+		a.failModal.Hide()
+		return a, tea.Batch(loadCmd, nextCmd, a.resumeModal.ShowRetry(runID, string(msg.res.FinalState), summary))
 	case store.StateCancelled:
-		a.setStatus(fmt.Sprintf("Run %s cancelada.", msg.runID), false)
+		a.statusFor(runID, fmt.Sprintf("Run %s cancelada.", runID), false, true)
 	default:
 		if msg.res.Err != nil {
-			a.setStatus(fmt.Sprintf("Run %s falhou: %v", msg.runID, msg.res.Err), true)
+			a.statusFor(runID, fmt.Sprintf("Run %s falhou: %v", runID, msg.res.Err), true, true)
 		} else {
-			a.setStatus(fmt.Sprintf("Run %s encerrada (%s).", msg.runID, msg.res.FinalState), false)
+			a.statusFor(runID, fmt.Sprintf("Run %s encerrada (%s).", runID, msg.res.FinalState), false, true)
 		}
 	}
-
-	return a, loadCmd
+	return a, tea.Batch(loadCmd, nextCmd)
 }
 
 func (a *App) applyProjectSave(res *modals.ProjectModalResult) {
@@ -992,12 +1238,20 @@ func (a *App) selectedRunIDOr(fallback string) string {
 // loadSelectedRunArtifacts shows the selected run's artifacts from the in-memory cache and,
 // when they are missing or stale, returns a tea.Cmd that refreshes them from disk.
 func (a *App) loadSelectedRunArtifacts() tea.Cmd {
+	syncCmd := a.syncSelection() // live logs + checkpoint state follow the selection
 	cur := a.demandsPane.Current()
 	if cur == nil || a.artCache == nil {
 		a.rightPane.Artifacts = panes.RunArtifacts{}
 		a.rightPane.RefreshViewport()
-		return nil
+		return syncCmd
 	}
+	if syncCmd != nil {
+		return tea.Batch(syncCmd, a.loadArtifactsOf(cur))
+	}
+	return a.loadArtifactsOf(cur)
+}
+
+func (a *App) loadArtifactsOf(cur *store.RunMeta) tea.Cmd {
 	art, _, fresh := a.artCache.get(cur.RunID)
 	a.applyArtifacts(cur, art) // stale (or empty) data stays visible until the refresh lands
 	if fresh {
@@ -1012,7 +1266,7 @@ func (a *App) loadSelectedRunArtifacts() tea.Cmd {
 
 func (a *App) applyArtifacts(cur *store.RunMeta, art panes.RunArtifacts) {
 	art.Meta = cur
-	art.Worktrees = a.rightPane.Artifacts.Worktrees
+	art.Worktrees = a.worktrees[cur.RunID] // per run: never carried over from another demand
 	a.rightPane.Artifacts = art
 	a.rightPane.RefreshViewport()
 }
@@ -1069,6 +1323,7 @@ var appCommands = []appCommand{
 	{paletteID: "help", keys: []string{"?"}, run: func(a *App) tea.Cmd { a.showHelp = true; return nil }},
 	{paletteID: "new_demand", keys: []string{"n"}, run: (*App).openNewDemand},
 	{paletteID: "resume_demand", run: (*App).resumeSelectedDemand},
+	{paletteID: "cancel_run", run: (*App).cancelSelectedRun},
 	{paletteID: "new_project", run: func(a *App) tea.Cmd { return a.projectModal.ShowCreate(a.opts.ProjectsFile) }},
 	{paletteID: "toggle_sidebar", keys: []string{"b"}, run: (*App).toggleSidebar},
 	{paletteID: "focus_demands", keys: []string{"1"}, run: func(a *App) tea.Cmd { return a.focusSidebar(FocusDemands) }},
@@ -1081,6 +1336,7 @@ var appCommands = []appCommand{
 	{paletteID: "tab_questions", run: func(a *App) tea.Cmd { return a.showTab(panes.TabQuestions) }},
 	{paletteID: "tab_spec", run: func(a *App) tea.Cmd { return a.showTab(panes.TabSpec) }},
 	{paletteID: "tab_logs", run: func(a *App) tea.Cmd { return a.showTab(panes.TabLogs) }},
+	{paletteID: "failure_actions", run: func(a *App) tea.Cmd { a.rightPane.SetTab(panes.TabDiffPR); return a.openFailureActions() }},
 	{paletteID: "tab_diff", run: func(a *App) tea.Cmd { return a.showTab(panes.TabDiffPR) }},
 	{paletteID: "reload", keys: []string{"R"}, run: (*App).reloadAllFromDisk},
 }
@@ -1097,11 +1353,59 @@ func commandForKey(key string) (appCommand, bool) {
 }
 
 func (a *App) quitIfIdle() tea.Cmd {
-	if a.activeSession != nil {
-		a.setStatus("Run ativa em andamento. Use Ctrl+C para cancelar antes de sair.", true)
+	if a.hasActiveRuns() {
+		a.setStatus(fmt.Sprintf("%d run(s) ativa(s). Use Ctrl+C para cancelar antes de sair.", len(a.runs)), true)
 		return nil
 	}
 	return tea.Quit
+}
+
+// handleCtrlC cancels the selected run when it is executing (killing its process group).
+// With other runs active it arms a second Ctrl+C that cancels them all and quits; with no
+// active run it quits.
+func (a *App) handleCtrlC() tea.Cmd {
+	if s := a.selectedSlot(); s != nil && !s.cancelRequested {
+		s.cancelRequested = true
+		s.session.Cancel()
+		a.quitArmed = false
+		a.setStatus(fmt.Sprintf("Cancelamento enviado a %s (process group encerrado).", s.runID), true)
+		return nil
+	}
+	if !a.hasActiveRuns() {
+		return tea.Quit
+	}
+	if !a.quitArmed {
+		a.quitArmed = true
+		a.setStatus(fmt.Sprintf("%d run(s) ativa(s) — Ctrl+C novamente cancela TODAS e sai.", len(a.runs)), true)
+		return nil
+	}
+	a.cancelAllRuns()
+	return tea.Quit
+}
+
+// cancelSelectedRun cancels the selected run (palette command).
+func (a *App) cancelSelectedRun() tea.Cmd {
+	s := a.selectedSlot()
+	if s == nil {
+		a.setStatus("A demanda selecionada não está em execução.", true)
+		return nil
+	}
+	if !s.cancelRequested {
+		s.cancelRequested = true
+		s.session.Cancel()
+	}
+	a.setStatus(fmt.Sprintf("Cancelamento enviado a %s.", s.runID), true)
+	return nil
+}
+
+func (a *App) cancelAllRuns() {
+	for _, s := range a.runs {
+		if !s.cancelRequested {
+			s.cancelRequested = true
+			s.session.Cancel()
+		}
+	}
+	a.queue = nil
 }
 
 func (a *App) openNewDemand() tea.Cmd {
@@ -1112,7 +1416,17 @@ func (a *App) openNewDemand() tea.Cmd {
 		}
 	}
 	a.newModal.RefreshOptions(a.opts.ProjectsFile, a.opts.Config)
-	return a.newModal.Show(prefill)
+	return a.showNewDemand(prefill)
+}
+
+// showNewDemand opens the new-demand modal, warning upfront when a run is already active
+// (the prompt can be written now but only submitted once that run ends).
+func (a *App) showNewDemand(prefill string) tea.Cmd {
+	cmd := a.newModal.Show(prefill)
+	if a.atCapacity() {
+		a.newModal.ErrorMsg = fmt.Sprintf("%d/%d runs ativas: esta demanda entrará na fila e inicia sozinha quando uma terminar.", len(a.runs), a.maxConcurrentRuns())
+	}
+	return cmd
 }
 
 func (a *App) toggleSidebar() tea.Cmd {
@@ -1138,7 +1452,7 @@ func (a *App) showTab(tab panes.RightTab) tea.Cmd {
 }
 
 func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	if a.newModal.Open || a.projectModal.Open || a.deleteModal.Open || a.cmdPalette.Open || a.showHelp {
+	if a.newModal.Open || a.projectModal.Open || a.deleteModal.Open || a.cmdPalette.Open || a.showHelp || a.resumeModal.Open || a.failModal.Open {
 		return a, nil
 	}
 	const bodyTop = 1 // header (1)
@@ -1214,24 +1528,24 @@ func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) formatActivityBanner() string {
-	if a.activeSession == nil {
+	slot := a.selectedSlot()
+	if slot == nil {
 		return ""
 	}
 	// Do not show running spinner banner when paused at an interactive human checkpoint.
-	switch a.activePhase {
-	case store.StateAwaitingAnswers, store.StateAwaitingSpecApproval, store.StateAwaitingDeliveryApproval:
+	if isAwaitingState(slot.phase) {
 		return ""
 	}
 
-	elapsed := time.Since(a.activePhaseStarted)
+	elapsed := time.Since(slot.phaseStarted)
 	if elapsed < 0 {
 		elapsed = 0
 	}
 	mins := int(elapsed.Minutes())
 	secs := int(elapsed.Seconds()) % 60
 
-	phaseLabel := string(a.activePhase)
-	switch a.activePhase {
+	phaseLabel := string(slot.phase)
+	switch slot.phase {
 	case store.StatePreflight:
 		phaseLabel = "PREFLIGHT (coletando contexto)"
 	case store.StateDiscovery:
@@ -1250,7 +1564,7 @@ func (a *App) formatActivityBanner() string {
 		phaseLabel = "DELIVERY (branch, commits e PR)"
 	}
 
-	agentInfo := a.activeAgentName
+	agentInfo := slot.agentName
 	if agentInfo == "" && a.opts.Config != nil {
 		agentInfo = a.opts.Config.ActiveAgent
 	}
@@ -1298,6 +1612,8 @@ func (a *App) recalcLayout() {
 	a.projectModal.SetWidth(a.width)
 	a.deleteModal.SetWidth(a.width)
 	a.cmdPalette.SetWidth(a.width)
+	a.resumeModal.SetWidth(a.width)
+	a.failModal.SetWidth(a.width)
 }
 
 // View implements tea.Model.
@@ -1305,6 +1621,12 @@ func (a *App) View() string {
 	backdrop := lipgloss.WithWhitespaceBackground(panes.ColorBG)
 	if a.cmdPalette.Open {
 		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.cmdPalette.View(a.theme), backdrop)
+	}
+	if a.resumeModal.Open {
+		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.resumeModal.View(a.theme), backdrop)
+	}
+	if a.failModal.Open {
+		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.failModal.View(a.theme), backdrop)
 	}
 	if a.newModal.Open {
 		return lipgloss.Place(a.width, a.height, lipgloss.Center, lipgloss.Center, a.newModal.View(a.theme), backdrop)
@@ -1324,7 +1646,7 @@ func (a *App) View() string {
 	// Update live activity banner & resume eligibility before rendering right pane.
 	a.rightPane.ActivityBannerText = a.formatActivityBanner()
 	curRun := a.demandsPane.Current()
-	a.rightPane.CanResume = a.activeSession == nil && curRun != nil && curRun.State != store.StateDone
+	a.rightPane.CanResume = curRun != nil && a.slot(curRun.RunID) == nil && curRun.State != store.StateDone
 	a.rightPane.Welcome = panes.WelcomeInfo{
 		Projects:    a.projectsPane.Items,
 		Agents:      a.agentsPane.Items,
@@ -1339,16 +1661,14 @@ func (a *App) View() string {
 	if curRun != nil {
 		currentState = curRun.State
 	}
-	if a.activeSession != nil && a.activePhase != "" {
-		currentState = a.activePhase
+	selSlot := a.selectedSlot()
+	if selSlot != nil && selSlot.phase != "" {
+		currentState = selSlot.phase // live phase of the selected run
 	}
-	header := a.renderHeader(currentState)
+	header := a.renderHeader(currentState, selSlot)
 
-	// Detail pane: pipeline line follows the selected demand (or the live phase of the active run).
+	// Detail pane: pipeline line follows the selected demand (live phase when executing).
 	pipeState := currentState
-	if curRun != nil && a.activeSession != nil && curRun.RunID != a.activeRunID {
-		pipeState = curRun.State
-	}
 	if pk := (pipelineCacheKey{width: rightW - 4, state: pipeState, set: true}); pk != a.pipelineKey {
 		a.pipelineKey, a.pipelineLine = pk, a.theme.RenderPipelineInline(rightW-4, pipeState)
 	}
@@ -1360,10 +1680,20 @@ func (a *App) View() string {
 		body = rightCol
 	} else {
 		a.demandsPane.ActiveGlyph = ""
-		if a.activeSession != nil {
+		a.demandsPane.Active = nil
+		if a.hasActiveRuns() {
 			a.demandsPane.ActiveGlyph = a.spinner.View()
+			a.demandsPane.Active = make(map[string]bool, len(a.runs))
+			for id := range a.runs {
+				a.demandsPane.Active[id] = true
+			}
 		}
-		p1 := a.demandsPane.View(a.theme, leftW, hDemands, a.focus == FocusDemands, a.activeRunID)
+		a.demandsPane.Attention = a.attentionMap()
+		a.demandsPane.Queued = a.demandsPane.Queued[:0]
+		for _, q := range a.queue {
+			a.demandsPane.Queued = append(a.demandsPane.Queued, q.label())
+		}
+		p1 := a.demandsPane.View(a.theme, leftW, hDemands, a.focus == FocusDemands)
 		p2 := a.projectsPane.View(a.theme, leftW, hProjects, a.focus == FocusProjects)
 		p3 := a.agentsPane.View(a.theme, leftW, hAgents, a.focus == FocusAgents)
 		leftCol := lipgloss.JoinVertical(lipgloss.Left, p1, p2, p3)
@@ -1377,16 +1707,17 @@ func (a *App) View() string {
 
 // renderHeader renders the top bar, cached by every input it reads (the elapsed timer
 // changes the key once per second while a run is active).
-func (a *App) renderHeader(currentState store.RunState) string {
-	key := headerCacheKey{width: a.width, state: currentState, status: a.statusMsg, statusIsErr: a.statusIsErr, populated: true}
+func (a *App) renderHeader(currentState store.RunState, sel *runSlot) string {
+	key := headerCacheKey{width: a.width, state: currentState, status: a.statusMsg, statusIsErr: a.statusIsErr, populated: true,
+		active: len(a.runs), queued: len(a.queue)}
 	if a.opts.Config != nil && a.opts.Config.ActiveAgent != "" {
 		key.hasAgent, key.agent = true, a.opts.Config.ActiveAgent
 		if ag, ok := a.opts.Config.Agents[key.agent]; ok && ag.Models.Orchestrator != "" {
 			key.hasModels, key.orch, key.exec = true, ag.Models.Orchestrator, ag.Models.Executor
 		}
 	}
-	if a.activeSession != nil && !a.activePhaseStarted.IsZero() {
-		elapsed := time.Since(a.activePhaseStarted).Round(time.Second)
+	if sel != nil && !sel.phaseStarted.IsZero() {
+		elapsed := time.Since(sel.phaseStarted).Round(time.Second)
 		key.elapsed = fmt.Sprintf("%02d:%02d", int(elapsed.Minutes()), int(elapsed.Seconds())%60)
 	}
 	if key == a.headerKey {
@@ -1414,10 +1745,17 @@ func (a *App) renderHeader(currentState store.RunState) string {
 	}
 
 	headerRight := panes.Keycap("^K") + panes.StyleOnBG(panes.ColorMuted, bg, false).Render(" comandos")
-	if a.activeSession != nil && !a.activePhaseStarted.IsZero() {
+	if key.elapsed != "" {
 		headerRight = panes.StyleOnBG(panes.ColorMuted, bg, false).Render("tempo ") +
 			panes.StyleOnBG(panes.ColorSubtext, bg, true).Render(key.elapsed) +
 			sp + sp + sp + headerRight
+	}
+	if key.active > 0 || key.queued > 0 {
+		runs := fmt.Sprintf("▶ %d ativa(s)", key.active)
+		if key.queued > 0 {
+			runs += fmt.Sprintf(" · %d na fila", key.queued)
+		}
+		headerRight = panes.StyleOnBG(panes.ColorInfo, bg, true).Render(runs) + sp + sp + sp + headerRight
 	}
 	if avail := a.width - lipgloss.Width(headerLeft) - lipgloss.Width(headerRight) - 6; a.statusMsg != "" && avail >= 12 {
 		fg := panes.ColorSubtext

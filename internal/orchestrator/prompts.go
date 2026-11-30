@@ -54,7 +54,16 @@ const maxMinorDefectBytes = 2048
 
 // buildExecutePrompt builds the executor prompt. fix is nil on a normal pass; on a FIX_PASS
 // it carries ONLY this project's failures (never the full 06-gate1.json / 07-review.json).
-func buildExecutePrompt(skillsMD, specMD string, plan contracts.ProjectChangePlan, fix *projectFailures, isResumeDirty bool) string {
+// resumeBrief is the RESUME-mode context of the first pass of a resumed run.
+type resumeBrief struct {
+	dirty bool             // the worktree already has changes from the interrupted attempt
+	prior *projectFailures // why the previous attempt stopped (nil = unknown / none)
+}
+
+// buildExecutePrompt builds the executor prompt. operatorNotes are the human's resume
+// instructions ("" = none) and apply to every pass of the resumed session. verifyCmds are
+// the Gate 1 commands, pre-authorized for the Executor so it can verify its own work.
+func buildExecutePrompt(skillsMD, specMD string, plan contracts.ProjectChangePlan, fix *projectFailures, rb *resumeBrief, operatorNotes string, verifyCmds []string) string {
 	var b strings.Builder
 	b.WriteString(skillsMD)
 	b.WriteString("\n\n---\n\n# 05-spec.md\n\n")
@@ -63,14 +72,50 @@ func buildExecutePrompt(skillsMD, specMD string, plan contracts.ProjectChangePla
 	for _, f := range plan.Files {
 		fmt.Fprintf(&b, "- `%s` `%s` — %s\n", f.Action, f.Path, f.Intent)
 	}
-	if isResumeDirty && fix == nil {
-		b.WriteString("\n\n---\n\n# MODE: RESUME\nThis worktree already contains partial or completed changes from an earlier interrupted execution pass. Inspect `git status` and existing files first, preserve valid completed work, finish any remaining ChangePlan items, and run all verification commands.\n")
+	if rb != nil && fix == nil {
+		if rb.dirty {
+			b.WriteString("\n\n---\n\n# MODE: RESUME\nThis worktree already contains partial or completed changes from an earlier interrupted execution pass. Inspect `git status` and existing files first, preserve valid completed work, finish any remaining ChangePlan items, and run all verification commands.\n")
+		}
+		if !rb.prior.empty() {
+			b.WriteString("\n\n---\n\n# PREVIOUS ATTEMPT FAILURES\nThe previous attempt of this run stopped on the failures below. Resolve them while completing the ChangePlan:\n")
+			writeFixFailures(&b, rb.prior)
+		}
+	}
+	if notes := strings.TrimSpace(operatorNotes); notes != "" {
+		b.WriteString("\n\n---\n\n# OPERATOR INSTRUCTIONS (resume)\nThe human operator gave these instructions when resuming this run. Follow them; they override conflicting guidance above. Note: files changed outside the ChangePlan are still reported by the Diff Scope Guard.\n\n")
+		b.WriteString(notes)
+		b.WriteByte('\n')
 	}
 	if fix != nil {
-		fmt.Fprintf(&b, "\n\n---\n\n# MODE: FIX_PASS (1/1)\nFix ONLY the Gate 1 failures and Blind Critic defects below for `@%s`:\n", plan.Project)
+		fmt.Fprintf(&b, "\n\n---\n\n# MODE: FIX_PASS (1/1)\nFix ONLY the Gate 1 failures and Blind Critic defects below for `@%s`. Edit only the allowed files listed above (ChangePlan + scope extensions granted by the Blind Critic); any other changed file is a Diff Scope violation that escalates the run — if a fix needs one, stop and report it.\n", plan.Project)
 		writeFixFailures(&b, fix)
 	}
+	writeSelfVerify(&b, verifyCmds, fix != nil)
 	return b.String()
+}
+
+// writeSelfVerify lists the Gate 1 commands the Executor is pre-authorized to run. This is
+// the only fix pass: a fix that only clears the first error escalates the run, so the
+// Executor must re-run the failing command after each fix until it passes.
+func writeSelfVerify(b *strings.Builder, cmds []string, fixMode bool) {
+	var clean []string
+	for _, c := range cmds {
+		if c = strings.TrimSpace(c); c != "" {
+			clean = append(clean, c)
+		}
+	}
+	if len(clean) == 0 {
+		return
+	}
+	b.WriteString("\n\n---\n\n# SELF-VERIFICATION (Gate 1)\nThese exact commands run in Gate 1 and are pre-authorized for you (no approval needed). Run them from the project root before finishing:\n")
+	for _, c := range clean {
+		fmt.Fprintf(b, "- `%s`\n", c)
+	}
+	if fixMode {
+		b.WriteString("\nThis is the ONLY fix pass. After each fix, re-run the failing command: fixing one error often reveals the next one. Repeat until it passes or you hit a real blocker (environment, scope), then stop and report.\n")
+	} else {
+		b.WriteString("\nIf a command fails because of your change, fix it and re-run it before finishing.\n")
+	}
 }
 
 func writeFixFailures(b *strings.Builder, fix *projectFailures) {

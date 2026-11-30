@@ -20,6 +20,7 @@
 - Todo prompt de fase que exige JSON deve incluir inline o schema exato do Contrato e os valores explícitos de `run_id`/`pass` para evitar retries de reparo.
 - `03-questions.json`: `len(questions) <= 5`; se `status == "ready_for_spec"`, `len(questions) == 0`.
 - `07-review.json`: Go força `verdict = "reject"` se existir qualquer defeito com `severity` em `{"blocker", "major"}`.
+- Extensão de escopo: só defeitos `blocker`/`major` com `scope_extension` liberam arquivos fora do `CHANGE PLAN` (caminho relativo seguro, nunca `.koda/`/`AGENTS.md`, máx. 8 por run). A liberação é determinística em Go, cumulativa em `07-scope-extensions.json`, registrada em `06-gate1.json.scope_extensions` e válida no FIX_PASS, no Scope Guard, no resume e no PR.
 - Reparo de JSON malformado: reparo determinístico em Go primeiro; depois máx. `max_json_repair_retries: 2`, enviando apenas o trecho a partir do último `START` (ou a cauda) + erro do parser Go + schema da skill de fase.
 
 ## Regras de Processo e Testes
