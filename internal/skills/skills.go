@@ -14,6 +14,9 @@ type ComposeOptions struct {
 	ProjectIDs        []string
 	ProjectSkillPaths []string
 	Phase             string
+	// PhaseOnly composes only the phase layer. Used when the prompt already embeds
+	// 01-context.md, which carries the global, stack and project layers (no duplication).
+	PhaseOnly bool
 }
 
 // SkillEntry represents a single loaded skill file in its layer.
@@ -119,6 +122,15 @@ func (c *Composer) Compose(opts ComposeOptions) (ComposedSkills, error) {
 			Content: string(data),
 		})
 		return nil
+	}
+
+	if opts.PhaseOnly {
+		if phase := strings.TrimSpace(opts.Phase); phase != "" {
+			if err := addFile("phase", "phases/"+phase+".md", true); err != nil {
+				return ComposedSkills{}, err
+			}
+		}
+		return result, nil
 	}
 
 	// Layer 1: Global (global/base.md first, then any additional global/*.md sorted).

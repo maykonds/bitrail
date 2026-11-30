@@ -52,6 +52,30 @@ type Request struct {
 	Env           []string
 }
 
+// Usage aggregates token/cost telemetry reported by a CLI in its final stream events.
+// Fields stay zero when the CLI does not report them (never estimated).
+type Usage struct {
+	InputTokens              int64
+	OutputTokens             int64
+	CacheReadInputTokens     int64
+	CacheCreationInputTokens int64
+	CostUSD                  float64
+	NumTurns                 int
+	// Calls counts agent subprocess invocations that contributed to this usage.
+	Calls int
+}
+
+// Add accumulates o into u.
+func (u *Usage) Add(o Usage) {
+	u.InputTokens += o.InputTokens
+	u.OutputTokens += o.OutputTokens
+	u.CacheReadInputTokens += o.CacheReadInputTokens
+	u.CacheCreationInputTokens += o.CacheCreationInputTokens
+	u.CostUSD += o.CostUSD
+	u.NumTurns += o.NumTurns
+	u.Calls += o.Calls
+}
+
 // Result summarizes the completed execution of a local agent subprocess.
 type Result struct {
 	Output    string
@@ -63,6 +87,10 @@ type Result struct {
 	TimedOut  bool
 	Cancelled bool
 	Err       error
+	// Usage is the telemetry of this call; for RunJSON it is the sum of all attempts.
+	Usage Usage
+	// RepairUsage is the portion of Usage spent on JSON repair retries (RunJSON only).
+	RepairUsage Usage
 }
 
 // AgentRunner abstracts headless execution of local CLIs (claude, agy, codex).

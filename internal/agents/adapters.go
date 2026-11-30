@@ -266,6 +266,7 @@ func (r *CLIRunner) Run(ctx context.Context, req Request) (<-chan StreamEvent, <
 			TimedOut:  wasTimedOut,
 			Cancelled: wasCancelled,
 			Err:       resErr,
+			Usage:     acc.Usage(),
 		}
 	}()
 

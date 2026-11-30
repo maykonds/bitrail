@@ -107,53 +107,6 @@ func ChangedFiles(ctx context.Context, workDir string) ([]ChangedFile, error) {
 	return files, nil
 }
 
-// Diff returns the unified git diff against HEAD, plus synthetic diffs for untracked files
-// so Blind Critic and Consolidate always inspect newly created files as well.
-func Diff(ctx context.Context, workDir string) (string, error) {
-	trackedDiff, err := runGit(ctx, workDir, "diff", "HEAD")
-	if err != nil {
-		// Fallback when repo has no commits yet.
-		trackedDiff, err = runGit(ctx, workDir, "diff")
-		if err != nil {
-			return "", fmt.Errorf("git diff: %w", err)
-		}
-	}
-
-	untrackedRaw, err := runGit(ctx, workDir, "ls-files", "--others", "--exclude-standard")
-	if err != nil {
-		return trackedDiff, nil
-	}
-
-	var b strings.Builder
-	b.WriteString(trackedDiff)
-	for _, rel := range strings.Split(untrackedRaw, "\n") {
-		rel = strings.TrimSpace(rel)
-		if rel == "" {
-			continue
-		}
-		full := filepath.Join(workDir, filepath.FromSlash(rel))
-		data, readErr := os.ReadFile(full)
-		if readErr != nil {
-			continue
-		}
-		if b.Len() > 0 && !strings.HasSuffix(b.String(), "\n") {
-			b.WriteByte('\n')
-		}
-		norm := normalizeRelPath(rel)
-		fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n", norm, norm, norm)
-		if bytes.IndexByte(data, 0) >= 0 {
-			b.WriteString("Binary files /dev/null and b/" + norm + " differ\n")
-			continue
-		}
-		lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-		fmt.Fprintf(&b, "@@ -0,0 +1,%d @@\n", len(lines))
-		for _, l := range lines {
-			b.WriteString("+" + l + "\n")
-		}
-	}
-	return b.String(), nil
-}
-
 // CheckDiffScope validates that every changed file belongs to the approved ChangePlan.
 // When allowKodaMemory is false (Execute / Gate 1), changes to .koda/ or AGENTS.md are rejected
 // unless explicitly listed in allowed.

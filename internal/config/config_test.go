@@ -171,3 +171,32 @@ func TestCheckTimeoutDefaultsAndValidation(t *testing.T) {
 		t.Fatal("expected validation error for absurd check_timeout_seconds")
 	}
 }
+
+func TestDiffBudgetDefaults(t *testing.T) {
+	var g GuardrailsConfig
+	if f, tot := g.EffectiveDiffBudget(); f != DefaultDiffMaxFileBytes || tot != DefaultDiffMaxTotalBytes {
+		t.Fatalf("defaults = %d/%d", f, tot)
+	}
+	if got := g.EffectiveDiffExcludeGlobs(); len(got) != len(DefaultDiffExcludeGlobs) {
+		t.Fatalf("nil globs must use defaults, got %v", got)
+	}
+	g.DiffExcludeGlobs = []string{}
+	if got := g.EffectiveDiffExcludeGlobs(); len(got) != 0 {
+		t.Fatalf("explicit empty list disables exclusion, got %v", got)
+	}
+
+	home := filepath.Join(t.TempDir(), ".koda")
+	if _, err := InitHome(home, false); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(filepath.Join(home, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, tot := cfg.Guardrails.EffectiveDiffBudget(); f != 16384 || tot != 122880 {
+		t.Fatalf("template budget = %d/%d", f, tot)
+	}
+	if len(cfg.Guardrails.EffectiveDiffExcludeGlobs()) != len(DefaultDiffExcludeGlobs) {
+		t.Fatalf("template globs = %v", cfg.Guardrails.DiffExcludeGlobs)
+	}
+}

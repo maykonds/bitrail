@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -220,7 +219,7 @@ func writeProjectContext(
 	if strings.TrimSpace(statusShort) == "" {
 		b.WriteString("(clean)\n")
 	} else {
-		b.WriteString(strings.TrimRight(statusShort, "\n") + "\n")
+		b.WriteString(capStatusLines(statusShort, maxGitStatusLines))
 	}
 	b.WriteString("```\n\n")
 
@@ -289,7 +288,7 @@ func writeProjectContext(
 	}
 
 	// Lean directory tree (max depth 4, respecting ignore_globs).
-	treeLines, truncatedTree, err := buildLeanTree(rp.ExpandedPath, rp.Config.IgnoreGlobs, maxDepth, maxEntries)
+	treeLines, truncatedTree, err := buildLeanTree(ctx, rp.ExpandedPath, rp.Config.IgnoreGlobs, maxDepth, maxEntries)
 	if err != nil {
 		return err
 	}
@@ -375,63 +374,6 @@ func readFileCapped(fullPath string, maxBytes int) (string, bool, error) {
 		return "(binary file omitted)", truncated, nil
 	}
 	return string(buf), truncated, nil
-}
-
-func buildLeanTree(root string, ignoreGlobs []string, maxDepth int, maxEntries int) ([]string, bool, error) {
-	var lines []string
-	truncated := false
-
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		if p == root {
-			return nil
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return nil
-		}
-		relSlash := filepath.ToSlash(rel)
-		name := d.Name()
-
-		if d.IsDir() {
-			if _, ignored := defaultIgnoreDirs[name]; ignored {
-				return filepath.SkipDir
-			}
-		}
-		if matchesAnyGlob(relSlash, name, d.IsDir(), ignoreGlobs) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
-		depth := strings.Count(relSlash, "/") + 1
-		if depth > maxDepth {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
-		if len(lines) >= maxEntries {
-			truncated = true
-			return fs.SkipAll
-		}
-
-		indent := strings.Repeat("  ", depth-1)
-		suffix := ""
-		if d.IsDir() {
-			suffix = "/"
-		}
-		lines = append(lines, indent+name+suffix)
-		return nil
-	})
-	if err != nil && err != fs.SkipAll {
-		return nil, false, err
-	}
-	return lines, truncated, nil
 }
 
 func matchesAnyGlob(relSlash, baseName string, isDir bool, globs []string) bool {

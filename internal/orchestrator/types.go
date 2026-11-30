@@ -29,6 +29,7 @@ const (
 	EventConsolidationResult EventType = "consolidation_result"
 	EventDeliveryResult      EventType = "delivery_result"
 	EventLog                 EventType = "log"
+	EventUsage               EventType = "usage"
 	EventError               EventType = "error"
 )
 
@@ -48,7 +49,9 @@ type Event struct {
 	Review        *contracts.ReviewReport
 	Consolidation *contracts.ConsolidationReport
 	Delivery      *contracts.DeliveryReport
-	Err           error
+	// Usage carries the accumulated run total on EventUsage (Phase names the phase just billed).
+	Usage *store.PhaseUsage
+	Err   error
 }
 
 // SpecDecision represents the human operator's decision at AWAITING_SPEC_APPROVAL.

@@ -37,6 +37,49 @@ type GuardrailsConfig struct {
 	PhaseTimeoutSeconds   map[string]int `yaml:"phase_timeout_seconds"`
 	// CheckTimeoutSeconds bounds each Gate 1 verification command (<= 0 means default 600).
 	CheckTimeoutSeconds int `yaml:"check_timeout_seconds,omitempty"`
+	// DiffBudget bounds the git diff sent to Critic/Consolidate (zero fields = defaults).
+	DiffBudget DiffBudgetConfig `yaml:"diff_budget,omitempty"`
+	// DiffExcludeGlobs are summarized instead of diffed (nil = DefaultDiffExcludeGlobs).
+	DiffExcludeGlobs []string `yaml:"diff_exclude_globs,omitempty"`
+}
+
+// DiffBudgetConfig caps the LLM-facing diff size.
+type DiffBudgetConfig struct {
+	MaxFileBytes  int `yaml:"max_file_bytes,omitempty"`
+	MaxTotalBytes int `yaml:"max_total_bytes,omitempty"`
+}
+
+const (
+	// DefaultDiffMaxFileBytes is the per-file diff cap when diff_budget.max_file_bytes <= 0.
+	DefaultDiffMaxFileBytes = 16 * 1024
+	// DefaultDiffMaxTotalBytes is the whole-diff cap when diff_budget.max_total_bytes <= 0.
+	DefaultDiffMaxTotalBytes = 120 * 1024
+)
+
+// DefaultDiffExcludeGlobs lists generated/lock files that are summarized, never diffed.
+var DefaultDiffExcludeGlobs = []string{
+	"*.lock", "pubspec.lock", "go.sum", "package-lock.json",
+	"*.g.dart", "*.freezed.dart", "*.mocks.dart", "*.pb.go", "*.min.*",
+}
+
+// EffectiveDiffBudget returns the per-file and total diff caps with defaults applied.
+func (g GuardrailsConfig) EffectiveDiffBudget() (maxFile, maxTotal int) {
+	maxFile, maxTotal = g.DiffBudget.MaxFileBytes, g.DiffBudget.MaxTotalBytes
+	if maxFile <= 0 {
+		maxFile = DefaultDiffMaxFileBytes
+	}
+	if maxTotal <= 0 {
+		maxTotal = DefaultDiffMaxTotalBytes
+	}
+	return maxFile, maxTotal
+}
+
+// EffectiveDiffExcludeGlobs returns diff_exclude_globs, or the defaults when unset.
+func (g GuardrailsConfig) EffectiveDiffExcludeGlobs() []string {
+	if g.DiffExcludeGlobs == nil {
+		return append([]string(nil), DefaultDiffExcludeGlobs...)
+	}
+	return g.DiffExcludeGlobs
 }
 
 // DefaultCheckTimeoutSeconds is applied when guardrails.check_timeout_seconds is unset or <= 0.

@@ -39,3 +39,14 @@
 - **Status:** Aceito (`M6`)
 - **Decisão:** `contracts.ParseJSON` aplica reparos determinísticos (START sem END, cercas ```json, vírgula final, aspas tipográficas fora de strings) antes de qualquer retry LLM; o repair LLM recebe o trecho a partir do último `START` (ou a cauda da saída) e o schema extraído do primeiro bloco ```json da skill de fase (`ComposedSkills.PhaseSchemaHint`), que continua sendo a fonte única do schema.
 - **Motivo:** Falhas mecânicas não consomem tokens e os ≤ 2 retries deixam de ser desperdiçados com o trecho errado da saída.
+
+## ADR-009: Diff com Orçamento para Fases LLM
+- **Status:** Aceito (`M7`)
+- **Decisão:** Critic e Consolidate recebem `gitops.DiffWithOptions` com `guardrails.diff_budget` (16 KB/arquivo, 120 KB total) e `diff_exclude_globs` (lockfiles/gerados viram linha `[omitted: …, +A -D]`), sempre precedido do `git diff --stat` completo. O diff é coletado uma vez por pass e reutilizado no Consolidate. O Diff Scope Guard continua usando `ChangedFiles` (lista completa), nunca o diff truncado.
+- **Motivo:** Lockfiles e código gerado dominavam o contexto do Critic sem valor de revisão.
+
+## ADR-010: Telemetria de Custo por Fase
+- **Status:** Aceito (`M7`)
+- **Decisão:** `agents.Result.Usage` é extraído apenas de campos reportados pelo CLI (claude `result`: `usage.*`, `total_cost_usd`, `num_turns`; codex `turn.completed.usage`); formatos não observados (agy) ficam zero, nunca estimados. `meta.json` acumula `usage` por fase (`omitempty`), com retries de reparo em `repair`.
+- **Motivo:** Medir antes de otimizar tokens, sem inventar números.
+

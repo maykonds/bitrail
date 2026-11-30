@@ -45,6 +45,7 @@ func RunJSON[T any](
 	currentReq := req
 	var lastRes Result
 	var lastErr error
+	var total, repair Usage
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		events, resCh := runner.Run(ctx, currentReq)
@@ -54,6 +55,11 @@ func RunJSON[T any](
 			}
 		}
 		lastRes = <-resCh
+		total.Add(lastRes.Usage)
+		if attempt > 0 {
+			repair.Add(lastRes.Usage)
+		}
+		lastRes.Usage, lastRes.RepairUsage = total, repair
 
 		if lastRes.Err != nil {
 			return nil, lastRes, lastRes.Err

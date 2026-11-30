@@ -46,6 +46,48 @@ type RunMeta struct {
 	Error             string    `json:"error,omitempty"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
+	// Usage accumulates token/cost telemetry per phase (discovery, spec, execute, critic,
+	// consolidate, compaction, repair). Optional: absent in meta.json from older runs.
+	Usage map[string]PhaseUsage `json:"usage,omitempty"`
+}
+
+// PhaseUsage is the accumulated agent telemetry of one phase of a run.
+type PhaseUsage struct {
+	InputTokens              int64   `json:"input_tokens,omitempty"`
+	OutputTokens             int64   `json:"output_tokens,omitempty"`
+	CacheReadInputTokens     int64   `json:"cache_read_input_tokens,omitempty"`
+	CacheCreationInputTokens int64   `json:"cache_creation_input_tokens,omitempty"`
+	CostUSD                  float64 `json:"cost_usd,omitempty"`
+	NumTurns                 int     `json:"num_turns,omitempty"`
+	Calls                    int     `json:"calls,omitempty"`
+}
+
+// Add accumulates o into u.
+func (u *PhaseUsage) Add(o PhaseUsage) {
+	u.InputTokens += o.InputTokens
+	u.OutputTokens += o.OutputTokens
+	u.CacheReadInputTokens += o.CacheReadInputTokens
+	u.CacheCreationInputTokens += o.CacheCreationInputTokens
+	u.CostUSD += o.CostUSD
+	u.NumTurns += o.NumTurns
+	u.Calls += o.Calls
+}
+
+// TotalTokens is input + output + cache read + cache creation tokens.
+func (u PhaseUsage) TotalTokens() int64 {
+	return u.InputTokens + u.OutputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
+}
+
+// TotalUsage sums the usage of every phase of the run.
+func (m *RunMeta) TotalUsage() PhaseUsage {
+	var total PhaseUsage
+	if m == nil {
+		return total
+	}
+	for _, u := range m.Usage {
+		total.Add(u)
+	}
+	return total
 }
 
 // Store manages runs and atomic artifact persistence under ~/.koda.
