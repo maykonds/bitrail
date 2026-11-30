@@ -55,6 +55,9 @@ func RunJSON[T any](
 		if lastRes.Err != nil {
 			return nil, lastRes, lastRes.Err
 		}
+		if strings.TrimSpace(lastRes.Output) == "" && strings.TrimSpace(lastRes.Stderr) != "" {
+			return nil, lastRes, fmt.Errorf("agent produced empty output: %s", strings.TrimSpace(lastRes.Stderr))
+		}
 
 		parsed, err := contracts.ParseJSON(lastRes.Output, validate)
 		if err == nil {

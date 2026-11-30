@@ -61,6 +61,10 @@ type RunSession struct {
 	state     store.RunState
 	meta      *store.RunMeta
 	worktrees map[string]string
+	resuming  bool
+
+	logMu  sync.Mutex
+	runLog strings.Builder
 
 	events           chan Event
 	done             chan Result
@@ -185,11 +189,112 @@ func (e *Engine) Start(parentCtx context.Context, opts StartOptions) (*RunSessio
 	return sess, nil
 }
 
+// Resume reloads an existing non-DONE run from ~/.koda/runs/<run_id>/ and continues
+// from the last valid persisted artifact (reusing existing git worktrees when present).
+func (e *Engine) Resume(parentCtx context.Context, opts ResumeOptions) (*RunSession, error) {
+	runID := strings.TrimSpace(opts.RunID)
+	if runID == "" {
+		return nil, fmt.Errorf("run_id is required")
+	}
+
+	meta, err := e.deps.Store.LoadMeta(runID)
+	if err != nil {
+		return nil, fmt.Errorf("load run %s: %w", runID, err)
+	}
+	if meta.State == store.StateDone {
+		return nil, fmt.Errorf("run %s is already DONE", runID)
+	}
+
+	agentName := strings.TrimSpace(opts.AgentOverride)
+	if agentName == "" {
+		agentName = strings.TrimSpace(meta.Agent)
+	}
+	if agentName == "" {
+		agentName = e.deps.Config.ActiveAgent
+	}
+	agCfg, ok := e.deps.Config.Agents[agentName]
+	if !ok {
+		return nil, fmt.Errorf("unknown agent %q", agentName)
+	}
+
+	prevState := meta.State
+	meta.Agent = agentName
+	meta.OrchestratorModel = agCfg.Models.Orchestrator
+	meta.ExecutorModel = agCfg.Models.Executor
+	meta.Error = ""
+	if err := e.deps.Store.SaveMeta(meta); err != nil {
+		return nil, fmt.Errorf("save resumed meta: %w", err)
+	}
+
+	ctx, cancel := context.WithCancel(parentCtx)
+	sess := &RunSession{
+		engine:           e,
+		ctx:              ctx,
+		cancel:           cancel,
+		runID:            meta.RunID,
+		state:            prevState,
+		meta:             meta,
+		worktrees:        make(map[string]string),
+		resuming:         true,
+		events:           make(chan Event, 128),
+		done:             make(chan Result, 1),
+		answersCh:        make(chan *contracts.AnswersReport, 1),
+		specDecisionCh:   make(chan SpecDecision, 1),
+		deliveryDecision: make(chan DeliveryDecision, 1),
+	}
+
+	// Preserve existing run.log history before appending resume entries.
+	if prevLog, err := e.deps.Store.ReadArtifact(runID, "run.log"); err == nil && len(prevLog) > 0 {
+		sess.runLog.Write(prevLog)
+		if !strings.HasSuffix(string(prevLog), "\n") {
+			sess.runLog.WriteByte('\n')
+		}
+	}
+	sess.appendRunLog(fmt.Sprintf("=== RESUMING RUN from state %s (agent=%s) ===", prevState, agentName))
+	sess.flushRunLog()
+
+	go sess.runLoop()
+	return sess, nil
+}
+
+func (s *RunSession) appendRunLog(line string) {
+	if strings.TrimSpace(line) == "" {
+		return
+	}
+	s.logMu.Lock()
+	fmt.Fprintf(&s.runLog, "[%s] %s\n", time.Now().UTC().Format(time.RFC3339), line)
+	s.logMu.Unlock()
+}
+
+func (s *RunSession) flushRunLog() {
+	s.logMu.Lock()
+	content := s.runLog.String()
+	s.logMu.Unlock()
+	if content == "" {
+		return
+	}
+	_ = s.engine.deps.Store.WriteArtifact(s.runID, "run.log", []byte(content))
+}
+
 func (s *RunSession) emit(ev Event) {
 	ev.Timestamp = time.Now().UTC()
 	ev.RunID = s.runID
 	if ev.State == "" {
 		ev.State = s.State()
+	}
+	switch ev.Type {
+	case EventStateChanged:
+		s.appendRunLog(fmt.Sprintf("STATE %s -> %s %s", ev.PrevState, ev.State, strings.TrimSpace(ev.Message)))
+	case EventArtifactWritten:
+		s.appendRunLog(fmt.Sprintf("ARTIFACT [%s] %s", ev.Phase, ev.Artifact))
+	case EventLog:
+		s.appendRunLog(fmt.Sprintf("LOG [%s] %s", ev.Phase, ev.Message))
+	case EventError:
+		s.appendRunLog(fmt.Sprintf("ERROR [%s] %s", ev.State, ev.Message))
+	case EventAgentStream:
+		if ev.Stream != nil && ev.Stream.Type == agents.EventStderr {
+			s.appendRunLog(fmt.Sprintf("STDERR [%s] %s", ev.Phase, ev.Stream.Text))
+		}
 	}
 	select {
 	case s.events <- ev:
@@ -212,15 +317,27 @@ func (s *RunSession) transition(next store.RunState, msg string) {
 		State:     next,
 		Message:   msg,
 	})
+	s.flushRunLog()
 }
 
 func (s *RunSession) finish(finalState store.RunState, delivery *contracts.DeliveryReport, err error) {
+	if err != nil {
+		s.mu.Lock()
+		s.meta.Error = err.Error()
+		s.mu.Unlock()
+	}
 	if s.State() != finalState {
 		s.transition(finalState, "")
+	} else if err != nil {
+		s.mu.RLock()
+		metaCopy := *s.meta
+		s.mu.RUnlock()
+		_ = s.engine.deps.Store.SaveMeta(&metaCopy)
 	}
 	if err != nil {
 		s.emit(Event{Type: EventError, State: finalState, Err: err, Message: err.Error()})
 	}
+	s.flushRunLog()
 	s.mu.RLock()
 	wtCopy := make(map[string]string, len(s.worktrees))
 	for k, v := range s.worktrees {
@@ -247,24 +364,42 @@ func (s *RunSession) runLoop() {
 	// =========================================================================
 	// PHASE 1 — PREFLIGHT (Go, 0 tokens)
 	// =========================================================================
-	pfRes, err := preflight.Run(s.ctx, preflight.Request{
-		RunID:        s.runID,
-		Timestamp:    s.meta.CreatedAt,
-		Prompt:       s.meta.Prompt,
-		ProjectsFile: s.engine.deps.ProjectsFile,
-		SkillsDir:    s.engine.deps.SkillsDir,
-	})
-	if err != nil {
-		s.finish(s.errorOrCancelledState(err), nil, fmt.Errorf("preflight: %w", err))
-		return
+	var (
+		contextMD string
+		projects  []string
+	)
+	if s.resuming {
+		if raw, err := st.ReadArtifact(s.runID, "01-context.md"); err == nil && strings.TrimSpace(string(raw)) != "" {
+			contextMD = string(raw)
+			projects = append([]string(nil), s.meta.Projects...)
+			if len(projects) == 0 {
+				projects = preflight.ParseProjectMentions(s.meta.Prompt)
+			}
+			s.emit(Event{Type: EventLog, Phase: "preflight", Message: "Resuming: reusing existing 01-context.md"})
+		}
 	}
-	if err := st.WriteArtifact(s.runID, "01-context.md", []byte(pfRes.ContextMarkdown)); err != nil {
-		s.finish(store.StateError, nil, fmt.Errorf("write 01-context.md: %w", err))
-		return
+	if contextMD == "" {
+		pfRes, err := preflight.Run(s.ctx, preflight.Request{
+			RunID:        s.runID,
+			Timestamp:    s.meta.CreatedAt,
+			Prompt:       s.meta.Prompt,
+			ProjectsFile: s.engine.deps.ProjectsFile,
+			SkillsDir:    s.engine.deps.SkillsDir,
+		})
+		if err != nil {
+			s.finish(s.errorOrCancelledState(err), nil, fmt.Errorf("preflight: %w", err))
+			return
+		}
+		if err := st.WriteArtifact(s.runID, "01-context.md", []byte(pfRes.ContextMarkdown)); err != nil {
+			s.finish(store.StateError, nil, fmt.Errorf("write 01-context.md: %w", err))
+			return
+		}
+		s.emit(Event{Type: EventArtifactWritten, Phase: "preflight", Artifact: "01-context.md"})
+		contextMD = pfRes.ContextMarkdown
+		projects = pfRes.Projects
 	}
-	s.emit(Event{Type: EventArtifactWritten, Phase: "preflight", Artifact: "01-context.md"})
 
-	projectPaths, projectStacks, err := s.resolveProjectMetadata(pfRes.Projects)
+	projectPaths, projectStacks, err := s.resolveProjectMetadata(projects)
 	if err != nil {
 		s.finish(store.StateError, nil, err)
 		return
@@ -273,76 +408,106 @@ func (s *RunSession) runLoop() {
 	// =========================================================================
 	// PHASE 2 — DISCOVERY (Orchestrator, ModeReadOnly)
 	// =========================================================================
-	s.transition(store.StateDiscovery, "Running technical discovery (read-only)")
-	discSkills, err := composer.Compose(skills.ComposeOptions{
-		Stacks:     projectStacks,
-		ProjectIDs: pfRes.Projects,
-		Phase:      "discovery",
-	})
-	if err != nil {
-		s.finish(store.StateError, nil, fmt.Errorf("compose discovery skills: %w", err))
-		return
-	}
-
-	discPrompt := buildDiscoveryPrompt(discSkills.Render(), s.runID, pfRes.ContextMarkdown)
-	questions, discRes, err := agents.RunJSON(
-		s.ctx,
-		s.engine.deps.Runner,
-		agents.Request{
-			Prompt:  discPrompt,
-			Role:    s.roleForPhase("discovery", agents.RoleOrchestrator),
-			Mode:    agents.ModeReadOnly,
-			WorkDir: firstValue(projectPaths),
-			AddDirs: mapValuesSorted(projectPaths),
-			Timeout: s.timeoutForPhase("discovery"),
-		},
-		func(q *contracts.QuestionsReport) error { return q.Validate() },
-		agents.JSONRunOptions{
-			MaxRepairRetries: cfg.Guardrails.MaxJSONRepairRetries,
-			OnEvent:          s.streamForwarder("discovery", ""),
-		},
+	var (
+		questions   *contracts.QuestionsReport
+		discoveryMD string
 	)
-	if err != nil {
-		s.finish(s.errorOrCancelledState(err), nil, fmt.Errorf("discovery: %w", err))
-		return
+	if s.resuming {
+		if raw, err := st.ReadArtifact(s.runID, "03-questions.json"); err == nil {
+			var q contracts.QuestionsReport
+			if json.Unmarshal(raw, &q) == nil && q.Validate() == nil {
+				questions = &q
+				if dm, err := st.ReadArtifact(s.runID, "02-discovery.md"); err == nil {
+					discoveryMD = string(dm)
+				}
+				s.emit(Event{Type: EventLog, Phase: "discovery", Message: "Resuming: reusing existing 02-discovery.md and 03-questions.json"})
+			}
+		}
 	}
+	if questions == nil {
+		s.transition(store.StateDiscovery, "Running technical discovery (read-only)")
+		discSkills, err := composer.Compose(skills.ComposeOptions{
+			Stacks:     projectStacks,
+			ProjectIDs: projects,
+			Phase:      "discovery",
+		})
+		if err != nil {
+			s.finish(store.StateError, nil, fmt.Errorf("compose discovery skills: %w", err))
+			return
+		}
 
-	discoveryMD := extractMarkdownBeforeJSON(discRes.Output)
-	if err := st.WriteArtifact(s.runID, "02-discovery.md", []byte(discoveryMD)); err != nil {
-		s.finish(store.StateError, nil, fmt.Errorf("write 02-discovery.md: %w", err))
-		return
-	}
-	s.emit(Event{Type: EventArtifactWritten, Phase: "discovery", Artifact: "02-discovery.md"})
+		discPrompt := buildDiscoveryPrompt(discSkills.Render(), s.runID, contextMD)
+		var discRes agents.Result
+		questions, discRes, err = agents.RunJSON(
+			s.ctx,
+			s.engine.deps.Runner,
+			agents.Request{
+				Prompt:  discPrompt,
+				Role:    s.roleForPhase("discovery", agents.RoleOrchestrator),
+				Mode:    agents.ModeReadOnly,
+				WorkDir: firstValue(projectPaths),
+				AddDirs: mapValuesSorted(projectPaths),
+				Timeout: s.timeoutForPhase("discovery"),
+			},
+			func(q *contracts.QuestionsReport) error { return q.Validate() },
+			agents.JSONRunOptions{
+				MaxRepairRetries: cfg.Guardrails.MaxJSONRepairRetries,
+				OnEvent:          s.streamForwarder("discovery", ""),
+			},
+		)
+		if err != nil {
+			s.finish(s.errorOrCancelledState(err), nil, fmt.Errorf("discovery: %w", err))
+			return
+		}
 
-	if err := st.WriteJSONArtifact(s.runID, "03-questions.json", questions); err != nil {
-		s.finish(store.StateError, nil, fmt.Errorf("write 03-questions.json: %w", err))
-		return
+		discoveryMD = extractMarkdownBeforeJSON(discRes.Output)
+		if err := st.WriteArtifact(s.runID, "02-discovery.md", []byte(discoveryMD)); err != nil {
+			s.finish(store.StateError, nil, fmt.Errorf("write 02-discovery.md: %w", err))
+			return
+		}
+		s.emit(Event{Type: EventArtifactWritten, Phase: "discovery", Artifact: "02-discovery.md"})
+
+		if err := st.WriteJSONArtifact(s.runID, "03-questions.json", questions); err != nil {
+			s.finish(store.StateError, nil, fmt.Errorf("write 03-questions.json: %w", err))
+			return
+		}
+		s.emit(Event{Type: EventArtifactWritten, Phase: "discovery", Artifact: "03-questions.json"})
 	}
-	s.emit(Event{Type: EventArtifactWritten, Phase: "discovery", Artifact: "03-questions.json"})
 
 	// =========================================================================
-	// PHASE 3 — AWAITING_ANSWERS (skipped on fast-path ready_for_spec)
+	// PHASE 3 — AWAITING_ANSWERS (skipped on fast-path ready_for_spec or resume)
 	// =========================================================================
 	var answers *contracts.AnswersReport
 	if questions.Status == "ready_for_spec" {
 		s.emit(Event{Type: EventLog, Phase: "discovery", Message: "Fast-path: ready_for_spec (0 questions), skipping AWAITING_ANSWERS"})
 	} else {
-		s.transition(store.StateAwaitingAnswers, "Waiting for human answers")
-		s.emit(Event{Type: EventAwaitingHuman, Phase: "answers", Artifact: "03-questions.json", Message: "Answer clarifying questions to proceed to Spec"})
-
-		select {
-		case ans := <-s.answersCh:
-			answers = ans
-		case <-s.ctx.Done():
-			s.finish(store.StateCancelled, nil, s.ctx.Err())
-			return
+		if s.resuming {
+			if raw, err := st.ReadArtifact(s.runID, "04-answers.json"); err == nil {
+				var a contracts.AnswersReport
+				if json.Unmarshal(raw, &a) == nil && a.Validate() == nil {
+					answers = &a
+					s.emit(Event{Type: EventLog, Phase: "answers", Message: "Resuming: reusing existing 04-answers.json"})
+				}
+			}
 		}
+		if answers == nil {
+			s.transition(store.StateAwaitingAnswers, "Waiting for human answers")
+			s.emit(Event{Type: EventAwaitingHuman, Phase: "answers", Artifact: "03-questions.json", Message: "Answer clarifying questions to proceed to Spec"})
 
-		if err := st.WriteJSONArtifact(s.runID, "04-answers.json", answers); err != nil {
-			s.finish(store.StateError, nil, fmt.Errorf("write 04-answers.json: %w", err))
-			return
+			select {
+			case ans := <-s.answersCh:
+				answers = ans
+			case <-s.ctx.Done():
+				s.finish(store.StateCancelled, nil, s.ctx.Err())
+				return
+			}
+
+			if err := st.WriteJSONArtifact(s.runID, "04-answers.json", answers); err != nil {
+				s.finish(store.StateError, nil, fmt.Errorf("write 04-answers.json: %w", err))
+				return
+			}
+			s.emit(Event{Type: EventArtifactWritten, Phase: "answers", Artifact: "04-answers.json"})
 		}
-		s.emit(Event{Type: EventArtifactWritten, Phase: "answers", Artifact: "04-answers.json"})
 	}
 
 	// =========================================================================
@@ -351,54 +516,78 @@ func (s *RunSession) runLoop() {
 	var spec *contracts.Spec
 	var specMD string
 	var humanSpecFeedback string
+	reuseLoadedSpec := false
+
+	if s.resuming {
+		if raw, err := st.ReadArtifact(s.runID, "05-spec.json"); err == nil {
+			var sp contracts.Spec
+			if json.Unmarshal(raw, &sp) == nil && sp.Validate() == nil {
+				spec = &sp
+				if mdBytes, err := st.ReadArtifact(s.runID, "05-spec.md"); err == nil && strings.TrimSpace(string(mdBytes)) != "" {
+					specMD = string(mdBytes)
+				} else {
+					specMD = spec.RenderMarkdown()
+				}
+				if s.hasExecutionStarted(spec) {
+					s.emit(Event{Type: EventLog, Phase: "spec", Message: "Resuming: reusing approved 05-spec.json / 05-spec.md"})
+					goto ExecutePhase
+				}
+				reuseLoadedSpec = true
+				s.emit(Event{Type: EventLog, Phase: "spec", Message: "Resuming: reusing existing 05-spec.md for human approval"})
+			}
+		}
+	}
 
 	for {
-		s.transition(store.StateSpec, "Generating canonical specification (read-only)")
-		specSkills, err := composer.Compose(skills.ComposeOptions{
-			Stacks:     projectStacks,
-			ProjectIDs: pfRes.Projects,
-			Phase:      "spec",
-		})
-		if err != nil {
-			s.finish(store.StateError, nil, fmt.Errorf("compose spec skills: %w", err))
-			return
-		}
+		if !reuseLoadedSpec {
+			s.transition(store.StateSpec, "Generating canonical specification (read-only)")
+			specSkills, err := composer.Compose(skills.ComposeOptions{
+				Stacks:     projectStacks,
+				ProjectIDs: projects,
+				Phase:      "spec",
+			})
+			if err != nil {
+				s.finish(store.StateError, nil, fmt.Errorf("compose spec skills: %w", err))
+				return
+			}
 
-		specPrompt := buildSpecPrompt(specSkills.Render(), s.runID, pfRes.ContextMarkdown, discoveryMD, questions, answers, humanSpecFeedback)
-		spec, _, err = agents.RunJSON(
-			s.ctx,
-			s.engine.deps.Runner,
-			agents.Request{
-				Prompt:  specPrompt,
-				Role:    s.roleForPhase("spec", agents.RoleOrchestrator),
-				Mode:    agents.ModeReadOnly,
-				WorkDir: firstValue(projectPaths),
-				AddDirs: mapValuesSorted(projectPaths),
-				Timeout: s.timeoutForPhase("spec"),
-			},
-			func(sp *contracts.Spec) error { return sp.Validate() },
-			agents.JSONRunOptions{
-				MaxRepairRetries: cfg.Guardrails.MaxJSONRepairRetries,
-				OnEvent:          s.streamForwarder("spec", ""),
-			},
-		)
-		if err != nil {
-			s.finish(s.errorOrCancelledState(err), nil, fmt.Errorf("spec: %w", err))
-			return
-		}
+			specPrompt := buildSpecPrompt(specSkills.Render(), s.runID, contextMD, discoveryMD, questions, answers, humanSpecFeedback)
+			spec, _, err = agents.RunJSON(
+				s.ctx,
+				s.engine.deps.Runner,
+				agents.Request{
+					Prompt:  specPrompt,
+					Role:    s.roleForPhase("spec", agents.RoleOrchestrator),
+					Mode:    agents.ModeReadOnly,
+					WorkDir: firstValue(projectPaths),
+					AddDirs: mapValuesSorted(projectPaths),
+					Timeout: s.timeoutForPhase("spec"),
+				},
+				func(sp *contracts.Spec) error { return sp.Validate() },
+				agents.JSONRunOptions{
+					MaxRepairRetries: cfg.Guardrails.MaxJSONRepairRetries,
+					OnEvent:          s.streamForwarder("spec", ""),
+				},
+			)
+			if err != nil {
+				s.finish(s.errorOrCancelledState(err), nil, fmt.Errorf("spec: %w", err))
+				return
+			}
 
-		specMD = spec.RenderMarkdown()
-		if err := st.WriteJSONArtifact(s.runID, "05-spec.json", spec); err != nil {
-			s.finish(store.StateError, nil, fmt.Errorf("write 05-spec.json: %w", err))
-			return
-		}
-		s.emit(Event{Type: EventArtifactWritten, Phase: "spec", Artifact: "05-spec.json"})
+			specMD = spec.RenderMarkdown()
+			if err := st.WriteJSONArtifact(s.runID, "05-spec.json", spec); err != nil {
+				s.finish(store.StateError, nil, fmt.Errorf("write 05-spec.json: %w", err))
+				return
+			}
+			s.emit(Event{Type: EventArtifactWritten, Phase: "spec", Artifact: "05-spec.json"})
 
-		if err := st.WriteArtifact(s.runID, "05-spec.md", []byte(specMD)); err != nil {
-			s.finish(store.StateError, nil, fmt.Errorf("write 05-spec.md: %w", err))
-			return
+			if err := st.WriteArtifact(s.runID, "05-spec.md", []byte(specMD)); err != nil {
+				s.finish(store.StateError, nil, fmt.Errorf("write 05-spec.md: %w", err))
+				return
+			}
+			s.emit(Event{Type: EventArtifactWritten, Phase: "spec", Artifact: "05-spec.md"})
 		}
-		s.emit(Event{Type: EventArtifactWritten, Phase: "spec", Artifact: "05-spec.md"})
+		reuseLoadedSpec = false
 
 		s.transition(store.StateAwaitingSpecApproval, "Waiting for human spec approval")
 		s.emit(Event{Type: EventAwaitingHuman, Phase: "spec", Artifact: "05-spec.md", Message: "Approve, revise, or cancel 05-spec.md"})
@@ -446,15 +635,57 @@ ExecutePhase:
 	}
 
 	var (
-		execLogBuf   strings.Builder
-		lastGate1    *contracts.Gate1Report
-		lastReview   *contracts.ReviewReport
-		fixPassCount int
+		execLogBuf           strings.Builder
+		lastGate1            *contracts.Gate1Report
+		lastReview           *contracts.ReviewReport
+		consolidation        *contracts.ConsolidationReport
+		fixPassCount         int
+		skipExecuteAndGates  bool
 	)
 
-	for pass := 1; ; pass++ {
+	if s.resuming {
+		// Load any already-valid Gate 1 / Review / Consolidation artifacts so we skip completed phases.
+		if raw, err := st.ReadArtifact(s.runID, "06-gate1.json"); err == nil {
+			var g1 contracts.Gate1Report
+			if json.Unmarshal(raw, &g1) == nil {
+				lastGate1 = &g1
+			}
+		}
+		if raw, err := st.ReadArtifact(s.runID, "07-review.json"); err == nil {
+			var rv contracts.ReviewReport
+			if json.Unmarshal(raw, &rv) == nil {
+				lastReview = &rv
+			}
+		}
+		if raw, err := st.ReadArtifact(s.runID, "08-consolidation.json"); err == nil {
+			var cr contracts.ConsolidationReport
+			if json.Unmarshal(raw, &cr) == nil && cr.Validate() == nil {
+				consolidation = &cr
+				skipExecuteAndGates = true
+				s.emit(Event{Type: EventLog, Phase: "consolidate", Message: "Resuming: reusing existing 08-consolidation.json — jumping to Delivery approval"})
+			}
+		}
+		if !skipExecuteAndGates && lastGate1 != nil && lastGate1.Passed && lastReview != nil && lastReview.Verdict == "approve" {
+			skipExecuteAndGates = true
+			s.emit(Event{Type: EventLog, Phase: "critic", Message: "Resuming: Gate 1 and Blind Critic already approved — jumping to Consolidate"})
+		}
+		if !skipExecuteAndGates {
+			if prevExec, err := st.ReadArtifact(s.runID, "06-execution.log"); err == nil && len(prevExec) > 0 {
+				execLogBuf.Write(prevExec)
+				if !strings.HasSuffix(string(prevExec), "\n") {
+					execLogBuf.WriteByte('\n')
+				}
+			}
+		}
+	}
+
+	for pass := 1; !skipExecuteAndGates; pass++ {
 		if pass == 1 {
-			s.transition(store.StateExecute, "Executing ChangePlan in isolated worktrees (Pass 1)")
+			if s.resuming {
+				s.transition(store.StateExecute, "Resuming ChangePlan execution in isolated worktrees (Pass 1)")
+			} else {
+				s.transition(store.StateExecute, "Executing ChangePlan in isolated worktrees (Pass 1)")
+			}
 		} else {
 			s.transition(store.StateExecute, fmt.Sprintf("Executing FIX_PASS %d/%d", fixPassCount, maxFixPasses))
 		}
@@ -478,7 +709,14 @@ ExecutePhase:
 				return
 			}
 
-			execPrompt := buildExecutePrompt(execSkills.Render(), specMD, plan, pass > 1, lastGate1, lastReview)
+			isResumeDirty := false
+			if s.resuming && pass == 1 {
+				if changed, err := gitops.ChangedFiles(s.ctx, workDir); err == nil && len(changed) > 0 {
+					isResumeDirty = true
+				}
+			}
+
+			execPrompt := buildExecutePrompt(execSkills.Render(), specMD, plan, pass > 1, isResumeDirty, lastGate1, lastReview)
 			evCh, resCh := s.engine.deps.Runner.Run(s.ctx, agents.Request{
 				Prompt:  execPrompt,
 				Role:    s.roleForPhase("execute", agents.RoleExecutor),
@@ -491,9 +729,23 @@ ExecutePhase:
 			forward := s.streamForwarder("execute", projID)
 			for ev := range evCh {
 				forward(ev)
-				if ev.Text != "" {
-					execLogBuf.WriteString(ev.Text + "\n")
+				switch ev.Type {
+				case agents.EventText:
+					if ev.Text != "" {
+						execLogBuf.WriteString(ev.Text)
+					}
+				case agents.EventTool:
+					if ev.Text != "" {
+						fmt.Fprintf(&execLogBuf, "\n[tool] %s\n", ev.Text)
+					}
+				case agents.EventStderr:
+					if ev.Text != "" {
+						fmt.Fprintf(&execLogBuf, "\n[stderr] %s\n", ev.Text)
+					}
 				}
+			}
+			if execLogBuf.Len() > 0 && !strings.HasSuffix(execLogBuf.String(), "\n") {
+				execLogBuf.WriteByte('\n')
 			}
 			res := <-resCh
 			if res.Output != "" && !strings.Contains(execLogBuf.String(), res.Output) {
@@ -599,56 +851,58 @@ ExecutePhase:
 	// =========================================================================
 	// PHASE 7 — CONSOLIDATE (Orchestrator + Budget Guard, max_compaction_passes <= 1)
 	// =========================================================================
-	s.transition(store.StateConsolidate, "Consolidating As-Built spec and living .koda/ memory")
-	consolidatedDiff, err := collectConsolidatedDiff(s.ctx, execOrder, workDirs)
-	if err != nil {
-		s.finish(s.errorOrCancelledState(err), nil, fmt.Errorf("collect diff for consolidate: %w", err))
-		return
-	}
-	consSkills, err := composer.Compose(skills.ComposeOptions{Phase: "consolidate"})
-	if err != nil {
-		s.finish(store.StateError, nil, fmt.Errorf("compose consolidate skills: %w", err))
-		return
-	}
+	if consolidation == nil {
+		s.transition(store.StateConsolidate, "Consolidating As-Built spec and living .koda/ memory")
+		consolidatedDiff, err := collectConsolidatedDiff(s.ctx, execOrder, workDirs)
+		if err != nil {
+			s.finish(s.errorOrCancelledState(err), nil, fmt.Errorf("collect diff for consolidate: %w", err))
+			return
+		}
+		consSkills, err := composer.Compose(skills.ComposeOptions{Phase: "consolidate"})
+		if err != nil {
+			s.finish(store.StateError, nil, fmt.Errorf("compose consolidate skills: %w", err))
+			return
+		}
 
-	consPrompt := buildConsolidatePrompt(consSkills.Render(), s.runID, specMD, answers, consolidatedDiff, lastGate1, lastReview, execOrder, workDirs)
-	consolidation, _, err := agents.RunJSON(
-		s.ctx,
-		s.engine.deps.Runner,
-		agents.Request{
-			Prompt:  consPrompt,
-			Role:    s.roleForPhase("consolidate", agents.RoleOrchestrator),
-			Mode:    agents.ModeReadOnly,
-			WorkDir: firstValue(workDirs),
-			Timeout: s.timeoutForPhase("consolidate"),
-		},
-		func(c *contracts.ConsolidationReport) error { return c.Validate() },
-		agents.JSONRunOptions{
-			MaxRepairRetries: cfg.Guardrails.MaxJSONRepairRetries,
-			OnEvent:          s.streamForwarder("consolidate", ""),
-		},
-	)
-	if err != nil {
-		s.finish(s.errorOrCancelledState(err), nil, fmt.Errorf("consolidate: %w", err))
-		return
-	}
+		consPrompt := buildConsolidatePrompt(consSkills.Render(), s.runID, specMD, answers, consolidatedDiff, lastGate1, lastReview, execOrder, workDirs)
+		consolidation, _, err = agents.RunJSON(
+			s.ctx,
+			s.engine.deps.Runner,
+			agents.Request{
+				Prompt:  consPrompt,
+				Role:    s.roleForPhase("consolidate", agents.RoleOrchestrator),
+				Mode:    agents.ModeReadOnly,
+				WorkDir: firstValue(workDirs),
+				Timeout: s.timeoutForPhase("consolidate"),
+			},
+			func(c *contracts.ConsolidationReport) error { return c.Validate() },
+			agents.JSONRunOptions{
+				MaxRepairRetries: cfg.Guardrails.MaxJSONRepairRetries,
+				OnEvent:          s.streamForwarder("consolidate", ""),
+			},
+		)
+		if err != nil {
+			s.finish(s.errorOrCancelledState(err), nil, fmt.Errorf("consolidate: %w", err))
+			return
+		}
 
-	if err := st.WriteJSONArtifact(s.runID, "08-consolidation.json", consolidation); err != nil {
-		s.finish(store.StateError, nil, fmt.Errorf("write 08-consolidation.json: %w", err))
-		return
-	}
-	s.emit(Event{Type: EventArtifactWritten, Phase: "consolidate", Artifact: "08-consolidation.json"})
-	s.emit(Event{Type: EventConsolidationResult, Phase: "consolidate", Consolidation: consolidation})
+		if err := st.WriteJSONArtifact(s.runID, "08-consolidation.json", consolidation); err != nil {
+			s.finish(store.StateError, nil, fmt.Errorf("write 08-consolidation.json: %w", err))
+			return
+		}
+		s.emit(Event{Type: EventArtifactWritten, Phase: "consolidate", Artifact: "08-consolidation.json"})
+		s.emit(Event{Type: EventConsolidationResult, Phase: "consolidate", Consolidation: consolidation})
 
-	if err := ApplyConsolidation(consolidation, specMD, workDirs); err != nil {
-		s.finish(store.StateError, nil, fmt.Errorf("apply consolidation: %w", err))
-		return
-	}
+		if err := ApplyConsolidation(consolidation, specMD, workDirs); err != nil {
+			s.finish(store.StateError, nil, fmt.Errorf("apply consolidation: %w", err))
+			return
+		}
 
-	// Deterministic Budget Guard (max_compaction_passes <= 1).
-	if err := s.runBudgetGuard(consSkills.Render(), execOrder, workDirs); err != nil {
-		s.finish(s.errorOrCancelledState(err), nil, fmt.Errorf("budget guard compaction: %w", err))
-		return
+		// Deterministic Budget Guard (max_compaction_passes <= 1).
+		if err := s.runBudgetGuard(consSkills.Render(), execOrder, workDirs); err != nil {
+			s.finish(s.errorOrCancelledState(err), nil, fmt.Errorf("budget guard compaction: %w", err))
+			return
+		}
 	}
 
 	// =========================================================================
@@ -724,6 +978,24 @@ func (s *RunSession) prepareWorktrees(execOrder []string) (map[string]string, er
 		}
 
 		wtPath := filepath.Join(baseDir, s.runID, projID)
+		if s.resuming && isExistingGitWorktree(wtPath) {
+			s.emit(Event{
+				Type:    EventLog,
+				Phase:   "execute",
+				Project: projID,
+				Message: fmt.Sprintf("Resuming: reusing existing worktree for @%s (%s)", projID, wtPath),
+			})
+			workDirs[projID] = wtPath
+			s.mu.Lock()
+			s.worktrees[projID] = wtPath
+			s.mu.Unlock()
+			continue
+		}
+		if s.resuming {
+			if _, statErr := os.Stat(wtPath); statErr == nil {
+				_ = os.RemoveAll(wtPath)
+			}
+		}
 		if err := gitops.CreateWorktree(s.ctx, repoDir, wtPath, projCfg.DefaultBranch); err != nil {
 			return nil, fmt.Errorf("create worktree for @%s: %w", projID, err)
 		}
@@ -734,6 +1006,39 @@ func (s *RunSession) prepareWorktrees(execOrder []string) (map[string]string, er
 	}
 
 	return workDirs, nil
+}
+
+func isExistingGitWorktree(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(dir, ".git"))
+	return err == nil
+}
+
+func (s *RunSession) hasExecutionStarted(spec *contracts.Spec) bool {
+	st := s.engine.deps.Store
+	for _, artifact := range []string{"06-execution.log", "06-gate1.json", "07-review.json", "08-consolidation.json"} {
+		if _, err := st.ReadArtifact(s.runID, artifact); err == nil {
+			return true
+		}
+	}
+	cfg := s.engine.deps.Config
+	if cfg.Guardrails.UseGitWorktree && spec != nil {
+		rawBase := strings.TrimSpace(cfg.Guardrails.WorktreeBaseDir)
+		if rawBase == "" {
+			rawBase = filepath.Join(s.engine.deps.HomeDir, "worktrees")
+		}
+		if baseDir, err := config.ExpandPath(rawBase); err == nil {
+			for _, projID := range spec.ExecutionOrder {
+				if isExistingGitWorktree(filepath.Join(baseDir, s.runID, projID)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string, workDirs map[string]string) (*contracts.Gate1Report, error) {
@@ -1058,7 +1363,7 @@ func buildSpecPrompt(skillsMD, runID, contextMD, discoveryMD string, questions *
 	return b.String()
 }
 
-func buildExecutePrompt(skillsMD, specMD string, plan contracts.ProjectChangePlan, isFixPass bool, gate1 *contracts.Gate1Report, review *contracts.ReviewReport) string {
+func buildExecutePrompt(skillsMD, specMD string, plan contracts.ProjectChangePlan, isFixPass bool, isResumeDirty bool, gate1 *contracts.Gate1Report, review *contracts.ReviewReport) string {
 	var b strings.Builder
 	b.WriteString(skillsMD)
 	b.WriteString("\n\n---\n\n# 05-spec.md\n\n")
@@ -1066,6 +1371,9 @@ func buildExecutePrompt(skillsMD, specMD string, plan contracts.ProjectChangePla
 	fmt.Fprintf(&b, "\n\n---\n\n# TARGET PROJECT: `@%s`\n\nAllowed files in ChangePlan:\n", plan.Project)
 	for _, f := range plan.Files {
 		fmt.Fprintf(&b, "- `%s` `%s` — %s\n", f.Action, f.Path, f.Intent)
+	}
+	if isResumeDirty && !isFixPass {
+		b.WriteString("\n\n---\n\n# MODE: RESUME\nThis worktree already contains partial or completed changes from an earlier interrupted execution pass. Inspect `git status` and existing files first, preserve valid completed work, finish any remaining ChangePlan items, and run all verification commands.\n")
 	}
 	if isFixPass {
 		b.WriteString("\n\n---\n\n# MODE: FIX_PASS (1/1)\nFix ONLY the Gate 1 failures and Blind Critic blocker/major defects below:\n")

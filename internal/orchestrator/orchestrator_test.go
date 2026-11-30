@@ -688,3 +688,102 @@ func TestInitRepoCreatesBaselineAndPreservesExisting(t *testing.T) {
 		t.Fatalf("expected AGENTS.md to be created: %v", err)
 	}
 }
+
+func TestFSMResumeAfterExecuteTimeoutReusesWorktreeAndArtifacts(t *testing.T) {
+	runID := newRunIDBox()
+	var sawResumePrompt bool
+	var sawExistingPartialEdit bool
+	resumedCalls := 0
+
+	runner := &fakeRunner{}
+	runner.handler = func(idx int, req agents.Request) (string, error) {
+		switch idx {
+		case 0: // Initial Discovery
+			return wrapJSON(t, "## Discovery\nMapped @demo.", contracts.QuestionsReport{
+				SchemaVersion:    1,
+				RunID:            runID.Get(),
+				Status:           "ready_for_spec",
+				AffectedProjects: []string{"demo"},
+				Questions:        []contracts.Question{},
+			}), nil
+		case 1: // Initial Spec
+			return wrapJSON(t, "", sampleSpec(runID.Get())), nil
+		case 2: // Initial Execute writes partial code then times out
+			_ = os.WriteFile(filepath.Join(req.WorkDir, "app.go"), []byte("package app\n\nfunc Hello() string { return \"partial\" }\n"), 0o644)
+			return "", fmt.Errorf("agent timed out: %w", context.DeadlineExceeded)
+		case 3: // Resumed Execute — must skip Discovery/Spec and reuse dirty worktree!
+			resumedCalls++
+			if strings.Contains(req.Prompt, "# MODE: RESUME") {
+				sawResumePrompt = true
+			}
+			if data, err := os.ReadFile(filepath.Join(req.WorkDir, "app.go")); err == nil && strings.Contains(string(data), "partial") {
+				sawExistingPartialEdit = true
+			}
+			_ = os.WriteFile(filepath.Join(req.WorkDir, "app.go"), []byte("package app\n\nfunc Hello() string { return \"v2\" }\n"), 0o644)
+			return "completed resumed execute", nil
+		case 4: // Blind Critic
+			resumedCalls++
+			return wrapJSON(t, "", contracts.ReviewReport{SchemaVersion: 1, Pass: 1, Verdict: "approve"}), nil
+		case 5: // Consolidate
+			resumedCalls++
+			return wrapJSON(t, "", contracts.ConsolidationReport{
+				SchemaVersion: 1,
+				RunID:         runID.Get(),
+				AsBuiltSpecs: []contracts.AsBuiltSpec{
+					{
+						Project:    "demo",
+						Filename:   ".koda/specs/" + runID.Get() + ".md",
+						IndexEntry: "| 2026-11-30 | " + runID.Get() + " | Resumed run | app.go | spec.md |",
+					},
+				},
+			}), nil
+		default:
+			return "", fmt.Errorf("unexpected runner call %d (Discovery/Spec should not re-run on resume)", idx)
+		}
+	}
+
+	eng, st, _, _ := setupTestEnv(t, runner, &fakeCheckRunner{})
+	sess1, err := eng.Start(context.Background(), StartOptions{Prompt: "@demo resume after timeout"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	runID.Set(sess1.RunID())
+
+	for ev := range sess1.Events() {
+		if ev.Type == EventAwaitingHuman && ev.State == store.StateAwaitingSpecApproval {
+			_ = sess1.SubmitSpecDecision(SpecDecision{Action: "approve"})
+		}
+	}
+	res1 := <-sess1.Done()
+	if res1.FinalState != store.StateError || res1.Err == nil {
+		t.Fatalf("expected ERROR after simulated timeout, got state=%s err=%v", res1.FinalState, res1.Err)
+	}
+
+	// Resume the failed run
+	sess2, err := eng.Resume(context.Background(), ResumeOptions{RunID: runID.Get()})
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	for ev := range sess2.Events() {
+		if ev.Type == EventAwaitingHuman && ev.State == store.StateAwaitingDeliveryApproval {
+			_ = sess2.SubmitDeliveryDecision(DeliveryDecision{Strategy: "commit_only"})
+		}
+	}
+	res2 := <-sess2.Done()
+	if res2.Err != nil || res2.FinalState != store.StateDone {
+		t.Fatalf("expected resumed run to reach DONE, got state=%s err=%v", res2.FinalState, res2.Err)
+	}
+	if !sawResumePrompt {
+		t.Fatal("expected resumed Execute prompt to contain '# MODE: RESUME'")
+	}
+	if !sawExistingPartialEdit {
+		t.Fatal("expected resumed Execute to reuse existing dirty worktree with partial edit")
+	}
+	if resumedCalls != 3 {
+		t.Fatalf("expected exactly 3 LLM calls on resume (Execute + Critic + Consolidate), got %d", resumedCalls)
+	}
+	meta, err := st.LoadMeta(runID.Get())
+	if err != nil || meta.State != store.StateDone || meta.Error != "" {
+		t.Fatalf("expected clean DONE meta after resume, got meta=%+v err=%v", meta, err)
+	}
+}

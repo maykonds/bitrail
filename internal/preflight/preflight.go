@@ -35,6 +35,7 @@ var (
 		"node_modules": {},
 		".idea":        {},
 		".vscode":      {},
+		".dart_tool":   {},
 	}
 )
 

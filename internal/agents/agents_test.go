@@ -43,6 +43,17 @@ func TestHelperProcess(t *testing.T) {
 		fmt.Println(`{"type":"thread.started"}`)
 		fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"Codex reply line"}}`)
 
+	case "agy-json":
+		fmt.Println(`{"event":"init","conversation_id":"conv-1","init":{"model":"gemini-4-neon-medium"}}`)
+		fmt.Println(`{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}`)
+		fmt.Println(`{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"read_file"}}`)
+		fmt.Println(`{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hello "}}`)
+		fmt.Println(`{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"AGY"}}`)
+		fmt.Println(`{"event":"result","result":{"conversation_id":"conv-1","status":"SUCCESS","response":"Hello AGY"}}`)
+
+	case "empty-with-stderr":
+		fmt.Fprintln(os.Stderr, "permission denied in headless mode")
+
 	case "plain":
 		fmt.Println("Plain line 1")
 		fmt.Println("Plain line 2")
@@ -168,13 +179,13 @@ func TestBuildArgsAllAdapters(t *testing.T) {
 		t.Fatalf("agy BuildArgs: %v", err)
 	}
 	wantAgy := []string{
-		"-p", "--stream-json",
-		"--model", "hydrogen",
-		"--apply",
-		"--workspace", "/repo/a",
+		"--input-format", "text", "--output-format", "stream-json",
+		"--model", "gemini-4-hydrogen-medium",
+		"--mode", "accept-edits", "--dangerously-skip-permissions",
+		"--add-dir", "/repo/a",
 	}
-	if model != "hydrogen" || !reflect.DeepEqual(args, wantAgy) {
-		t.Fatalf("agy args=%v model=%q, want args=%v model=hydrogen", args, model, wantAgy)
+	if model != "gemini-4-hydrogen-medium" || !reflect.DeepEqual(args, wantAgy) {
+		t.Fatalf("agy args=%v model=%q, want args=%v model=gemini-4-hydrogen-medium", args, model, wantAgy)
 	}
 
 	// Codex default mode (must default to read_only for safety)
@@ -238,7 +249,29 @@ func TestStreamingJSONAndPlainFallback(t *testing.T) {
 		t.Fatalf("codex-json unexpected result: output=%q err=%v", res.Output, res.Err)
 	}
 
-	// 3. Plain-text fallback
+	// 3. Agy stream-json (event-based envelope)
+	evCh, resCh = r.Run(context.Background(), Request{
+		Prompt: "hi",
+		Env:    fakeEnv("agy-json"),
+	})
+	var sawAgyTool string
+	for ev := range evCh {
+		if ev.Type == EventTool {
+			sawAgyTool = ev.Text
+		}
+	}
+	res = <-resCh
+	if res.Err != nil {
+		t.Fatalf("agy-json err: %v", res.Err)
+	}
+	if res.Output != "Hello AGY" {
+		t.Fatalf("expected non-duplicated agy output 'Hello AGY', got %q", res.Output)
+	}
+	if sawAgyTool != "read_file" {
+		t.Fatalf("expected tool_name 'read_file' from agy-json stream, got %q", sawAgyTool)
+	}
+
+	// 4. Plain-text fallback
 	evCh, resCh = r.Run(context.Background(), Request{
 		Prompt: "hi",
 		Env:    fakeEnv("plain"),
@@ -374,6 +407,22 @@ func TestRunJSONRepairRetryAndCap(t *testing.T) {
 	countBytes, _ = os.ReadFile(counterFail)
 	if strings.TrimSpace(string(countBytes)) != "3" {
 		t.Fatalf("expected hard cap of 3 total calls (1 + max 2 repairs), got %s", strings.TrimSpace(string(countBytes)))
+	}
+
+	// 3. Empty stdout with stderr -> fail fast with stderr reason instead of burning repair retries.
+	_, _, err = RunJSON(
+		context.Background(),
+		r,
+		Request{
+			Prompt: "initial prompt",
+			Mode:   ModeReadOnly,
+			Env:    fakeEnv("empty-with-stderr"),
+		},
+		(*contracts.QuestionsReport).Validate,
+		JSONRunOptions{MaxRepairRetries: 2},
+	)
+	if err == nil || !strings.Contains(err.Error(), "permission denied in headless mode") {
+		t.Fatalf("expected fast-fail with stderr message, got: %v", err)
 	}
 }
 

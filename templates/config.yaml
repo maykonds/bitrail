@@ -19,7 +19,7 @@ guardrails:
   phase_timeout_seconds:
     discovery: 180
     spec: 240
-    execute: 480
+    execute: 1200
     critic: 180
     consolidate: 180
     init_repo: 240
@@ -56,14 +56,14 @@ agents:
     enabled: true
     binary: "agy"
     models:
-      orchestrator: "neon"
-      executor: "hydrogen"
-    headless_args: ["-p", "--stream-json"]
+      orchestrator: "gemini-4-neon-medium"
+      executor: "gemini-4-hydrogen-medium"
+    headless_args: ["--input-format", "text", "--output-format", "stream-json"]
     model_flag: "--model"
-    add_dir_flag: "--workspace"
+    add_dir_flag: "--add-dir"
     modes:
-      read_only: ["--read-only"]
-      execute: ["--apply"]
+      read_only: ["--mode", "plan", "--dangerously-skip-permissions"]
+      execute: ["--mode", "accept-edits", "--dangerously-skip-permissions"]
 
   codex:
     enabled: false

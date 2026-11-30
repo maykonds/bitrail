@@ -43,6 +43,8 @@ func run(args []string) error {
 		return runPreflight(args[1:])
 	case "run":
 		return runHeadless(args[1:])
+	case "resume":
+		return runResume(args[1:])
 	case "init-repo":
 		return runInitRepo(args[1:])
 	case "-h", "--help", "help":
@@ -52,7 +54,7 @@ func run(args []string) error {
 		if strings.HasPrefix(args[0], "-") {
 			return runTUI(args)
 		}
-		return fmt.Errorf("unknown subcommand %q (available: tui, init, preflight, run, init-repo)", args[0])
+		return fmt.Errorf("unknown subcommand %q (available: tui, init, preflight, run, resume, init-repo)", args[0])
 	}
 }
 
@@ -72,6 +74,9 @@ Usage:
 
   koda run [--home <dir>] [--agent <name>] [--auto-approve] [--strategy <strategy>] "<prompt with @project>"
       Run the full headless FSM (Phases 1-8): Pre-flight -> Discovery -> Spec -> Execute -> Dual Gate -> Consolidate -> Delivery.
+
+  koda resume [--home <dir>] [--agent <name>] [--auto-approve] [--strategy <strategy>] <run_id>
+      Resume an interrupted, failed, cancelled, or escalated run from its last saved artifacts and worktree.
 
   koda init-repo [--home <dir>] [--agent <name>] [--force] <project>
       Analyze an existing registered project in read-only mode and generate AGENTS.md + .koda/ baseline.`)
@@ -276,6 +281,80 @@ func runHeadless(args []string) error {
 	}
 
 	fmt.Printf("KODA Run started: %s (agent=%s)\n", sess.RunID(), agentName)
+	return driveHeadlessSession(sess, st, cfg, *autoApprove, *strategyFlag)
+}
+
+func runResume(args []string) error {
+	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
+	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	agentFlag := fs.String("agent", "", "override active_agent from config.yaml")
+	autoApprove := fs.Bool("auto-approve", false, "automatically accept defaults/approvals at human checkpoints")
+	strategyFlag := fs.String("strategy", "", "delivery strategy override (commit_push_pr, commit_push, commit_only, discard)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	runID := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if runID == "" {
+		return fmt.Errorf("run_id is required, e.g. koda resume 2026-11-30_01-my-demand")
+	}
+
+	homeDir, err := resolveHome(*homeFlag)
+	if err != nil {
+		return err
+	}
+
+	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
+	if err != nil {
+		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+	}
+	pf, err := config.LoadProjects(filepath.Join(homeDir, "projects.yaml"))
+	if err != nil {
+		return fmt.Errorf("load projects: %w", err)
+	}
+
+	agentName := strings.TrimSpace(*agentFlag)
+	if agentName == "" {
+		agentName = cfg.ActiveAgent
+	}
+	agCfg, ok := cfg.Agents[agentName]
+	if !ok {
+		return fmt.Errorf("agent %q not found in config.yaml", agentName)
+	}
+	runner, err := agents.NewRunner(agentName, agCfg)
+	if err != nil {
+		return err
+	}
+
+	st := store.New(homeDir)
+	engine, err := orchestrator.NewEngine(orchestrator.Dependencies{
+		Config:       cfg,
+		ProjectsFile: pf,
+		Store:        st,
+		HomeDir:      homeDir,
+		SkillsDir:    filepath.Join(homeDir, "skills"),
+		Runner:       runner,
+	})
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	sess, err := engine.Resume(ctx, orchestrator.ResumeOptions{
+		RunID:         runID,
+		AgentOverride: agentName,
+	})
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("KODA Run resumed: %s (agent=%s)\n", sess.RunID(), agentName)
+	return driveHeadlessSession(sess, st, cfg, *autoApprove, *strategyFlag)
+}
+
+func driveHeadlessSession(sess *orchestrator.RunSession, st *store.Store, cfg *config.Config, autoApprove bool, strategyFlag string) error {
 	reader := bufio.NewReader(os.Stdin)
 
 	for ev := range sess.Events() {
@@ -301,7 +380,7 @@ func runHeadless(args []string) error {
 					ev.Review.Pass, ev.Review.Verdict, len(ev.Review.Defects))
 			}
 		case orchestrator.EventAwaitingHuman:
-			if err := handleHumanCheckpoint(sess, st, ev, reader, *autoApprove, *strategyFlag, cfg.Delivery.DefaultStrategy); err != nil {
+			if err := handleHumanCheckpoint(sess, st, ev, reader, autoApprove, strategyFlag, cfg.Delivery.DefaultStrategy); err != nil {
 				sess.Cancel()
 				return err
 			}

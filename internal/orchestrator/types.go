@@ -158,6 +158,12 @@ type StartOptions struct {
 	AgentOverride string
 }
 
+// ResumeOptions configures resuming an existing non-DONE run from its last persisted artifacts.
+type ResumeOptions struct {
+	RunID         string
+	AgentOverride string
+}
+
 // Result is delivered on RunSession.Done() once the FSM reaches a terminal state.
 type Result struct {
 	RunID      string

@@ -62,6 +62,10 @@ func parseStreamLine(line string) (ev StreamEvent, delta string, finalText strin
 		return StreamEvent{Timestamp: now, Type: EventText, Text: line, Raw: line}, line + "\n", ""
 	}
 
+	if agyEvent, ok := obj["event"].(string); ok && agyEvent != "" {
+		return parseAgyStreamEvent(now, line, agyEvent, obj)
+	}
+
 	evType, hasType := obj["type"].(string)
 	if !hasType || evType == "" {
 		// Not a stream-json protocol envelope (e.g. raw JSON contract payload): preserve as plain text.
@@ -128,6 +132,43 @@ func parseStreamLine(line string) (ev StreamEvent, delta string, finalText strin
 	}
 
 	return StreamEvent{Timestamp: now, Type: EventRaw, Raw: line}, "", ""
+}
+
+func parseAgyStreamEvent(now time.Time, line, agyEvent string, obj map[string]any) (StreamEvent, string, string) {
+	switch agyEvent {
+	case "init":
+		return StreamEvent{Timestamp: now, Type: EventSystem, Text: "init", Raw: line}, "", ""
+
+	case "step_update":
+		if su, ok := obj["step_update"].(map[string]any); ok {
+			if td, ok := su["text_delta"].(string); ok && td != "" {
+				return StreamEvent{Timestamp: now, Type: EventText, Text: td, Raw: line}, td, ""
+			}
+			stepType, _ := su["step_type"].(string)
+			if stepType != "" && stepType != "user_input" && stepType != "agent_response" {
+				label := stepType
+				if toolName, _ := su["tool_name"].(string); toolName != "" {
+					label = toolName
+				}
+				return StreamEvent{Timestamp: now, Type: EventTool, Text: label, Raw: line}, "", ""
+			}
+			return StreamEvent{Timestamp: now, Type: EventSystem, Text: stepType, Raw: line}, "", ""
+		}
+
+	case "result":
+		if res, ok := obj["result"].(map[string]any); ok {
+			if status, _ := res["status"].(string); status == "ERROR" {
+				if errMsg, _ := res["error"].(string); errMsg != "" {
+					return StreamEvent{Timestamp: now, Type: EventStderr, Text: errMsg, Raw: line}, "", ""
+				}
+			}
+			if resp, ok := res["response"].(string); ok && resp != "" {
+				return StreamEvent{Timestamp: now, Type: EventSystem, Text: resp, Raw: line}, "", resp
+			}
+		}
+		return StreamEvent{Timestamp: now, Type: EventSystem, Text: "result", Raw: line}, "", ""
+	}
+	return StreamEvent{Timestamp: now, Type: EventSystem, Text: agyEvent, Raw: line}, "", ""
 }
 
 func extractContentArrayText(raw any) string {

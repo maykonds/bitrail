@@ -24,6 +24,15 @@ func TestExtractJSONMarkersAndFallback(t *testing.T) {
 		t.Fatalf("expected last fenced JSON block, got %s", string(got))
 	}
 
+	fencedInsideMarkers := "Resumo\n<<<KODA_JSON_START>>>\n```json\n{\"schema_version\":1,\"wrapped\":true}\n```\n<<<KODA_JSON_END>>>"
+	got, err = ExtractJSON(fencedInsideMarkers)
+	if err != nil {
+		t.Fatalf("ExtractJSON fenced inside markers: %v", err)
+	}
+	if string(got) != `{"schema_version":1,"wrapped":true}` {
+		t.Fatalf("unexpected extracted fenced marker payload: %s", string(got))
+	}
+
 	badMarked := "<<<KODA_JSON_START>>>\n{broken json\n<<<KODA_JSON_END>>>"
 	if _, err := ExtractJSON(badMarked); err == nil {
 		t.Fatal("expected error for invalid JSON inside markers")

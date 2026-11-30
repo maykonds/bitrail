@@ -43,6 +43,7 @@ type RunMeta struct {
 	OrchestratorModel string    `json:"orchestrator_model,omitempty"`
 	ExecutorModel     string    `json:"executor_model,omitempty"`
 	Projects          []string  `json:"projects"`
+	Error             string    `json:"error,omitempty"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }

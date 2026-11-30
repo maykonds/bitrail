@@ -28,6 +28,12 @@ func ExtractJSON(raw string) ([]byte, error) {
 	if candidate, ok := extractLastMarkerBlock(raw); ok {
 		trimmed := bytes.TrimSpace([]byte(candidate))
 		if !json.Valid(trimmed) {
+			if matches := fencedBlockRe.FindSubmatch(trimmed); len(matches) == 2 {
+				unwrapped := bytes.TrimSpace(matches[1])
+				if json.Valid(unwrapped) {
+					return unwrapped, nil
+				}
+			}
 			return trimmed, fmt.Errorf("invalid JSON between KODA markers")
 		}
 		return trimmed, nil
