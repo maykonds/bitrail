@@ -11,11 +11,11 @@ type KeyHint struct {
 // GlobalKeyHints returns the primary footer shortcuts (Atelier Noir).
 func GlobalKeyHints() []KeyHint {
 	return []KeyHint{
-		{Key: "n", Desc: "Nova Demanda"},
-		{Key: "Ctrl+K", Desc: "Comandos"},
+		{Key: "n", Desc: "Nova"},
+		{Key: "^K", Desc: "Comandos"},
 		{Key: "r", Desc: "Retomar"},
-		{Key: "1/2/3/4", Desc: "Painel"},
-		{Key: "[/]", Desc: "Abas"},
+		{Key: "1-4", Desc: "Painéis"},
+		{Key: "[ ]", Desc: "Abas"},
 		{Key: "b", Desc: "Zoom"},
 		{Key: "?", Desc: "Ajuda"},
 		{Key: "Ctrl+C", Desc: "Sair"},
@@ -29,8 +29,8 @@ func ProjectKeyHints() []KeyHint {
 		{Key: "e", Desc: "Editar"},
 		{Key: "d", Desc: "Excluir"},
 		{Key: "Enter", Desc: "Nova Demanda"},
-		{Key: "Ctrl+K", Desc: "Comandos"},
-		{Key: "1/2/3/4", Desc: "Painel"},
+		{Key: "^K", Desc: "Comandos"},
+		{Key: "1-4", Desc: "Painéis"},
 		{Key: "?", Desc: "Ajuda"},
 		{Key: "Ctrl+C", Desc: "Sair"},
 	}

@@ -26,6 +26,9 @@ const (
 	TabDiffPR
 )
 
+// rightTabShortLabels are used when the pane is too narrow for the full tab labels.
+var rightTabShortLabels = []string{"Resumo", "Perg.", "Spec", "Logs", "Diff"}
+
 var rightTabLabels = []string{
 	"Resumo",
 	"Perguntas",
@@ -96,6 +99,11 @@ type RightPane struct {
 	ActivityBannerText string
 	// CanResume indicates that the currently selected demand can be resumed (no active session, state != DONE).
 	CanResume bool
+	// Welcome feeds the empty-state onboarding dashboard (no demand selected).
+	Welcome WelcomeInfo
+	// PipelineLine is the pre-rendered FSM track shown under the tabs (set by the app per render).
+	PipelineLine string
+	lastFocused  bool
 
 	// Interactive state for AWAITING_ANSWERS
 	QuestionsActive   bool
@@ -125,6 +133,7 @@ func NewRightPane() *RightPane {
 	rev := textinput.New()
 	rev.Placeholder = "Descreva os ajustes desejados na Spec..."
 	rev.CharLimit = 500
+	styleInputOnBG(&rev)
 	return &RightPane{
 		ActiveTab:     TabSummary,
 		Viewport:      vp,
@@ -249,6 +258,7 @@ func (p *RightPane) InitQuestionsForm(qr *contracts.QuestionsReport) {
 	p.QuestionsActive = true
 	for _, q := range qr.Questions {
 		ti := textinput.New()
+		styleInputOnBG(&ti)
 		ti.CharLimit = 400
 		ti.Width = maxInt(20, p.Viewport.Width-10)
 		if q.Type == "free_text" {
@@ -610,19 +620,18 @@ func (p *RightPane) confirmedCount() int {
 	return n
 }
 
-// TabAtX maps an X offset relative to the inner left edge of the right pane tab bar to a RightTab.
+// TabAtX maps an X offset relative to the first tab cell (pane x + 2, inside "╭─") to a RightTab.
 func (p *RightPane) TabAtX(theme Theme, relX int) (RightTab, bool) {
 	if relX < 0 {
 		return TabSummary, false
 	}
 	x := 0
-	for i, lbl := range rightTabLabels {
-		rendered := p.renderSingleTab(theme, RightTab(i), lbl)
-		w := lipgloss.Width(rendered)
+	for i, seg := range p.tabSegments(p.lastFocused) {
+		w := lipgloss.Width(seg)
 		if relX >= x && relX < x+w {
 			return RightTab(i), true
 		}
-		x += w
+		x += w + 1 // "─" separator
 	}
 	return TabSummary, false
 }
@@ -640,19 +649,43 @@ func (p *RightPane) tabHasAlert(tab RightTab) bool {
 	}
 }
 
-func (p *RightPane) renderSingleTab(theme Theme, tab RightTab, base string) string {
-	label := base
-	if p.tabHasAlert(tab) {
-		label = base + " " + theme.TabDot.Render("●")
+// tabSegments renders each tab as embedded in the pane's top border: the active tab is a solid chip,
+// inactive tabs are muted labels; tabs awaiting a human checkpoint carry a ● marker.
+func (p *RightPane) tabSegments(focused bool) []string {
+	segs := p.buildTabSegments(rightTabLabels, focused)
+	total := len(segs) - 1 // "─" separators
+	for _, sg := range segs {
+		total += lipgloss.Width(sg)
 	}
-	padX := 2
-	if p.Width > 0 && p.Width < 70 {
-		padX = 1
+	if p.Width > 0 && total+3 > p.Width { // "╭─" + "╮"
+		segs = p.buildTabSegments(rightTabShortLabels, focused)
 	}
-	if tab == p.ActiveTab {
-		return theme.TabActive.Padding(0, padX).Render(label)
+	return segs
+}
+
+func (p *RightPane) buildTabSegments(labels []string, focused bool) []string {
+	activeBG := ColorSubtext
+	if focused {
+		activeBG = ColorAccent
 	}
-	return theme.TabInactive.Padding(0, padX).Render(label)
+	segs := make([]string, len(labels))
+	for i, lbl := range labels {
+		alert := p.tabHasAlert(RightTab(i))
+		if RightTab(i) == p.ActiveTab {
+			t := " " + lbl + " "
+			if alert {
+				t = " " + lbl + " ● "
+			}
+			segs[i] = StyleOnBG(ColorDarkText, activeBG, true).Render(t)
+			continue
+		}
+		seg := StyleOnBG(ColorMuted, ColorBG, false).Render(" " + lbl)
+		if alert {
+			seg += StyleOnBG(ColorWarn, ColorBG, true).Render(" ●")
+		}
+		segs[i] = seg + StyleOnBG(ColorBG, ColorBG, false).Render(" ")
+	}
+	return segs
 }
 
 // RefreshViewport rebuilds the content for scrollable tabs (Summary, Questions read-only, Spec, Logs, Diff&PR).
@@ -674,165 +707,135 @@ func (p *RightPane) RefreshViewport() {
 	}
 }
 
-// View renders the complete Atelier Noir detail panel with continuous underline tabs,
-// status/checkpoint banner, accurately sized scrollable viewport, and contextual action bar.
-func (p *RightPane) View(theme Theme, width, height int, focused bool) string {
-	p.Theme = theme
-	innerW := maxInt(20, width-4)
-	innerH := maxInt(4, height)
+// statusSpec describes the contextual status/checkpoint row pinned to the bottom of the detail pane.
+type statusSpec struct {
+	text   string
+	fg, bg lipgloss.Color
+	hints  [][2]string
+	input  string // optional inline input row (spec revision feedback)
+}
 
-	// 1. Continuous underline tab bar (zero broken gaps between tab underlines)
-	tabs := make([]string, len(rightTabLabels))
-	for i, lbl := range rightTabLabels {
-		tabs[i] = p.renderSingleTab(theme, RightTab(i), lbl)
+func (p *RightPane) currentStatus() *statusSpec {
+	warn := func(text string, hints ...[2]string) *statusSpec {
+		return &statusSpec{text: text, fg: ColorWarn, bg: ColorWarnSoft, hints: hints}
 	}
-	tabRow := lipgloss.JoinHorizontal(lipgloss.Bottom, tabs...)
-
-	tabBarW := lipgloss.Width(tabRow)
-	if pad := innerW - tabBarW; pad > 0 {
-		hint := ""
-		if pad >= 24 {
-			hint = StyleOnBG(ColorMuted, ColorBG, false).Render("[ / ] abas · [b] zoom")
-		}
-		filler := lipgloss.NewStyle().
-			Background(ColorBG).
-			Border(lipgloss.NormalBorder(), false, false, true, false).
-			BorderForeground(ColorHairline).
-			BorderBackground(ColorBG).
-			Width(pad).
-			Align(lipgloss.Right).
-			Render(hint)
-		tabRow = lipgloss.JoinHorizontal(lipgloss.Bottom, tabRow, filler)
-	}
-
-	// 2. Contextual live activity or checkpoint banner
-	var banner string
-	if p.ActivityBannerText != "" {
-		banner = theme.ActivityBanner.Width(innerW).Render(Truncate(p.ActivityBannerText, maxInt(10, innerW-2)))
-	} else if p.ActiveTab == TabQuestions && p.QuestionsActive && len(p.Drafts) > 0 {
-		if p.pendingSubmitWarn != "" {
-			banner = theme.WarnBanner.Width(innerW).Render(Truncate("⚠ "+p.pendingSubmitWarn, maxInt(10, innerW-2)))
-		} else if p.confirmedCount() == len(p.Drafts) {
-			banner = theme.CheckpointBanner.Width(innerW).Render(
-				Truncate(fmt.Sprintf("✓ %d/%d perguntas confirmadas — pressione [Ctrl+S] para enviar e gerar a Spec", len(p.Drafts), len(p.Drafts)), maxInt(10, innerW-2)),
-			)
-		} else {
-			banner = theme.CheckpointBanner.Width(innerW).Render(
-				Truncate(fmt.Sprintf("▸ PERGUNTA %d/%d — Pressione [Enter] para confirmar e ir para a próxima", p.QuestionIdx+1, len(p.Drafts)), maxInt(10, innerW-2)),
-			)
-		}
-	} else if p.ActiveTab == TabSpec && p.SpecApprovalActive {
-		banner = theme.CheckpointBanner.Width(innerW).Render(
-			Truncate("▸ SPEC PRONTA — Revise abaixo e pressione [a] Aprovar, [r] Revisar ou [x] Cancelar", maxInt(10, innerW-2)),
-		)
-	} else if p.ActiveTab == TabDiffPR && p.DeliveryApprovalActive {
-		banner = theme.CheckpointBanner.Width(innerW).Render(
-			Truncate("▸ ENTREGA PRONTA — Escolha a estratégia abaixo e pressione [Enter]", maxInt(10, innerW-2)),
-		)
-	} else if p.QuestionsActive {
-		banner = theme.CheckpointBanner.Width(innerW).Render(
-			Truncate("▸ AÇÃO NECESSÁRIA — Perguntas pendentes na aba [Perguntas ●]", maxInt(10, innerW-2)),
-		)
-	} else if p.SpecApprovalActive {
-		banner = theme.CheckpointBanner.Width(innerW).Render(
-			Truncate("▸ AÇÃO NECESSÁRIA — Spec pronta para aprovação na aba [Spec ●]", maxInt(10, innerW-2)),
-		)
-	} else if p.DeliveryApprovalActive {
-		banner = theme.CheckpointBanner.Width(innerW).Render(
-			Truncate("▸ AÇÃO NECESSÁRIA — Escolha a entrega na aba [Diff & PR ●]", maxInt(10, innerW-2)),
-		)
-	} else if p.CanResume && p.ActiveTab == TabSummary && p.Artifacts.Meta != nil {
-		banner = theme.WarnBanner.Width(innerW).Render(
-			Truncate(fmt.Sprintf("↻ Demanda em estado %s — pressione [r] para retomar do último artefato salvo", p.Artifacts.Meta.State), maxInt(10, innerW-2)),
-		)
-	}
-
-	// 3. Contextual action bar with continuous ColorSurface background
-	var actionBar string
-	sp2 := StyleOnBG(ColorText, ColorSurface, false).Render("  ")
-	if p.ActiveTab == TabQuestions && p.QuestionsActive {
-		enterLabel := "Confirmar e Próxima →"
+	switch {
+	case p.ActivityBannerText != "":
+		return &statusSpec{text: p.ActivityBannerText, fg: ColorInfo, bg: ColorInfoSoft, hints: [][2]string{{"Ctrl+C", "cancelar"}}}
+	case p.ActiveTab == TabQuestions && p.QuestionsActive && len(p.Drafts) > 0:
+		enterLabel := "Confirmar e Próxima"
 		if p.QuestionIdx >= len(p.Drafts)-1 {
 			enterLabel = "Confirmar"
 		}
-		barContent := strings.Join([]string{
-			theme.FormatKeyHintOn("↑/↓", "Opção", ColorSurface),
-			theme.FormatKeyHintOn("Space", "Marcar", ColorSurface),
-			theme.FormatKeyHintOn("Enter", enterLabel, ColorSurface),
-			theme.FormatKeyHintOn("←/→", "Navegar", ColorSurface),
-			theme.FormatKeyHintOn("e", "Nota", ColorSurface),
-			theme.FormatKeyHintOn("Ctrl+S", "Enviar Todas", ColorSurface),
-		}, sp2)
-		actionBar = theme.ActionBar.Width(innerW).Render(barContent)
-	} else if p.ActiveTab == TabSpec && p.SpecApprovalActive {
-		if p.RevisingSpec {
-			barContent := StyleOnBG(ColorSubtext, ColorSurface, false).Render("Feedback de revisão: ") +
-				p.RevisionInput.View() + sp2 +
-				theme.FormatKeyHintOn("Enter", "Enviar", ColorSurface) + sp2 +
-				theme.FormatKeyHintOn("Esc", "Cancelar", ColorSurface)
-			actionBar = theme.ActionBar.Width(innerW).Render(barContent)
-		} else {
-			barContent := strings.Join([]string{
-				theme.FormatKeyHintOn("a", "Aprovar Spec", ColorSurface),
-				theme.FormatKeyHintOn("r", "Revisar com feedback", ColorSurface),
-				theme.FormatKeyHintOn("x", "Cancelar run", ColorSurface),
-			}, sp2)
-			actionBar = theme.ActionBar.Width(innerW).Render(barContent)
+		hints := [][2]string{{"↑/↓", "Opção"}, {"Space", "Marcar"}, {"Enter", enterLabel}, {"←/→", "Navegar"}, {"e", "Nota"}, {"Ctrl+S", "Enviar Todas"}}
+		switch {
+		case p.pendingSubmitWarn != "":
+			return &statusSpec{text: "⚠ " + p.pendingSubmitWarn, fg: ColorErr, bg: ColorErrSoft, hints: hints}
+		case p.confirmedCount() == len(p.Drafts):
+			return &statusSpec{text: fmt.Sprintf("✓ %d/%d PERGUNTAS CONFIRMADAS — Ctrl+S envia e gera a Spec", len(p.Drafts), len(p.Drafts)), fg: ColorOK, bg: ColorOKSoft, hints: hints}
+		default:
+			return warn(fmt.Sprintf("▸ PERGUNTA %d/%d — Enter confirma e avança", p.QuestionIdx+1, len(p.Drafts)), hints...)
 		}
-	} else if p.ActiveTab == TabDiffPR && p.DeliveryApprovalActive {
-		barContent := strings.Join([]string{
-			theme.FormatKeyHintOn("↑/↓", "Estratégia", ColorSurface),
-			theme.FormatKeyHintOn("Enter", "Executar Delivery (0 tokens)", ColorSurface),
-		}, sp2)
-		actionBar = theme.ActionBar.Width(innerW).Render(barContent)
-	} else if p.CanResume && p.ActiveTab == TabSummary {
-		actionBar = theme.ActionBar.Width(innerW).Render(
-			theme.FormatKeyHintOn("r", "Retomar Demanda (reaproveita artefatos e worktree)", ColorSurface),
-		)
+	case p.ActiveTab == TabSpec && p.SpecApprovalActive && p.RevisingSpec:
+		st := warn("▸ REVISÃO DA SPEC — descreva os ajustes", [2]string{"Enter", "Enviar"}, [2]string{"Esc", "Cancelar"})
+		st.input = paintBG(p.RevisionInput.View(), ColorBG)
+		return st
+	case p.ActiveTab == TabSpec && p.SpecApprovalActive:
+		return warn("▸ SPEC AGUARDANDO APROVAÇÃO", [2]string{"a", "Aprovar Spec"}, [2]string{"r", "Revisar com feedback"}, [2]string{"x", "Cancelar run"})
+	case p.ActiveTab == TabDiffPR && p.DeliveryApprovalActive:
+		return warn("▸ ENTREGA PRONTA — escolha a estratégia", [2]string{"↑/↓", "Estratégia"}, [2]string{"Enter", "Executar Delivery (0 tokens)"})
+	case p.QuestionsActive:
+		return warn("▸ AÇÃO NECESSÁRIA — perguntas pendentes na aba Perguntas ●")
+	case p.SpecApprovalActive:
+		return warn("▸ AÇÃO NECESSÁRIA — Spec pronta para aprovação na aba Spec ●")
+	case p.DeliveryApprovalActive:
+		return warn("▸ AÇÃO NECESSÁRIA — escolha a entrega na aba Diff & PR ●")
+	case p.CanResume && p.ActiveTab == TabSummary && p.Artifacts.Meta != nil:
+		return warn(fmt.Sprintf("↻ Demanda em %s", p.Artifacts.Meta.State), [2]string{"r", "Retomar Demanda"})
 	}
+	return nil
+}
 
-	// 4. Exact dynamic height budget for viewport (prevents overflow on all tabs)
-	usedLines := lipgloss.Height(tabRow) + 1 // +1 spacer line below tab underline
-	if banner != "" {
-		usedLines += lipgloss.Height(banner)
+// renderStatusZone renders the bottom status rows (inner-width) for the current checkpoint/activity.
+func (p *RightPane) renderStatusZone(theme Theme, innerW int) []string {
+	st := p.currentStatus()
+	if st == nil {
+		return nil
 	}
-	if actionBar != "" {
-		usedLines += lipgloss.Height(actionBar)
+	gap := StyleOnBG(st.bg, st.bg, false).Render("  ")
+	parts := make([]string, len(st.hints))
+	for i, h := range st.hints {
+		parts[i] = theme.FormatKeyHintOn(h[0], h[1], st.bg)
 	}
+	text := StyleOnBG(st.fg, st.bg, true).Render(Truncate(st.text, maxInt(8, innerW-2)))
+	hints := strings.Join(parts, gap)
 
-	var deliveryBlock string
-	if p.ActiveTab == TabDiffPR && p.DeliveryApprovalActive {
-		deliveryBlock = p.renderDeliverySelector(theme, innerW)
-		usedLines += lipgloss.Height(deliveryBlock) + 1
-	}
-
-	vpH := maxInt(3, innerH-usedLines)
-	p.Viewport.Width = innerW
-	p.Viewport.Height = vpH
-
-	// 5. Render body
-	var body string
-	if p.ActiveTab == TabQuestions && p.QuestionsActive {
-		p.Viewport.SetContent(p.renderInteractiveQuestions(theme, innerW))
-		body = p.Viewport.View()
-	} else if deliveryBlock != "" {
-		body = deliveryBlock + "\n" + p.Viewport.View()
+	var rows []string
+	if hints != "" && lipgloss.Width(text)+lipgloss.Width(hints)+4 <= innerW {
+		rows = append(rows, BoxRowLR(text, hints, innerW, st.bg))
 	} else {
-		body = p.Viewport.View()
+		rows = append(rows, BoxRow(text, innerW, st.bg))
+		for len(parts) > 0 && lipgloss.Width(strings.Join(parts, gap)) > innerW-2 {
+			parts = parts[:len(parts)-1]
+		}
+		if len(parts) > 0 {
+			rows = append(rows, BoxRow(strings.Join(parts, gap), innerW, st.bg))
+		}
+	}
+	if st.input != "" {
+		label := StyleOnBG(ColorSubtext, ColorBG, false).Render("Feedback: ")
+		rows = append(rows, BoxRow(label+st.input, innerW, ColorBG))
+	}
+	return rows
+}
+
+// View renders the detail pane (Painéis layout): a rounded box with tabs embedded in the top border,
+// the FSM pipeline line, a scrollable viewport and a contextual status row pinned to the bottom.
+func (p *RightPane) View(theme Theme, width, height int, focused bool) string {
+	p.Theme = theme
+	p.lastFocused = focused
+	p.Width = width
+	innerW := maxInt(20, width-2)
+	contentW := maxInt(18, innerW-2)
+	border := paneBorder(focused)
+
+	sep := lipgloss.NewStyle().Foreground(border).Background(ColorBG).Render("─")
+	titleLeft := strings.Join(p.tabSegments(focused), sep)
+	titleRight := ""
+	for _, hint := range []string{"[ ] abas · b zoom", "[ ]"} {
+		if lbl := BoxLabel(hint, false); lipgloss.Width(titleLeft)+lipgloss.Width(lbl)+5 <= width {
+			titleRight = lbl
+			break
+		}
 	}
 
-	spacer := StyleOnBG(ColorBG, ColorBG, false).Width(innerW).Render("")
-	sections := []string{tabRow}
-	if banner != "" {
-		sections = append(sections, banner)
-	}
-	sections = append(sections, spacer, body)
-	if actionBar != "" {
-		sections = append(sections, actionBar)
+	rows := []string{BoxRow(p.PipelineLine, innerW, ColorBG), BoxDividerRow, ""}
+	bottom := p.renderStatusZone(theme, innerW)
+
+	var deliveryRows []string
+	if p.ActiveTab == TabDiffPR && p.DeliveryApprovalActive {
+		for _, ln := range strings.Split(p.renderDeliverySelector(theme, contentW), "\n") {
+			deliveryRows = append(deliveryRows, BoxRow(ln, innerW, ColorBG))
+		}
+		deliveryRows = append(deliveryRows, "")
 	}
 
-	content := lipgloss.JoinVertical(lipgloss.Left, sections...)
-	return theme.RightFrame.Width(maxInt(22, width)).Height(innerH).Render(content)
+	vpH := maxInt(3, height-2-len(rows)-len(bottom)-len(deliveryRows))
+	p.Viewport.Width = contentW
+	p.Viewport.Height = vpH
+	if p.ActiveTab == TabQuestions && p.QuestionsActive {
+		p.Viewport.SetContent(p.renderInteractiveQuestions(theme, contentW))
+	}
+
+	rows = append(rows, deliveryRows...)
+	for _, ln := range strings.Split(p.Viewport.View(), "\n") {
+		rows = append(rows, BoxRow(ln, innerW, ColorBG))
+	}
+	for len(rows) < height-2-len(bottom) {
+		rows = append(rows, "")
+	}
+	rows = append(rows, bottom...)
+	return RenderBox(width, height, border, titleLeft, titleRight, rows)
 }
 
 func renderWrappedLinesOnBG(text string, width int, fg, bg lipgloss.Color, bold bool) string {
@@ -849,33 +852,29 @@ func (p *RightPane) renderSummaryContent(wrapW int) string {
 	t := p.Theme
 	meta := p.Artifacts.Meta
 	if meta == nil {
-		emptyBody := renderWrappedLinesOnBG(
-			"Pressione [n] para iniciar uma Nova Demanda (@projeto texto) ou [Ctrl+K] para abrir a Command Palette.",
-			maxInt(16, wrapW-6), ColorSubtext, ColorSurface, false,
-		)
-		return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorSurface, true).Render("BEM-VINDO AO KODA"), "", emptyBody, false)
+		return p.renderWelcomeDashboard(wrapW)
 	}
 
 	var blocks []string
-	cardInnerW := maxInt(14, wrapW-6)
+	cardInnerW := maxInt(14, wrapW-2)
 
 	// 1. Error / Escalation Alert Card
 	if strings.TrimSpace(meta.Error) != "" {
-		errBody := renderWrappedLinesOnBG("Erro: "+meta.Error, cardInnerW, ColorErr, ColorErrSoft, true)
+		errBody := renderWrappedLinesOnBG("Erro: "+meta.Error, cardInnerW, ColorErr, ColorCardErr, true)
 		blocks = append(blocks, t.RenderCard(
 			wrapW,
-			StyleOnBG(ColorErr, ColorErrSoft, true).Render("! ALERTA DA EXECUÇÃO"),
-			StyleOnBG(ColorErr, ColorErrSoft, false).Render(string(meta.State)),
+			StyleOnBG(ColorErr, ColorCardErr, true).Render("! ALERTA DA EXECUÇÃO"),
+			StyleOnBG(ColorErr, ColorCardErr, false).Render(string(meta.State)),
 			errBody,
 			true,
 		))
 	}
 
 	// 2. Contexto da Demanda Card
-	bg := ColorSurface
+	bg := ColorCard
 	var ctxLines []string
 	ctxLines = append(ctxLines, renderWrappedLinesOnBG(meta.Prompt, cardInnerW, ColorText, bg, true))
-	ctxLines = append(ctxLines, StyleOnBG(ColorSurface, bg, false).Width(cardInnerW).Render(""))
+	ctxLines = append(ctxLines, StyleOnBG(ColorCard, bg, false).Width(cardInnerW).Render(""))
 
 	metaRow1 := StyleOnBG(ColorMuted, bg, false).Render("Estado: ") + t.StateBadge(meta.State) +
 		StyleOnBG(ColorMuted, bg, false).Render("   Repos: ") + StyleOnBG(ColorAccent, bg, true).Render(formatProjectTags(meta.Projects))
@@ -897,8 +896,15 @@ func (p *RightPane) renderSummaryContent(wrapW int) string {
 	))
 
 	// 3. Dual Gate Scorecard & Artefatos Versionados (2-column grid on wide terminals!)
-	renderDualGateCard := func(w int) string {
-		iw := maxInt(12, w-6)
+	padRows := func(lines []string, n, iw int) []string {
+		for len(lines) < n {
+			lines = append(lines, StyleOnBG(bg, bg, false).Width(iw).Render(""))
+		}
+		return lines
+	}
+
+	renderDualGateCard := func(w, minRows int) string {
+		iw := maxInt(12, w-2)
 		var gLines []string
 
 		if p.Artifacts.Gate1 != nil {
@@ -922,7 +928,7 @@ func (p *RightPane) renderSummaryContent(wrapW int) string {
 			))
 		}
 
-		gLines = append(gLines, StyleOnBG(ColorSurface, bg, false).Width(iw).Render(""))
+		gLines = append(gLines, StyleOnBG(ColorCard, bg, false).Width(iw).Render(""))
 
 		if p.Artifacts.Review != nil {
 			r := p.Artifacts.Review
@@ -945,11 +951,12 @@ func (p *RightPane) renderSummaryContent(wrapW int) string {
 			))
 		}
 
+		gLines = padRows(gLines, minRows, iw)
 		return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render("DUAL GATE VERIFICATION"), "", strings.Join(gLines, "\n"), false)
 	}
 
-	renderArtifactsCard := func(w int) string {
-		iw := maxInt(12, w-6)
+	renderArtifactsCard := func(w, minRows int) string {
+		iw := maxInt(12, w-2)
 		artEntries := []struct {
 			name  string
 			ready bool
@@ -973,8 +980,14 @@ func (p *RightPane) renderSummaryContent(wrapW int) string {
 				}
 				return StyleOnBG(ColorDim, bg, false).Render("○ " + name)
 			}
-			rows = append(rows, alignOnBG(fmtEntry(a.name, a.ready), fmtEntry(b.name, b.ready), iw, bg))
+			const colW = 25 // fits "✓ 08-consolidation.json" + gutter
+			if iw < colW+18 {
+				rows = append(rows, alignOnBG(fmtEntry(a.name, a.ready), "", iw, bg), alignOnBG(fmtEntry(b.name, b.ready), "", iw, bg))
+				continue
+			}
+			rows = append(rows, alignOnBG(alignOnBG(fmtEntry(a.name, a.ready), "", colW, bg)+fmtEntry(b.name, b.ready), "", iw, bg))
 		}
+		rows = padRows(rows, minRows, iw)
 		return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render("ARTEFATOS VERSIONADOS"), "", strings.Join(rows, "\n"), false)
 	}
 
@@ -982,9 +995,20 @@ func (p *RightPane) renderSummaryContent(wrapW int) string {
 		leftW := (wrapW - 2) / 2
 		rightW := wrapW - 2 - leftW
 		gap := StyleOnBG(ColorBG, ColorBG, false).Render("  ")
-		blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top, renderDualGateCard(leftW), gap, renderArtifactsCard(rightW)))
+		gateRows := 3
+		if p.Artifacts.Gate1 != nil {
+			gateRows++
+		}
+		if p.Artifacts.Review != nil {
+			gateRows++
+		}
+		rows := maxInt(gateRows, 4) // artifacts grid: 4 rows (2 cols) or 8 rows on narrow cards
+		if rightW-6 < 43 {
+			rows = maxInt(gateRows, 8)
+		}
+		blocks = append(blocks, joinColumnsOnBG(renderDualGateCard(leftW, rows), renderArtifactsCard(rightW, rows), leftW, lipgloss.Width(gap)))
 	} else {
-		blocks = append(blocks, renderDualGateCard(wrapW), renderArtifactsCard(wrapW))
+		blocks = append(blocks, renderDualGateCard(wrapW, 0), renderArtifactsCard(wrapW, 0))
 	}
 
 	// 4. Delivery Card
@@ -1010,11 +1034,11 @@ func (p *RightPane) renderSummaryContent(wrapW int) string {
 	if meta.State == store.StateEscalated && len(p.Artifacts.Worktrees) > 0 {
 		var wLines []string
 		for proj, path := range p.Artifacts.Worktrees {
-			wLines = append(wLines, renderWrappedLinesOnBG(fmt.Sprintf("@%s: %s", proj, path), cardInnerW, ColorText, ColorErrSoft, false))
+			wLines = append(wLines, renderWrappedLinesOnBG(fmt.Sprintf("@%s: %s", proj, path), cardInnerW, ColorText, ColorCardErr, false))
 		}
 		blocks = append(blocks, t.RenderCard(
 			wrapW,
-			StyleOnBG(ColorErr, ColorErrSoft, true).Render("WORKTREES PRESERVADOS"),
+			StyleOnBG(ColorErr, ColorCardErr, true).Render("WORKTREES PRESERVADOS"),
 			"",
 			strings.Join(wLines, "\n"),
 			true,
@@ -1029,8 +1053,8 @@ func (p *RightPane) renderInteractiveQuestions(theme Theme, width int) string {
 		return StyleOnBG(ColorMuted, ColorBG, false).Render("Nenhuma pergunta pendente.")
 	}
 	d := p.Drafts[p.QuestionIdx]
-	bg := ColorSurface
-	cardInnerW := maxInt(16, width-6)
+	bg := ColorCard
+	cardInnerW := maxInt(16, width-2)
 
 	// Stepper pills across all questions
 	steps := make([]string, len(p.Drafts))
@@ -1061,7 +1085,7 @@ func (p *RightPane) renderInteractiveQuestions(theme Theme, width int) string {
 
 	if d.Question.Type == "free_text" {
 		bodyLines = append(bodyLines, StyleOnBG(ColorSubtext, bg, true).Render("Resposta:"))
-		bodyLines = append(bodyLines, "  "+d.CustomInput.View())
+		bodyLines = append(bodyLines, paintBG("  "+d.CustomInput.View(), ColorCard))
 	} else {
 		for idx, opt := range d.Question.Options {
 			isCursor := idx == d.OptionCursor
@@ -1104,7 +1128,7 @@ func (p *RightPane) renderInteractiveQuestions(theme Theme, width int) string {
 		}
 		bodyLines = append(bodyLines, StyleOnBG(bg, bg, false).Width(cardInnerW).Render(""))
 		bodyLines = append(bodyLines, StyleOnBG(ColorMuted, bg, false).Width(cardInnerW).Render("Nota opcional ([e] editar):"))
-		bodyLines = append(bodyLines, "  "+d.CustomInput.View())
+		bodyLines = append(bodyLines, paintBG("  "+d.CustomInput.View(), ColorCard))
 	}
 
 	qHeaderLeft := theme.PillWarn.Render(d.Question.ID) +
@@ -1119,8 +1143,8 @@ func (p *RightPane) renderInteractiveQuestions(theme Theme, width int) string {
 func (p *RightPane) renderReadOnlyQuestions(wrapW int) string {
 	t := p.Theme
 	if p.Artifacts.Questions == nil {
-		empty := renderWrappedLinesOnBG("Nenhuma pergunta gerada para esta demanda ainda.", maxInt(16, wrapW-6), ColorMuted, ColorSurface, false)
-		return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorSurface, true).Render("PERGUNTAS DE CLARIFICAÇÃO"), "", empty, false)
+		empty := renderWrappedLinesOnBG("Nenhuma pergunta gerada para esta demanda ainda.", maxInt(16, wrapW-2), ColorMuted, ColorCard, false)
+		return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorCard, true).Render("PERGUNTAS DE CLARIFICAÇÃO"), "", empty, false)
 	}
 	qr := p.Artifacts.Questions
 	ansMap := make(map[string]contracts.Answer)
@@ -1143,8 +1167,8 @@ func (p *RightPane) renderReadOnlyQuestions(wrapW int) string {
 	)
 	blocks = append(blocks, topMeta)
 
-	bg := ColorSurface
-	cardInnerW := maxInt(16, wrapW-6)
+	bg := ColorCard
+	cardInnerW := maxInt(16, wrapW-2)
 
 	for _, q := range qr.Questions {
 		ans, answered := ansMap[q.ID]
@@ -1175,8 +1199,8 @@ func (p *RightPane) renderSpecContent(wrapW int) string {
 	t := p.Theme
 	md := strings.TrimSpace(p.Artifacts.SpecMD)
 	if md == "" {
-		empty := renderWrappedLinesOnBG("Spec (05-spec.md) ainda não gerada para esta demanda.", maxInt(16, wrapW-6), ColorMuted, ColorSurface, false)
-		return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorSurface, true).Render("ESPECIFICAÇÃO CANÔNICA"), "", empty, false)
+		empty := renderWrappedLinesOnBG("Spec (05-spec.md) ainda não gerada para esta demanda.", maxInt(16, wrapW-2), ColorMuted, ColorCard, false)
+		return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorCard, true).Render("ESPECIFICAÇÃO CANÔNICA"), "", empty, false)
 	}
 	renderW := maxInt(30, p.Viewport.Width-2)
 	if md != p.lastRenderedSpecMD || renderW != p.lastRenderedWidth || p.cachedSpecRender == "" {
@@ -1191,8 +1215,8 @@ func (p *RightPane) renderSpecContent(wrapW int) string {
 
 	if p.Artifacts.Spec != nil {
 		sp := p.Artifacts.Spec
-		bg := ColorSurface
-		cardInnerW := maxInt(16, wrapW-6)
+		bg := ColorCard
+		cardInnerW := maxInt(16, wrapW-2)
 		hLeft := StyleOnBG(ColorAccent, bg, true).Render(sp.Title)
 		hRight := t.PillRun.Render(sp.CommitType) + StyleOnBG(bg, bg, false).Render(" ") + t.PillMuted.Render(sp.BranchSlug)
 		metaLine := fmt.Sprintf("Ordem de execução: %s", formatProjectTags(sp.ExecutionOrder))
@@ -1228,8 +1252,8 @@ func (p *RightPane) renderLogsContent(wrapW int) string {
 		raw.WriteString(p.Artifacts.ExecutionLog)
 	}
 	if raw.Len() == 0 {
-		empty := renderWrappedLinesOnBG("Nenhum log -p disponível para esta demanda ainda.", maxInt(16, wrapW-6), ColorMuted, ColorSurface, false)
-		return p.Theme.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorSurface, true).Render("STREAM -p"), "", empty, false)
+		empty := renderWrappedLinesOnBG("Nenhum log -p disponível para esta demanda ainda.", maxInt(16, wrapW-2), ColorMuted, ColorCard, false)
+		return p.Theme.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorCard, true).Render("STREAM -p"), "", empty, false)
 	}
 
 	header := alignOnBG(
@@ -1249,8 +1273,8 @@ func (p *RightPane) renderLogsContent(wrapW int) string {
 }
 
 func (p *RightPane) renderDeliverySelector(theme Theme, width int) string {
-	bg := ColorSurface
-	innerW := maxInt(16, width-6)
+	bg := ColorCard
+	innerW := maxInt(16, width-2)
 	var rows []string
 	for i, s := range DeliveryStrategies {
 		desc := deliveryStrategyDescriptions[s]
@@ -1274,12 +1298,12 @@ func (p *RightPane) renderDeliverySelector(theme Theme, width int) string {
 
 func (p *RightPane) renderDiffPRContent(wrapW int) string {
 	t := p.Theme
-	bg := ColorSurface
+	bg := ColorCard
 	var blocks []string
 
 	renderGate1 := func(w int) string {
 		g := p.Artifacts.Gate1
-		iw := maxInt(14, w-6)
+		iw := maxInt(14, w-2)
 		badge := t.PillOK.Render("✓ PASS")
 		if !g.Passed {
 			badge = t.PillErr.Render("✗ FAIL")
@@ -1310,7 +1334,7 @@ func (p *RightPane) renderDiffPRContent(wrapW int) string {
 
 	renderCritic := func(w int) string {
 		r := p.Artifacts.Review
-		iw := maxInt(14, w-6)
+		iw := maxInt(14, w-2)
 		badge := t.PillOK.Render("✓ APPROVE")
 		if r.Verdict != "approve" {
 			badge = t.PillErr.Render("✗ " + strings.ToUpper(r.Verdict))
@@ -1337,7 +1361,7 @@ func (p *RightPane) renderDiffPRContent(wrapW int) string {
 		leftW := (wrapW - 2) / 2
 		rightW := wrapW - 2 - leftW
 		gap := StyleOnBG(ColorBG, ColorBG, false).Render("  ")
-		blocks = append(blocks, lipgloss.JoinHorizontal(lipgloss.Top, renderGate1(leftW), gap, renderCritic(rightW)))
+		blocks = append(blocks, joinColumnsOnBG(renderGate1(leftW), renderCritic(rightW), leftW, lipgloss.Width(gap)))
 	} else {
 		if p.Artifacts.Gate1 != nil {
 			blocks = append(blocks, renderGate1(wrapW))
@@ -1349,7 +1373,7 @@ func (p *RightPane) renderDiffPRContent(wrapW int) string {
 
 	if p.Artifacts.Consolidation != nil {
 		c := p.Artifacts.Consolidation
-		iw := maxInt(14, wrapW-6)
+		iw := maxInt(14, wrapW-2)
 		body := renderWrappedLinesOnBG(
 			fmt.Sprintf("Specs As-Built: %d  ·  Atualizações de memória .koda/: %d", len(c.AsBuiltSpecs), len(c.MemoryUpdates)),
 			iw, ColorText, bg, false,
@@ -1359,7 +1383,7 @@ func (p *RightPane) renderDiffPRContent(wrapW int) string {
 
 	if p.Artifacts.Delivery != nil {
 		d := p.Artifacts.Delivery
-		iw := maxInt(14, wrapW-6)
+		iw := maxInt(14, wrapW-2)
 		var lines []string
 		for _, r := range d.Repositories {
 			lines = append(lines, StyleOnBG(ColorAccent, bg, true).Width(iw).Render("@"+r.Project))
@@ -1376,8 +1400,122 @@ func (p *RightPane) renderDiffPRContent(wrapW int) string {
 	}
 
 	if len(blocks) == 0 {
-		empty := renderWrappedLinesOnBG("Aguardando resultados de Gate 1, Blind Critic e Delivery.", maxInt(16, wrapW-6), ColorMuted, ColorSurface, false)
-		return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorSurface, true).Render("DUAL GATE & DELIVERY"), "", empty, false)
+		empty := renderWrappedLinesOnBG("Aguardando resultados de Gate 1, Blind Critic e Delivery.", maxInt(16, wrapW-2), ColorMuted, ColorCard, false)
+		return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorCard, true).Render("DUAL GATE & DELIVERY"), "", empty, false)
 	}
 	return strings.Join(blocks, "\n\n")
+}
+
+// WelcomeInfo carries workspace data for the Atelier Noir empty-state dashboard.
+type WelcomeInfo struct {
+	Projects    []ProjectItem
+	Agents      []AgentItem
+	ActiveAgent string
+}
+
+// kodaLogo is the block-letter wordmark shown on the empty state (1 cell per glyph).
+var kodaLogo = []string{"█▄▀ █▀█ █▀▄ ▄▀█", "█ █ █▄█ █▄▀ █▀█"}
+
+// renderWelcomeDashboard renders the empty-state onboarding: wordmark, intro, quick-start checklist
+// and a workspace summary line, centered on the pane background.
+func (p *RightPane) renderWelcomeDashboard(wrapW int) string {
+	bg := ColorBG
+	w := p.Welcome
+	space := func(n int) string { return StyleOnBG(bg, bg, false).Render(strings.Repeat(" ", maxInt(0, n))) }
+	line := func(s string) string { return alignOnBG(s, "", wrapW, bg) }
+	center := func(s string) string { return line(space((wrapW-lipgloss.Width(s))/2) + s) }
+	blank := line("")
+
+	out := []string{blank}
+	for _, ln := range kodaLogo {
+		out = append(out, center(StyleOnBG(ColorAccent, bg, true).Render(ln)))
+	}
+	out = append(out, center(StyleOnBG(ColorMuted, bg, false).Render("Knowledge-Oriented Dev Agent")), blank)
+	intro := "Orquestra claude · agy · codex em modo headless com fluxo spec-driven e entrega Git/PR em 0 tokens."
+	for _, ln := range strings.Split(WrapText(intro, minInt(wrapW-4, 64)), "\n") {
+		out = append(out, center(StyleOnBG(ColorSubtext, bg, false).Render(ln)))
+	}
+	out = append(out, blank)
+
+	var active *AgentItem
+	for i := range w.Agents {
+		if w.Agents[i].Name == w.ActiveAgent {
+			active = &w.Agents[i]
+		}
+	}
+
+	bw := minInt(wrapW-2, 58)
+	indent := space((wrapW - bw) / 2)
+	head := StyleOnBG(ColorMuted, bg, true).Render("PRIMEIROS PASSOS")
+	head += space(1) + StyleOnBG(ColorHairlineLo, bg, false).Render(strings.Repeat("─", maxInt(0, bw-lipgloss.Width(head)-1)))
+	out = append(out, line(indent+head))
+	steps := []struct {
+		done        bool
+		title, keys string
+	}{
+		{len(w.Projects) > 0, "Registrar um projeto (@)", "2 → a"},
+		{active != nil, "Definir o agente ativo", "3 → enter"},
+		{false, "Abrir uma Nova Demanda", "n"},
+		{false, "Aprovar Perguntas, Spec e Entrega", "[ ]"},
+	}
+	for i, st := range steps {
+		num := StyleOnBG(ColorAccent, bg, true).Render(fmt.Sprintf(" %d ", i+1))
+		titleFG := ColorText
+		if st.done {
+			num = StyleOnBG(ColorOK, bg, true).Render(" ✓ ")
+			titleFG = ColorMuted
+		}
+		left := num + StyleOnBG(titleFG, bg, false).Render(" "+Truncate(st.title, maxInt(8, bw-16)))
+		out = append(out, line(indent+alignOnBG(left, Keycap(st.keys), bw, bg)))
+	}
+	out = append(out, blank)
+
+	summary := fmt.Sprintf("%d projetos · %d agentes", len(w.Projects), len(w.Agents))
+	if active != nil {
+		summary += fmt.Sprintf(" · ativo: %s (%s/%s)", active.Name, active.Config.Models.Orchestrator, active.Config.Models.Executor)
+	}
+	out = append(out, center(StyleOnBG(ColorDim, bg, false).Render(Truncate(summary, wrapW))))
+	return strings.Join(out, "\n")
+}
+
+// joinColumnsOnBG places two blocks side by side, painting the gap and any missing rows on the card
+// background (lipgloss.JoinHorizontal pads with unstyled spaces, which leaves background holes).
+func joinColumnsOnBG(left, right string, leftW, gapW int) string {
+	l, r := strings.Split(left, "\n"), strings.Split(right, "\n")
+	n := maxInt(len(l), len(r))
+	gap := StyleOnBG(ColorCard, ColorCard, false).Render(strings.Repeat(" ", gapW))
+	out := make([]string, n)
+	for i := 0; i < n; i++ {
+		var a, b string
+		if i < len(l) {
+			a = l[i]
+		}
+		if i < len(r) {
+			b = r[i]
+		}
+		out[i] = alignOnBG(a, "", leftW, ColorCard) + gap + b
+	}
+	return strings.Join(out, "\n")
+}
+
+// styleInputOnBG paints every textinput segment on the pane background so inputs leave no holes.
+func styleInputOnBG(ti *textinput.Model) {
+	ti.PromptStyle = StyleOnBG(ColorAccent, ColorBG, true)
+	ti.TextStyle = StyleOnBG(ColorText, ColorBG, false)
+	ti.PlaceholderStyle = StyleOnBG(ColorDim, ColorBG, false)
+	ti.CompletionStyle = StyleOnBG(ColorMuted, ColorBG, false)
+	ti.Cursor.Style = lipgloss.NewStyle().Foreground(ColorAccent).Background(ColorBG)
+	ti.Cursor.TextStyle = StyleOnBG(ColorText, ColorBG, false)
+}
+
+// paintBG re-applies bg after every SGR reset inside s, covering unstyled padding emitted by
+// third-party components (e.g. textinput width padding). No-op when colors are disabled.
+func paintBG(s string, bg lipgloss.Color) string {
+	probe := lipgloss.NewStyle().Background(bg).Render("x")
+	i := strings.Index(probe, "x")
+	if i <= 0 {
+		return s
+	}
+	seq := probe[:i]
+	return seq + strings.ReplaceAll(s, "\x1b[0m", "\x1b[0m"+seq) + "\x1b[0m"
 }

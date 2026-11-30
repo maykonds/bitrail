@@ -1,7 +1,6 @@
 package panes
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -17,8 +16,8 @@ const (
 	ColorSurface    = lipgloss.Color("#151924")
 	ColorSurfaceAlt = lipgloss.Color("#1C2130")
 	ColorFooterBG   = lipgloss.Color("#0A0C10")
-	ColorHairline   = lipgloss.Color("#2C3347")
-	ColorHairlineLo = lipgloss.Color("#202535")
+	ColorHairline   = lipgloss.Color("#3A4259")
+	ColorHairlineLo = lipgloss.Color("#272E42")
 	ColorText       = lipgloss.Color("#E5E9F5")
 	ColorSubtext    = lipgloss.Color("#A6B0CA")
 	ColorMuted      = lipgloss.Color("#727B96")
@@ -34,6 +33,14 @@ const (
 	ColorInfo       = lipgloss.Color("#38BDF8")
 	ColorInfoSoft   = lipgloss.Color("#112638")
 	ColorDarkText   = lipgloss.Color("#0D0F14")
+	ColorKeycap     = lipgloss.Color("#252B3C")
+	ColorKeycapFG   = lipgloss.Color("#F1F4FB")
+	ColorPillBorder = lipgloss.Color("#293048")
+	ColorChipFG     = lipgloss.Color("#C7D2FE")
+
+	// Content sections inside bordered panes are painted on the pane background (Painéis layout).
+	ColorCard    = ColorBG
+	ColorCardErr = ColorBG
 )
 
 // Theme holds the lipgloss styles shared across all KODA TUI panes and modals (Atelier Noir).
@@ -533,103 +540,167 @@ func (t Theme) MiniProgressBarOn(st store.RunState, bg lipgloss.Color) string {
 	return filledPart + emptyPart
 }
 
-// RenderPipelineStrip renders the horizontal Atelier Noir FSM progress bar with a crisp bottom hairline.
-func (t Theme) RenderPipelineStrip(width int, meta *store.RunMeta, activePhase store.RunState, activeRunID string) string {
-	var st store.RunState
-	var projects []string
-	if meta != nil {
-		st = meta.State
-		projects = meta.Projects
-		if activeRunID != "" && meta.RunID == activeRunID && activePhase != "" {
-			st = activePhase
-		}
-	} else if activePhase != "" {
-		st = activePhase
-	}
-
+// RenderPipelineInline renders the one-line FSM track (✓ Pre ─ ✓ Disc ─ ◉ Spec ─ ○ Exec …) on ColorBG,
+// compacting separators to fit width.
+func (t Theme) RenderPipelineInline(width int, st store.RunState) string {
+	bg := ColorBG
 	curIdx := PipelineStageIndex(st)
-	isErr := st == store.StateEscalated || st == store.StateError
-	isWarn := st == store.StateAwaitingAnswers || st == store.StateAwaitingSpecApproval || st == store.StateAwaitingDeliveryApproval
-
-	sep := t.PipelineSep.Render(" ─ ")
-	if width < 104 {
-		sep = t.PipelineSep.Render("─")
+	curBG := ColorInfo
+	switch st {
+	case store.StateEscalated, store.StateError:
+		curBG = ColorErr
+	case store.StateAwaitingAnswers, store.StateAwaitingSpecApproval, store.StateAwaitingDeliveryApproval:
+		curBG = ColorWarn
 	}
 
-	parts := make([]string, 0, len(PipelineStages))
-	for i, stage := range PipelineStages {
-		switch {
-		case st == store.StateDone:
-			if i == len(PipelineStages)-1 {
-				parts = append(parts, lipgloss.NewStyle().Bold(true).Foreground(ColorDarkText).Background(ColorOK).Padding(0, 1).Render("✓ "+stage.Short))
-			} else {
-				parts = append(parts, t.PipelineDone.Render("● "+stage.Short))
+	build := func(glyphs bool) ([]string, int) {
+		g := func(glyph string) string {
+			if glyphs {
+				return glyph + " "
 			}
-		case curIdx >= 0 && i < curIdx:
-			parts = append(parts, t.PipelineDone.Render("● "+stage.Short))
-		case i == curIdx:
-			label := "◉ " + stage.Short
+			return ""
+		}
+		parts := make([]string, len(PipelineStages))
+		total := 0
+		for i, stage := range PipelineStages {
 			switch {
-			case isErr:
-				parts = append(parts, t.PipelineCurrentErr.Render(label))
-			case isWarn:
-				parts = append(parts, t.PipelineCurrentWarn.Render(label))
+			case st == store.StateDone && i == len(PipelineStages)-1:
+				parts[i] = StyleOnBG(ColorDarkText, ColorOK, true).Render(" ✓ " + stage.Short + " ")
+			case st == store.StateDone || (curIdx >= 0 && i < curIdx):
+				parts[i] = StyleOnBG(ColorOK, bg, false).Render(g("✓") + stage.Short)
+			case i == curIdx:
+				parts[i] = StyleOnBG(ColorDarkText, curBG, true).Render(" ◉ " + stage.Short + " ")
 			default:
-				parts = append(parts, t.PipelineCurrent.Render(label))
+				parts[i] = StyleOnBG(ColorDim, bg, false).Render(g("○") + stage.Short)
 			}
-		default:
-			parts = append(parts, t.PipelinePending.Render("○ "+stage.Short))
+			total += lipgloss.Width(parts[i])
 		}
+		return parts, total
 	}
 
-	left := strings.Join(parts, sep)
-	right := ""
-	if len(projects) > 0 {
-		tags := make([]string, len(projects))
-		for i, p := range projects {
-			tags[i] = "@" + p
-		}
-		right = lipgloss.NewStyle().Foreground(ColorAccent).Background(ColorPipelineBG).Render(strings.Join(tags, " "))
-	} else {
-		right = lipgloss.NewStyle().Foreground(ColorMuted).Background(ColorPipelineBG).Render("Pronto · [n] nova demanda")
+	parts, total := build(true)
+	gaps := len(parts) - 1
+	sepText := " "
+	switch {
+	case total+gaps*3 <= width:
+		sepText = " ─ "
+	case total+gaps <= width:
+		sepText = "─"
+	case total+gaps > width:
+		parts, _ = build(false) // ultra-compact: colors carry the state
 	}
-
-	barLine := FillLine(width, ColorPipelineBG, left, right)
-	hairline := lipgloss.NewStyle().Foreground(ColorHairline).Background(ColorBG).Render(strings.Repeat("─", maxInt(1, width)))
-	return barLine + "\n" + hairline
+	return strings.Join(parts, StyleOnBG(ColorHairline, bg, false).Render(sepText))
 }
 
-// RenderCard draws an Atelier Noir elevated rounded surface card that works cleanly inside Viewports.
-func (t Theme) RenderCard(width int, headerLeft, headerRight, body string, isErr bool) string {
-	cardW := maxInt(20, width)
-	innerW := maxInt(12, cardW-6) // border (2) + horizontal padding (4)
-	bg := ColorSurface
-	borderFG := ColorHairline
-	if isErr {
-		bg = ColorErrSoft
-		borderFG = ColorErr
+// BoxDividerRow is a sentinel row for RenderBox that draws a ├────┤ divider joined to the border.
+const BoxDividerRow = "\x00divider"
+
+// RenderBox draws a lazygit-style rounded pane of exactly width x height cells on ColorBG with
+// titleLeft/titleRight embedded in the top border (╭─[1] Demandas ──── 3 ─╮). Rows are inner-width
+// lines (width-2) and are padded/truncated to fit; BoxDividerRow renders a joined divider.
+func RenderBox(width, height int, borderFG lipgloss.Color, titleLeft, titleRight string, rows []string) string {
+	width = maxInt(4, width)
+	height = maxInt(2, height)
+	innerW := width - 2
+	b := lipgloss.NewStyle().Foreground(borderFG).Background(ColorBG)
+
+	lw := lipgloss.Width(titleLeft)
+	rw := lipgloss.Width(titleRight)
+	var top string
+	switch {
+	case titleRight != "" && 2+lw+rw+2 <= width:
+		top = b.Render("╭─") + titleLeft + b.Render(strings.Repeat("─", width-4-lw-rw)) + titleRight + b.Render("─╮")
+	case 2+lw+1 <= width:
+		top = b.Render("╭─") + titleLeft + b.Render(strings.Repeat("─", width-3-lw)+"╮")
+	default:
+		top = b.Render("╭" + strings.Repeat("─", innerW) + "╮")
 	}
 
-	var sections []string
+	out := make([]string, 0, height)
+	out = append(out, top)
+	side := b.Render("│")
+	clip := lipgloss.NewStyle().MaxWidth(innerW)
+	for i := 0; i < height-2; i++ {
+		row := ""
+		if i < len(rows) {
+			row = rows[i]
+		}
+		if row == BoxDividerRow {
+			out = append(out, b.Render("├")+StyleOnBG(ColorHairlineLo, ColorBG, false).Render(strings.Repeat("─", innerW))+b.Render("┤"))
+			continue
+		}
+		if lipgloss.Width(row) > innerW {
+			row = clip.Render(row)
+		}
+		out = append(out, side+alignOnBG(row, "", innerW, ColorBG)+side)
+	}
+	out = append(out, b.Render("╰"+strings.Repeat("─", innerW)+"╯"))
+	return strings.Join(out, "\n")
+}
+
+// BoxRow pads content into a full inner-width row with 1 column of padding on each side, painted on bg.
+func BoxRow(content string, innerW int, bg lipgloss.Color) string {
+	return BoxRowLR(content, "", innerW, bg)
+}
+
+// BoxRowLR renders left/right aligned content in a full inner-width row (1 col padding each side) on bg.
+func BoxRowLR(left, right string, innerW int, bg lipgloss.Color) string {
+	pad := lipgloss.NewStyle().Background(bg).Render(" ")
+	w := maxInt(1, innerW-2)
+	if lipgloss.Width(left) > w {
+		left = lipgloss.NewStyle().MaxWidth(w).Render(left)
+	}
+	return pad + alignOnBG(left, right, w, bg) + pad
+}
+
+// BoxTitle renders the "[n] Title" label embedded in a pane's top border.
+func BoxTitle(num, title string, focused bool) string {
+	numFG, titleFG := ColorMuted, ColorSubtext
+	if focused {
+		numFG, titleFG = ColorAccent, ColorText
+	}
+	return StyleOnBG(numFG, ColorBG, true).Render("["+num+"]") + StyleOnBG(titleFG, ColorBG, focused).Render(" "+title+" ")
+}
+
+// BoxLabel renders a right-side label embedded in a pane's top border.
+func BoxLabel(text string, focused bool) string {
+	fg := ColorDim
+	if focused {
+		fg = ColorMuted
+	}
+	return StyleOnBG(fg, ColorBG, false).Render(" " + text + " ")
+}
+
+// RenderCard renders a content section in the Painéis layout: a heading followed by a hairline rule
+// (CONTEXTO ───────── right) and the body indented by 2 columns, all painted on the pane background.
+func (t Theme) RenderCard(width int, headerLeft, headerRight, body string, isErr bool) string {
+	w := maxInt(20, width)
+	bg := ColorCard
+	ruleFG := ColorHairlineLo
+	if isErr {
+		ruleFG = ColorErr
+	}
+	sp := StyleOnBG(bg, bg, false).Render(" ")
+	var lines []string
 	if headerLeft != "" || headerRight != "" {
-		head := alignOnBG(headerLeft, headerRight, innerW, bg)
-		div := lipgloss.NewStyle().Foreground(ColorHairline).Background(bg).Render(strings.Repeat("─", innerW))
-		sections = append(sections, head, div)
+		lw, rw := lipgloss.Width(headerLeft), lipgloss.Width(headerRight)
+		if headerRight != "" && lw+rw+4 <= w {
+			lines = append(lines, headerLeft+sp+StyleOnBG(ruleFG, bg, false).Render(strings.Repeat("─", w-lw-rw-2))+sp+headerRight)
+		} else {
+			lines = append(lines, alignOnBG(headerLeft+sp+StyleOnBG(ruleFG, bg, false).Render(strings.Repeat("─", maxInt(0, w-lw-1))), "", w, bg))
+		}
 	}
 	if body != "" {
-		sections = append(sections, body)
+		indent := StyleOnBG(bg, bg, false).Render("  ")
+		clip := lipgloss.NewStyle().MaxWidth(w - 2)
+		for _, ln := range strings.Split(body, "\n") {
+			if lipgloss.Width(ln) > w-2 {
+				ln = clip.Render(ln)
+			}
+			lines = append(lines, alignOnBG(indent+ln, "", w, bg))
+		}
 	}
-
-	cardStyle := lipgloss.NewStyle().
-		Background(bg).
-		Foreground(ColorText).
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(borderFG).
-		BorderBackground(ColorBG).
-		Padding(0, 2).
-		Width(cardW - 2) // lipgloss Width excludes border (2)
-
-	return cardStyle.Render(strings.Join(sections, "\n"))
+	return strings.Join(lines, "\n")
 }
 
 // StyleOnBG applies foreground and background cleanly to text (used inside cards/bars).
@@ -754,17 +825,21 @@ func wrapSingleLine(line string, maxWidth int) []string {
 	return result
 }
 
-// FormatKeyHint renders a [key] description pair for modals/action bars.
+// FormatKeyHint renders a keycap + description pair for modals (painted on ColorSurface).
 func (t Theme) FormatKeyHint(key, desc string) string {
-	return fmt.Sprintf("%s %s", t.FooterKey.Render("["+key+"]"), t.FooterDesc.Render(desc))
+	return t.FormatKeyHintOn(key, desc, ColorSurface)
 }
 
-// FormatKeyHintOn renders a [key] description pair painted seamlessly on bg (for footer & action bars).
+// Keycap renders a compact Atelier Noir keycap chip (e.g. " Ctrl+K ").
+func Keycap(key string) string {
+	return lipgloss.NewStyle().Bold(true).Foreground(ColorKeycapFG).Background(ColorKeycap).Padding(0, 1).Render(key)
+}
+
+// FormatKeyHintOn renders a keycap + description pair painted seamlessly on bg (for footer & action bars).
 func (t Theme) FormatKeyHintOn(key, desc string, bg lipgloss.Color) string {
-	k := lipgloss.NewStyle().Bold(true).Foreground(ColorAccent).Background(bg).Render("[" + key + "]")
 	sp := lipgloss.NewStyle().Background(bg).Render(" ")
 	d := lipgloss.NewStyle().Foreground(ColorSubtext).Background(bg).Render(desc)
-	return k + sp + d
+	return Keycap(key) + sp + d
 }
 
 func alignOnBG(left, right string, width int, bg lipgloss.Color) string {
