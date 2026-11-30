@@ -22,6 +22,12 @@ projects:
     checks:
       lint: "dart analyze"
       test: "flutter test"
+    # Arquivos reescritos pelo toolchain (ex.: `flutter pub get`): fora do Diff Scope Guard,
+    # do diff do Critic e nunca commitados.
+    scope_exempt:
+      - "android/local.properties"
+      - "ios/Flutter/Generated.xcconfig"
+      - "ios/Flutter/flutter_export_environment.sh"
 
   example-api:
     display_name: "Example API (PHP / Go)"
@@ -42,3 +48,13 @@ projects:
     checks:
       lint: "composer lint"
       test: "composer test"
+    # Prefixos extras que o Executor pode rodar sem aprovação (além dos comandos do Gate 1).
+    allowed_commands:
+      - "php -l"
+    # Caminhos ignorados pelo git que a worktree precisa (symlink criado após `git worktree add`).
+    # Alvo: absoluto, relativo ao `path` ou "" (mesmo caminho no repo original). Implícito em scope_exempt.
+    worktree_links:
+      "library/Zend": "/var/www/Zend-VendTef"
+    # Diretórios não versionados criados vazios na worktree (implícitos em scope_exempt).
+    worktree_dirs:
+      - "public/tmp"

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -220,5 +221,26 @@ func TestGate1ParallelismDefaultsAndCap(t *testing.T) {
 	cfg.Guardrails.Gate1Parallelism = MaxGate1Parallelism + 1
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("gate1_parallelism above the cap must be rejected")
+	}
+}
+
+func TestEffectiveScopeExemptAndWorktreeValidation(t *testing.T) {
+	p := ProjectConfig{
+		ScopeExempt:   []string{"android/local.properties", " "},
+		WorktreeLinks: map[string]string{"library/Zend": "/x"},
+		WorktreeDirs:  []string{"public/tmp/"},
+	}
+	got := strings.Join(p.EffectiveScopeExempt(), ",")
+	if got != "android/local.properties,library/Zend,public/tmp/**" {
+		t.Fatalf("EffectiveScopeExempt = %q", got)
+	}
+	for _, bad := range []ProjectConfig{
+		{Path: "/r", WorktreeLinks: map[string]string{"../x": ""}},
+		{Path: "/r", WorktreeDirs: []string{"/abs"}},
+	} {
+		pf := &ProjectsFile{SchemaVersion: 1, Projects: map[string]ProjectConfig{"p": bad}}
+		if err := pf.Validate(); err == nil {
+			t.Fatalf("expected validation error for %+v", bad)
+		}
 	}
 }

@@ -36,8 +36,10 @@ func DefaultPaletteCommands() []PaletteCommand {
 	return []PaletteCommand{
 		{ID: "new_demand", Category: "FSM", Title: "Nova Demanda (@projeto ...)", Shortcut: "n"},
 		{ID: "resume_demand", Category: "FSM", Title: "Retomar Demanda Selecionada", Shortcut: "r"},
+		{ID: "cancel_run", Category: "FSM", Title: "Cancelar Run Selecionada", Shortcut: "^C"},
 		{ID: "new_project", Category: "Repos", Title: "Adicionar Projeto em projects.yaml", Shortcut: "a"},
 		{ID: "toggle_sidebar", Category: "View", Title: "Alternar Sidebar (Zoom / Foco)", Shortcut: "b"},
+		{ID: "failure_actions", Category: "FSM", Title: "Falhas: Copiar Comando / Abrir Arquivo (Diff & PR)", Shortcut: "c"},
 		{ID: "tab_summary", Category: "Abas", Title: "Ir para Aba: Resumo", Shortcut: "[ / ]"},
 		{ID: "tab_questions", Category: "Abas", Title: "Ir para Aba: Perguntas", Shortcut: "[ / ]"},
 		{ID: "tab_spec", Category: "Abas", Title: "Ir para Aba: Spec", Shortcut: "[ / ]"},
@@ -215,5 +217,5 @@ func (m *CommandPaletteModal) View(theme panes.Theme) string {
 		theme.FormatKeyHint("Esc", "Fechar"),
 	))
 
-	return theme.ModalBox.Width(m.width).Render(b.String())
+	return theme.RenderModal(m.width, b.String())
 }

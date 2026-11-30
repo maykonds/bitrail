@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -198,8 +199,62 @@ func TestFixPromptMinorDefectBudget(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		fix.Defects = append(fix.Defects, contracts.Defect{ID: fmt.Sprintf("m%d", i), Severity: "minor", File: "a.go", Issue: strings.Repeat("x", 60)})
 	}
-	prompt := buildExecutePrompt("", "", contracts.ProjectChangePlan{Project: "a"}, fix, false)
+	prompt := buildExecutePrompt("", "", contracts.ProjectChangePlan{Project: "a"}, fix, nil, "", nil)
 	if !strings.Contains(prompt, "[major] M") || !strings.Contains(prompt, "minor defect(s) omitted") {
 		t.Fatalf("expected major defect kept and minors trimmed:\n%s", prompt)
+	}
+}
+
+func TestPriorFailurePlanAndResumePrompt(t *testing.T) {
+	spec := &contracts.Spec{ExecutionOrder: []string{"a"}}
+	failed := &contracts.Gate1Report{Pass: 1, Passed: false, ProjectChecks: []contracts.ProjectCheck{
+		{Project: "a", Command: "flutter analyze", ExitCode: 1, OutputTail: "Could not find package vp_ble"},
+	}}
+	plan := priorFailurePlan(&resumePoint{gate1: failed}, spec, spec.ExecutionOrder, nil)
+	if plan == nil || plan.failuresFor("a").empty() {
+		t.Fatal("expected prior Gate 1 failures attributed to @a")
+	}
+	// A stale review (older pass) must not be used once Gate 1 passed in a later pass.
+	passed := &contracts.Gate1Report{Pass: 2, Passed: true}
+	stale := &contracts.ReviewReport{Pass: 1, Verdict: "reject"}
+	if priorFailurePlan(&resumePoint{gate1: passed, review: stale}, spec, spec.ExecutionOrder, nil) != nil {
+		t.Fatal("stale review must be ignored")
+	}
+
+	rb := &resumeBrief{prior: plan.failuresFor("a")}
+	prompt := buildExecutePrompt("", "", contracts.ProjectChangePlan{Project: "a"}, nil, rb, "use absolute path", nil)
+	for _, want := range []string{"# PREVIOUS ATTEMPT FAILURES", "flutter analyze", "# OPERATOR INSTRUCTIONS (resume)", "use absolute path"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt missing %q", want)
+		}
+	}
+	if strings.Contains(prompt, "# MODE: RESUME") {
+		t.Fatal("clean worktree must not get MODE: RESUME")
+	}
+}
+
+func TestExecutorAllowedCommandsAndSelfVerifyPrompt(t *testing.T) {
+	proj := config.ProjectConfig{
+		Checks:          map[string]string{"b": "composer test:functional", "a": "composer test:unit"},
+		AllowedCommands: []string{"php -l"},
+	}
+	plan := contracts.ProjectChangePlan{Project: "a", VerificationCommands: []string{"php -l x.php"}}
+	got := executorAllowedCommands(plan, proj)
+	want := []string{"php -l x.php", "composer test:unit", "composer test:functional", "php -l"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("allowed=%v, want %v", got, want)
+	}
+	if g := gate1Commands(contracts.ProjectChangePlan{}, proj); !reflect.DeepEqual(g, []string{"composer test:unit", "composer test:functional"}) {
+		t.Fatalf("gate1 fallback=%v", g)
+	}
+
+	fixPrompt := buildExecutePrompt("", "", plan, &projectFailures{}, nil, "", []string{"composer test:functional"})
+	for _, s := range []string{"# SELF-VERIFICATION (Gate 1)", "- `composer test:functional`", "ONLY fix pass"} {
+		if !strings.Contains(fixPrompt, s) {
+			t.Fatalf("fix prompt missing %q", s)
+		}
+	}
+	if p := buildExecutePrompt("", "", plan, nil, nil, "", nil); strings.Contains(p, "SELF-VERIFICATION") {
+		t.Fatal("no commands must not render a self-verification section")
 	}
 }

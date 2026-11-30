@@ -92,12 +92,12 @@ type RightPane struct {
 	Width  int
 	Height int
 
-	Artifacts     RunArtifacts
-	LiveLogs      []string
-	LiveLogsRunID string
-	streamPrefix  string
-	streamOpen    bool
-	logs          logRenderCache
+	Artifacts RunArtifacts
+	// live is the live-log buffer shown in the Logs tab: the selected run's buffer (each run
+	// owns one, see BindLive). Never nil.
+	live *LiveLog
+	// logs caches the rendering of the static run.log / 06-execution.log.
+	logs logRenderCache
 	// logsDirty defers the Logs viewport refresh to the next View (once per frame instead of
 	// once per token); logsStick remembers whether the user was following the tail.
 	logsDirty bool
@@ -177,7 +177,63 @@ func NewRightPane() *RightPane {
 		Viewport:      vp,
 		Theme:         DefaultTheme(),
 		RevisionInput: rev,
+		live:          NewLiveLog(""),
 	}
+}
+
+// CheckpointState is the interactive human-checkpoint state of one run (questions form,
+// Spec approval/revision, delivery selector). With concurrent runs the pane shows the
+// selected run's state; the app saves/restores it when the selection changes (M10).
+type CheckpointState struct {
+	QuestionsActive        bool
+	QuestionIdx            int
+	Drafts                 []QuestionDraft
+	SpecApprovalActive     bool
+	RevisingSpec           bool
+	Revision               string
+	DeliveryApprovalActive bool
+	DeliveryIdx            int
+}
+
+// Pending reports whether the run waits for a human decision.
+func (c CheckpointState) Pending() bool {
+	return c.QuestionsActive || c.SpecApprovalActive || c.DeliveryApprovalActive
+}
+
+// SaveCheckpoint snapshots the pane's interactive checkpoint state.
+func (p *RightPane) SaveCheckpoint() CheckpointState {
+	return CheckpointState{
+		QuestionsActive:        p.QuestionsActive,
+		QuestionIdx:            p.QuestionIdx,
+		Drafts:                 p.Drafts,
+		SpecApprovalActive:     p.SpecApprovalActive,
+		RevisingSpec:           p.RevisingSpec,
+		Revision:               p.RevisionInput.Value(),
+		DeliveryApprovalActive: p.DeliveryApprovalActive,
+		DeliveryIdx:            p.DeliveryIdx,
+	}
+}
+
+// RestoreCheckpoint replaces the pane's interactive checkpoint state with c (zero value =
+// nothing pending). Inline inputs are blurred; the user re-enters them explicitly.
+func (p *RightPane) RestoreCheckpoint(c CheckpointState) {
+	p.QuestionsActive = c.QuestionsActive
+	p.QuestionIdx = c.QuestionIdx
+	p.Drafts = c.Drafts
+	p.EditingNote = false
+	p.pendingSubmitWarn = ""
+	p.SpecApprovalActive = c.SpecApprovalActive
+	p.RevisingSpec = c.RevisingSpec
+	p.RevisionInput.SetValue(c.Revision)
+	if c.RevisingSpec {
+		p.RevisionInput.Focus()
+	} else {
+		p.RevisionInput.Blur()
+	}
+	p.DeliveryApprovalActive = c.DeliveryApprovalActive
+	p.DeliveryIdx = c.DeliveryIdx
+	p.questionsKey = ""
+	p.RefreshViewport()
 }
 
 // SetSize resizes the pane and its viewport.
@@ -219,28 +275,31 @@ func (p *RightPane) PrevTab() {
 	p.SetTab((p.ActiveTab - 1 + RightTab(len(rightTabLabels))) % RightTab(len(rightTabLabels)))
 }
 
-// ResetLiveLogs clears buffered live logs and binds them to runID.
-func (p *RightPane) ResetLiveLogs(runID string) {
-	p.LiveLogs = nil
-	p.LiveLogsRunID = runID
-	p.streamPrefix = ""
-	p.streamOpen = false
-	p.logs.reset()
+// LiveLog is one run's buffer of live log entries plus its incremental rendering. Every
+// active run owns one so concurrent runs never mix their streams (M10).
+type LiveLog struct {
+	RunID        string
+	Entries      []string
+	streamPrefix string
+	streamOpen   bool
+	render       logRenderCache
 }
 
-// AppendLog appends a live log line and auto-scrolls when viewing TabLogs.
-func (p *RightPane) AppendLog(line string) {
-	p.streamOpen = false
-	p.streamPrefix = ""
-	p.LiveLogs = append(p.LiveLogs, line)
-	p.pruneLiveLogs()
-	p.refreshLogsTab()
+// NewLiveLog returns an empty buffer bound to runID.
+func NewLiveLog(runID string) *LiveLog { return &LiveLog{RunID: runID} }
+
+// Append appends a complete log line (closing any open stream line).
+func (l *LiveLog) Append(line string) {
+	l.streamOpen = false
+	l.streamPrefix = ""
+	l.Entries = append(l.Entries, line)
+	l.prune()
 }
 
-// AppendStreamText appends incremental text deltas cleanly without starting a new line per token.
-// An open stream line is capped at maxStreamLineBytes: further text continues on a new line
+// AppendStream appends incremental text deltas without starting a new line per token. An
+// open stream line is capped at maxStreamLineBytes: further text continues on a new line
 // with the same prefix, so a token storm never makes one line (and its re-wrap) unbounded.
-func (p *RightPane) AppendStreamText(prefix, delta string) {
+func (l *LiveLog) AppendStream(prefix, delta string) {
 	if delta == "" {
 		return
 	}
@@ -248,39 +307,91 @@ func (p *RightPane) AppendStreamText(prefix, delta string) {
 	parts := strings.Split(delta, "\n")
 	for i, part := range parts {
 		if i > 0 {
-			p.streamOpen = false
+			l.streamOpen = false
 		}
 		if part == "" {
 			continue
 		}
-		last := len(p.LiveLogs) - 1
-		if p.streamOpen && p.streamPrefix == prefix && last >= 0 && len(p.LiveLogs[last])+len(part) <= maxStreamLineBytes {
-			p.LiveLogs[last] += part
-			p.logs.invalidateFrom(last)
+		last := len(l.Entries) - 1
+		if l.streamOpen && l.streamPrefix == prefix && last >= 0 && len(l.Entries[last])+len(part) <= maxStreamLineBytes {
+			l.Entries[last] += part
+			l.render.invalidateFrom(last)
 		} else {
-			p.LiveLogs = append(p.LiveLogs, prefix+part)
-			p.streamPrefix = prefix
-			p.streamOpen = true
+			l.Entries = append(l.Entries, prefix+part)
+			l.streamPrefix = prefix
+			l.streamOpen = true
 		}
 	}
 	if strings.HasSuffix(delta, "\n") {
-		p.streamOpen = false
+		l.streamOpen = false
 	}
-	p.pruneLiveLogs()
-	p.refreshLogsTab()
+	l.prune()
 }
 
-// pruneLiveLogs keeps only the newest maxLiveLogs entries, copying them down in place so the
-// backing array never grows unbounded; the render cache is pruned in lockstep.
-func (p *RightPane) pruneLiveLogs() {
-	excess := len(p.LiveLogs) - maxLiveLogs
+// prune keeps only the newest maxLiveLogs entries, copying them down in place so the backing
+// array never grows unbounded; the render cache is pruned in lockstep.
+func (l *LiveLog) prune() {
+	excess := len(l.Entries) - maxLiveLogs
 	if excess <= 0 {
 		return
 	}
-	n := copy(p.LiveLogs, p.LiveLogs[excess:])
-	clear(p.LiveLogs[n:])
-	p.LiveLogs = p.LiveLogs[:n]
-	p.logs.dropFront(excess)
+	n := copy(l.Entries, l.Entries[excess:])
+	clear(l.Entries[n:])
+	l.Entries = l.Entries[:n]
+	l.render.dropFront(excess)
+}
+
+// LiveLogs returns the entries of the bound live-log buffer.
+func (p *RightPane) LiveLogs() []string { return p.live.Entries }
+
+// Live returns the bound live-log buffer.
+func (p *RightPane) Live() *LiveLog { return p.live }
+
+// BindLive shows l in the Logs tab (nil = an empty, run-less buffer).
+func (p *RightPane) BindLive(l *LiveLog) {
+	if l == nil {
+		l = NewLiveLog("")
+	}
+	if l == p.live {
+		return
+	}
+	p.live = l
+	p.logsDirty, p.logsStick = false, false
+	if p.ActiveTab == TabLogs {
+		p.RefreshViewport()
+		p.Viewport.GotoBottom()
+	}
+}
+
+// ResetLiveLogs binds a fresh, empty buffer for runID.
+func (p *RightPane) ResetLiveLogs(runID string) { p.BindLive(NewLiveLog(runID)) }
+
+// AppendLog appends a live log line to the bound buffer and auto-scrolls when viewing TabLogs.
+func (p *RightPane) AppendLog(line string) { p.AppendLogTo(p.live, line) }
+
+// AppendStreamText appends stream deltas to the bound buffer (see LiveLog.AppendStream).
+func (p *RightPane) AppendStreamText(prefix, delta string) { p.AppendStreamTo(p.live, prefix, delta) }
+
+// AppendLogTo appends line to l, refreshing the Logs tab only when l is the bound buffer.
+func (p *RightPane) AppendLogTo(l *LiveLog, line string) {
+	if l == nil {
+		return
+	}
+	l.Append(line)
+	if l == p.live {
+		p.refreshLogsTab()
+	}
+}
+
+// AppendStreamTo appends stream deltas to l, refreshing the Logs tab only when bound.
+func (p *RightPane) AppendStreamTo(l *LiveLog, prefix, delta string) {
+	if l == nil || delta == "" {
+		return
+	}
+	l.AppendStream(prefix, delta)
+	if l == p.live {
+		p.refreshLogsTab()
+	}
 }
 
 func (p *RightPane) refreshLogsTab() {
@@ -818,7 +929,7 @@ func (p *RightPane) currentStatus() *statusSpec {
 		}
 	case p.ActiveTab == TabSpec && p.SpecApprovalActive && p.RevisingSpec:
 		st := warn("▸ REVISÃO DA SPEC — descreva os ajustes", [2]string{"Enter", "Enviar"}, [2]string{"Esc", "Cancelar"})
-		st.input = paintBG(p.RevisionInput.View(), ColorBG)
+		st.input = PaintBG(p.RevisionInput.View(), ColorBG)
 		return st
 	case p.ActiveTab == TabSpec && p.SpecApprovalActive:
 		return warn("▸ SPEC AGUARDANDO APROVAÇÃO", [2]string{"a", "Aprovar Spec"}, [2]string{"r", "Revisar com feedback"}, [2]string{"x", "Cancelar run"})
@@ -1215,7 +1326,7 @@ func (p *RightPane) renderInteractiveQuestions(theme Theme, width int) string {
 
 	if d.Question.Type == "free_text" {
 		bodyLines = append(bodyLines, StyleOnBG(ColorSubtext, bg, true).Render("Resposta:"))
-		bodyLines = append(bodyLines, paintBG("  "+d.CustomInput.View(), ColorCard))
+		bodyLines = append(bodyLines, PaintBG("  "+d.CustomInput.View(), ColorCard))
 	} else {
 		for idx, opt := range d.Question.Options {
 			isCursor := idx == d.OptionCursor
@@ -1258,7 +1369,7 @@ func (p *RightPane) renderInteractiveQuestions(theme Theme, width int) string {
 		}
 		bodyLines = append(bodyLines, StyleOnBG(bg, bg, false).Width(cardInnerW).Render(""))
 		bodyLines = append(bodyLines, StyleOnBG(ColorMuted, bg, false).Width(cardInnerW).Render("Nota opcional ([e] editar):"))
-		bodyLines = append(bodyLines, paintBG("  "+d.CustomInput.View(), ColorCard))
+		bodyLines = append(bodyLines, PaintBG("  "+d.CustomInput.View(), ColorCard))
 	}
 
 	qHeaderLeft := theme.PillWarn.Render(d.Question.ID) +
@@ -1381,7 +1492,8 @@ func renderMarkdownGlamour(md string, width int) (string, error) {
 }
 
 func (p *RightPane) renderLogsContent(wrapW int) string {
-	showLive := len(p.LiveLogs) > 0 && (p.LiveLogsRunID == "" || (p.Artifacts.Meta != nil && p.Artifacts.Meta.RunID == p.LiveLogsRunID))
+	live := p.live
+	showLive := len(live.Entries) > 0 && (live.RunID == "" || (p.Artifacts.Meta != nil && p.Artifacts.Meta.RunID == live.RunID))
 	runLog := ""
 	if !showLive && strings.TrimSpace(p.Artifacts.RunLog) != "" {
 		runLog = strings.TrimRight(p.Artifacts.RunLog, "\n")
@@ -1408,7 +1520,7 @@ func (p *RightPane) renderLogsContent(wrapW int) string {
 
 	hasBody := false
 	if showLive {
-		for _, block := range p.logs.liveBlocks(p.Theme, p.LiveLogs, wrapW) {
+		for _, block := range live.render.liveBlocks(p.Theme, live.Entries, wrapW) {
 			b.WriteByte('\n')
 			b.WriteString(block)
 		}
@@ -1509,6 +1621,9 @@ func (p *RightPane) gate1DetailCard(w int) string {
 			fmt.Sprintf("%s @%s `%s` -> exit=%d (%dms)", mark, c.Project, c.Command, c.ExitCode, c.DurationMs),
 			iw, fg, bg, false,
 		))
+	}
+	if !g.Passed {
+		lines = append(lines, StyleOnBG(ColorSubtext, bg, false).Width(iw).Render("[c] copiar comando / saída · abrir arquivo"))
 	}
 	return t.RenderCard(w, StyleOnBG(ColorAccent, bg, true).Render(fmt.Sprintf("GATE 1 (Pass %d)", g.Pass)), t.gate1Pill(g), strings.Join(lines, "\n"), !g.Passed)
 }
@@ -1661,16 +1776,6 @@ func styleInputOnBG(ti *textinput.Model) {
 	ti.CompletionStyle = StyleOnBG(ColorMuted, ColorBG, false)
 	ti.Cursor.Style = lipgloss.NewStyle().Foreground(ColorAccent).Background(ColorBG)
 	ti.Cursor.TextStyle = StyleOnBG(ColorText, ColorBG, false)
-}
-
-// paintBG re-applies bg after every SGR reset inside s, covering unstyled padding emitted by
-// third-party components (e.g. textinput width padding). No-op when colors are disabled.
-func paintBG(s string, bg lipgloss.Color) string {
-	seq := bgSequence(bg)
-	if seq == "" {
-		return s
-	}
-	return seq + strings.ReplaceAll(s, "\x1b[0m", "\x1b[0m"+seq) + "\x1b[0m"
 }
 
 type bgSeqKey struct {

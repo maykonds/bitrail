@@ -12,6 +12,25 @@ type Gate1Report struct {
 	Passed          bool             `json:"passed"`
 	ScopeViolations []ScopeViolation `json:"scope_violations"`
 	ProjectChecks   []ProjectCheck   `json:"project_checks"`
+	// ScopeExtensions are the out-of-plan files the Diff Scope Guard accepted in this pass
+	// because a Blind Critic defect required them (see 07-scope-extensions.json).
+	ScopeExtensions []ScopeExtension `json:"scope_extensions,omitempty"`
+}
+
+// ScopeExtension is one file outside the approved ChangePlan unlocked by a Blind Critic
+// defect whose fix requires editing it.
+type ScopeExtension struct {
+	Project  string `json:"project"`
+	File     string `json:"file"`
+	DefectID string `json:"defect_id"`
+	Pass     int    `json:"pass"` // review pass that granted it
+}
+
+// ScopeExtensionsReport is 07-scope-extensions.json: every extension granted in the run
+// (cumulative, so a resumed run keeps honoring them).
+type ScopeExtensionsReport struct {
+	SchemaVersion int              `json:"schema_version"`
+	Extensions    []ScopeExtension `json:"extensions"`
 }
 
 // ScopeViolation records a modified file outside the approved ChangePlan.
@@ -55,6 +74,10 @@ type Defect struct {
 	LineHint string `json:"line_hint"`
 	Issue    string `json:"issue"`
 	Expected string `json:"expected"`
+	// ScopeExtension lists project-relative files OUTSIDE the ChangePlan that the fix of
+	// this defect must edit (e.g. the only caller that wires the feature). Honored by KODA
+	// only for blocker/major defects; empty = the fix stays inside the ChangePlan.
+	ScopeExtension []string `json:"scope_extension,omitempty"`
 }
 
 // Validate enforces ReviewReport invariants and deterministically forces verdict="reject"

@@ -342,7 +342,7 @@ func TestM5Demand2MultiRepoEndToEndThroughTUI(t *testing.T) {
 		drv.sendKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
 	drv.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
-	if app.activeSession == nil {
+	if !app.hasActiveRuns() {
 		t.Fatalf("expected active multi-repo session, status=%q", app.statusMsg)
 	}
 
@@ -366,7 +366,7 @@ func TestM5Demand2MultiRepoEndToEndThroughTUI(t *testing.T) {
 
 	// 5. Wait for DONE.
 	drv.waitUntil(func() bool {
-		return app.activeSession == nil && app.demandsPane.Current() != nil && app.demandsPane.Current().State == store.StateDone
+		return !app.hasActiveRuns() && app.demandsPane.Current() != nil && app.demandsPane.Current().State == store.StateDone
 	})
 
 	del := app.rightPane.Artifacts.Delivery

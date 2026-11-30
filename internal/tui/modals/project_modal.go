@@ -612,7 +612,7 @@ func (m *ProjectModal) View(theme panes.Theme) string {
 		theme.FormatKeyHint("Esc", "Cancelar"),
 	))
 
-	return theme.ModalBox.Width(m.width).Render(b.String())
+	return theme.RenderModal(m.width, b.String())
 }
 
 // DeleteProjectModal confirms removing a project entry from projects.yaml.
@@ -687,5 +687,5 @@ func (m *DeleteProjectModal) View(theme panes.Theme) string {
 		"  ",
 		theme.FormatKeyHint("n/Esc", "Cancelar"),
 	))
-	return theme.ModalBox.Width(m.width).Render(b.String())
+	return theme.RenderModal(m.width, b.String())
 }

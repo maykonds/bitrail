@@ -33,7 +33,7 @@ func TestGate1RunsProjectsInParallel(t *testing.T) {
 		spec.ChangePlan[i].VerificationCommands = []string{"sleep 1"}
 	}
 	start := time.Now()
-	report, err := s.runGate1(1, &spec, []string{"alpha", "beta"}, workDirs)
+	report, err := s.runGate1(1, &spec, []string{"alpha", "beta"}, workDirs, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestGate1ReportOrderIsDeterministic(t *testing.T) {
 		want = append(want, id+"-1", id+"-22", id+"-333")
 	}
 	for run := 0; run < 20; run++ {
-		report, err := s.runGate1(1, &spec, []string{"gamma", "alpha", "beta"}, workDirs)
+		report, err := s.runGate1(1, &spec, []string{"gamma", "alpha", "beta"}, workDirs, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,7 +111,7 @@ func TestGate1CancellationStopsAllProjects(t *testing.T) {
 	}
 	time.AfterFunc(300*time.Millisecond, cancel)
 	start := time.Now()
-	report, err := s.runGate1(1, &spec, []string{"alpha", "beta"}, workDirs)
+	report, err := s.runGate1(1, &spec, []string{"alpha", "beta"}, workDirs, nil)
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("cancellation did not propagate to every project (took %s)", d)
 	}

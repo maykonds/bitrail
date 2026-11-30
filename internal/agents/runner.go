@@ -50,6 +50,9 @@ type Request struct {
 	AddDirs       []string
 	Timeout       time.Duration
 	Env           []string
+	// AllowedCommands are shell command prefixes pre-authorized in ModeExecute (rendered via
+	// the agent's allowed_tools_flag/format). Ignored in ModeReadOnly or when unsupported.
+	AllowedCommands []string
 }
 
 // Usage aggregates token/cost telemetry reported by a CLI in its final stream events.

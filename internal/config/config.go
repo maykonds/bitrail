@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -44,6 +45,31 @@ type GuardrailsConfig struct {
 	// Gate1Parallelism bounds how many projects run their Gate 1 checks concurrently
 	// (<= 0 = one per project; capped at MaxGate1Parallelism).
 	Gate1Parallelism int `yaml:"gate1_parallelism,omitempty"`
+	// MaxConcurrentRuns bounds how many demands run at the same time in the TUI; extra
+	// demands are queued (<= 0 = DefaultMaxConcurrentRuns; capped at MaxConcurrentRunsCap).
+	MaxConcurrentRuns int `yaml:"max_concurrent_runs,omitempty"`
+}
+
+// DefaultMaxConcurrentRuns / MaxConcurrentRunsCap bound simultaneous demands (M10).
+const (
+	DefaultMaxConcurrentRuns = 3
+	MaxConcurrentRunsCap     = 8
+)
+
+// EffectiveMaxConcurrentRuns returns how many runs may execute at once. Without git
+// worktrees runs would share the project's working tree, so only one is allowed.
+func (g GuardrailsConfig) EffectiveMaxConcurrentRuns() int {
+	if !g.UseGitWorktree {
+		return 1
+	}
+	n := g.MaxConcurrentRuns
+	if n <= 0 {
+		n = DefaultMaxConcurrentRuns
+	}
+	if n > MaxConcurrentRunsCap {
+		n = MaxConcurrentRunsCap
+	}
+	return n
 }
 
 // MaxGate1Parallelism caps concurrent per-project Gate 1 check runs.
@@ -148,6 +174,35 @@ type AgentConfig struct {
 	ModelFlag    string            `yaml:"model_flag"`
 	AddDirFlag   string            `yaml:"add_dir_flag"`
 	Modes        AgentModesConfig  `yaml:"modes"`
+	// AllowedToolsFlag pre-authorizes the project's verification commands in execute mode
+	// so a headless Executor can confirm its own fixes (e.g. "--allowedTools"). "" = default
+	// for known CLIs (claude), "none" = disabled.
+	AllowedToolsFlag string `yaml:"allowed_tools_flag,omitempty"`
+	// AllowedToolFormat renders one command into a permission rule; "{cmd}" is replaced by
+	// the command (e.g. "Bash({cmd}:*)"). "" = default for known CLIs.
+	AllowedToolFormat string `yaml:"allowed_tool_format,omitempty"`
+}
+
+// EffectiveAllowedTools returns the flag and rule format used to pre-authorize verification
+// commands, or ("", "") when the agent has no such mechanism (agy/codex already bypass or
+// sandbox permissions).
+func (a AgentConfig) EffectiveAllowedTools() (flag, format string) {
+	flag, format = strings.TrimSpace(a.AllowedToolsFlag), strings.TrimSpace(a.AllowedToolFormat)
+	if flag == "none" {
+		return "", ""
+	}
+	if filepath.Base(strings.TrimSpace(a.Binary)) == "claude" {
+		if flag == "" {
+			flag = "--allowedTools"
+		}
+		if format == "" {
+			format = "Bash({cmd}:*)"
+		}
+	}
+	if flag == "" || !strings.Contains(format, "{cmd}") {
+		return "", ""
+	}
+	return flag, format
 }
 
 // AgentModelsConfig pairs orchestrator and executor models for an agent.
@@ -180,6 +235,46 @@ type ProjectConfig struct {
 	KeyFiles        []string          `yaml:"key_files"`
 	IgnoreGlobs     []string          `yaml:"ignore_globs"`
 	Checks          map[string]string `yaml:"checks"`
+	// ScopeExempt lists globs of files rewritten by the toolchain (e.g. android/local.properties
+	// after `flutter pub get`): not Diff Scope violations, hidden from the Critic diff and never
+	// committed.
+	ScopeExempt []string `yaml:"scope_exempt"`
+	// WorktreeLinks maps repo-relative paths missing from a fresh git worktree (gitignored
+	// symlinks/dirs such as library/Zend) to their symlink target: absolute, relative to path,
+	// or "" for the same path in the original repo. Linked paths are implicitly scope-exempt.
+	WorktreeLinks map[string]string `yaml:"worktree_links"`
+	// WorktreeDirs lists repo-relative directories created empty in a fresh git worktree
+	// (untracked runtime dirs such as public/tmp). Implicitly scope-exempt.
+	WorktreeDirs []string `yaml:"worktree_dirs"`
+	// AllowedCommands lists extra shell command prefixes the Executor may run without
+	// approval (on top of the Gate 1 verification commands), e.g. "php -l", "git diff --stat".
+	AllowedCommands []string `yaml:"allowed_commands,omitempty"`
+}
+
+// EffectiveScopeExempt returns scope_exempt plus every worktree_links path and worktree_dirs tree.
+func (p ProjectConfig) EffectiveScopeExempt() []string {
+	out := make([]string, 0, len(p.ScopeExempt)+len(p.WorktreeLinks)+len(p.WorktreeDirs))
+	for _, g := range p.ScopeExempt {
+		if g = strings.TrimSpace(g); g != "" {
+			out = append(out, g)
+		}
+	}
+	keys := make([]string, 0, len(p.WorktreeLinks))
+	for k := range p.WorktreeLinks {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if k = strings.TrimSpace(k); k != "" {
+			out = append(out, k)
+		}
+	}
+	for _, d := range p.WorktreeDirs {
+		if d = strings.Trim(strings.TrimSpace(d), "/"); d != "" {
+			out = append(out, d+"/**")
+		}
+	}
+	return out
 }
 
 // ProjectTarget documents runtime and budget expectations for a project.
@@ -303,6 +398,9 @@ func (c *Config) Validate() error {
 	if c.Guardrails.Gate1Parallelism > MaxGate1Parallelism {
 		return fmt.Errorf("guardrails.gate1_parallelism must be <= %d, got %d", MaxGate1Parallelism, c.Guardrails.Gate1Parallelism)
 	}
+	if c.Guardrails.MaxConcurrentRuns > MaxConcurrentRunsCap {
+		return fmt.Errorf("guardrails.max_concurrent_runs must be <= %d, got %d", MaxConcurrentRunsCap, c.Guardrails.MaxConcurrentRuns)
+	}
 	if c.Guardrails.CheckTimeoutSeconds > MaxCheckTimeoutSeconds {
 		return fmt.Errorf("guardrails.check_timeout_seconds must be <= %d, got %d", MaxCheckTimeoutSeconds, c.Guardrails.CheckTimeoutSeconds)
 	}
@@ -376,6 +474,18 @@ func (p *ProjectsFile) Validate() error {
 		if strings.TrimSpace(proj.Path) == "" {
 			return fmt.Errorf("project %q: path is required", id)
 		}
+		for rel := range proj.WorktreeLinks {
+			clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(rel)))
+			if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+				return fmt.Errorf("project %q: worktree_links key %q must be a relative path inside the repo", id, rel)
+			}
+		}
+		for _, rel := range proj.WorktreeDirs {
+			clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(rel)))
+			if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+				return fmt.Errorf("project %q: worktree_dirs entry %q must be a relative path inside the repo", id, rel)
+			}
+		}
 	}
 	return nil
 }
@@ -438,4 +548,39 @@ func InitHome(homeDir string, force bool) (*InitResult, error) {
 	}
 
 	return res, nil
+}
+
+// Clone returns a deep copy (YAML round-trip: every field is YAML-mapped). Each run gets its
+// own snapshot so TUI edits never race with running sessions (M10). nil-safe.
+func (c *Config) Clone() *Config {
+	if c == nil {
+		return nil
+	}
+	var out Config
+	if deepCopyYAML(c, &out) != nil {
+		cp := *c
+		return &cp
+	}
+	return &out
+}
+
+// Clone returns a deep copy of the projects file (see Config.Clone). nil-safe.
+func (p *ProjectsFile) Clone() *ProjectsFile {
+	if p == nil {
+		return nil
+	}
+	var out ProjectsFile
+	if deepCopyYAML(p, &out) != nil {
+		cp := *p
+		return &cp
+	}
+	return &out
+}
+
+func deepCopyYAML(in, out any) error {
+	raw, err := yaml.Marshal(in)
+	if err != nil {
+		return err
+	}
+	return yaml.Unmarshal(raw, out)
 }

@@ -56,7 +56,8 @@ func RenderHelpOverlay(theme panes.Theme, width int) string {
 		"  j / k ou ↑ / ↓ Mover cursor ou rolar conteúdo\n" +
 		"  h / l ou ← / → Rolar horizontalmente no painel direito (ex.: tabelas/código)\n" +
 		"  n              Abrir modal Nova Demanda (com autocomplete @projeto)\n" +
-		"  r              Retomar demanda selecionada com erro/interrompida (reaproveita artefatos e worktree)\n" +
+		"  r              Retomar demanda com erro/interrompida (modal: instruções opcionais ao Executor)\n" +
+		"  c              Na aba Diff & PR: copiar comando de reprodução / saída ou abrir arquivo no $EDITOR\n" +
 		"  Enter          No painel [3], define o agente ativo em config.yaml\n" +
 		"  R              Recarregar demandas, projetos e configuração do disco\n\n" +
 		"Projetos (@) — Painel [2]:\n" +
@@ -69,9 +70,9 @@ func RenderHelpOverlay(theme panes.Theme, width int) string {
 		"  Spec           a (aprovar), r (revisar com feedback), x (cancelar)\n" +
 		"  Delivery       ↑/↓ (estratégia), Enter (executar Git/PR determinístico)\n\n" +
 		"Segurança:\n" +
-		"  Ctrl+C         1x cancela run ativa (kill -pgid); 2x ou ocioso encerra a TUI\n" +
+		"  Ctrl+C         cancela a run selecionada (kill -pgid); sem run selecionada ativa: 2x cancela todas e sai\n" +
 		"  q              Encerra a TUI (ou fecha ajuda)\n\n" +
 		theme.FormatKeyHint("Esc/?", "Fechar ajuda")
 
-	return theme.ModalBox.Width(w).Render(body)
+	return theme.RenderModal(w, body)
 }

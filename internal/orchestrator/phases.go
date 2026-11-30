@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"koda/internal/agents"
@@ -42,6 +43,7 @@ type resumePoint struct {
 	review        *contracts.ReviewReport
 	consolidation *contracts.ConsolidationReport
 	executionLog  []byte
+	scopeExt      []contracts.ScopeExtension // 07-scope-extensions.json
 }
 
 // runState is the data handed from phase to phase within one run.
@@ -56,6 +58,10 @@ type runState struct {
 	questions   *contracts.QuestionsReport
 	discoveryMD string
 	answers     *contracts.AnswersReport
+
+	// priorFailures are the failures persisted by the previous attempt of a resumed run
+	// (failed 06-gate1.json or rejected 07-review.json); nil on fresh runs.
+	priorFailures *fixPlan
 
 	spec            *contracts.Spec
 	specMD          string
@@ -72,6 +78,8 @@ type runState struct {
 	skipExecuteAndGates bool
 	// fix is the per-project failure attribution driving the next FIX_PASS (nil on pass 1).
 	fix *fixPlan
+	// scopeExt are the out-of-plan files unlocked by Blind Critic defects (cumulative).
+	scopeExt []contracts.ScopeExtension
 	// diffCache holds the budgeted diff collected for the Critic; valid until the next execute pass.
 	diffCache  string
 	diffCached bool
@@ -160,6 +168,9 @@ func (s *RunSession) resolveResumePoint() *resumePoint {
 	}
 	if raw, err := st.ReadArtifact(s.runID, "06-execution.log"); err == nil && len(raw) > 0 {
 		rp.executionLog = raw
+	}
+	if raw, err := st.ReadArtifact(s.runID, scopeExtensionsArtifact); err == nil {
+		rp.scopeExt = loadScopeExtensions(raw)
 	}
 	return rp
 }
@@ -368,6 +379,9 @@ func (s *RunSession) runExecuteAndGates(rs *runState) *runEnd {
 		}
 	}
 
+	// Concurrent runs (M10): advertise which projects this run executes on.
+	defer s.engine.locks().JoinProjects(s.runID, rs.execOrder)()
+
 	workDirs, err := s.prepareWorktrees(rs.execOrder)
 	if err != nil {
 		return endWith(s.errorOrCancelledState(err), fmt.Errorf("prepare worktrees: %w", err))
@@ -382,6 +396,10 @@ func (s *RunSession) runExecuteAndGates(rs *runState) *runEnd {
 	if rp := rs.resume; rp != nil {
 		// Reuse already-valid Gate 1 / Review / Consolidation artifacts to skip completed phases.
 		rs.gate1, rs.review = rp.gate1, rp.review
+		rs.scopeExt = rp.scopeExt
+		if len(rs.scopeExt) > 0 {
+			s.emit(Event{Type: EventLog, Phase: "execute", Message: fmt.Sprintf("Resuming: honoring %d scope extension(s) from %s", len(rs.scopeExt), scopeExtensionsArtifact)})
+		}
 		if rp.consolidation != nil {
 			rs.consolidation = rp.consolidation
 			rs.skipExecuteAndGates = true
@@ -391,6 +409,9 @@ func (s *RunSession) runExecuteAndGates(rs *runState) *runEnd {
 			rs.skipExecuteAndGates = true
 			s.emit(Event{Type: EventLog, Phase: "critic", Message: "Resuming: Gate 1 and Blind Critic already approved — jumping to Consolidate"})
 		}
+		if !rs.skipExecuteAndGates {
+			rs.priorFailures = priorFailurePlan(rp, rs.spec, rs.execOrder, rs.scopeExt)
+		}
 		if !rs.skipExecuteAndGates && len(rp.executionLog) > 0 {
 			rs.execLog.Write(rp.executionLog)
 			if !strings.HasSuffix(string(rp.executionLog), "\n") {
@@ -399,6 +420,9 @@ func (s *RunSession) runExecuteAndGates(rs *runState) *runEnd {
 		}
 	}
 	if rs.skipExecuteAndGates {
+		if s.operatorNotes != "" {
+			s.emit(Event{Type: EventLog, Phase: "execute", Message: "Resume instructions ignored: execution and gates are already complete for this run"})
+		}
 		return nil
 	}
 
@@ -420,7 +444,7 @@ func (s *RunSession) runExecuteAndGates(rs *runState) *runEnd {
 
 		// ----- GATE 1 (Deterministic Go, 0 tokens) -----
 		s.transition(store.StateGate1, fmt.Sprintf("Running deterministic Gate 1 checks (Pass %d)", pass))
-		gate1, err := s.runGate1(pass, rs.spec, rs.execOrder, rs.workDirs)
+		gate1, err := s.runGate1(pass, rs.spec, rs.execOrder, rs.workDirs, rs.scopeExt)
 		if err != nil {
 			return endWith(s.errorOrCancelledState(err), fmt.Errorf("gate1: %w", err))
 		}
@@ -455,6 +479,9 @@ func (s *RunSession) runExecuteAndGates(rs *runState) *runEnd {
 		if fixPassCount < maxFixPasses {
 			fixPassCount++
 			s.emit(Event{Type: EventLog, Phase: "critic", Message: "Blind Critic rejected diff; triggering bounded FIX_PASS (1/1)"})
+			if err := s.applyScopeExtensions(rs, review); err != nil {
+				return endWith(store.StateError, err)
+			}
 			rs.fix = s.planFixPass(rs, gate1, review)
 			continue
 		}
@@ -469,7 +496,7 @@ func (s *RunSession) executePass(rs *runState, pass int) *runEnd {
 	st := s.engine.deps.Store
 	rs.diffCache, rs.diffCached = "", false // worktrees are about to change
 	for _, projID := range rs.execOrder {
-		plan, hasPlan := findChangePlan(rs.spec, projID)
+		plan, hasPlan := effectivePlan(rs.spec, projID, rs.scopeExt)
 		if !hasPlan {
 			continue
 		}
@@ -493,23 +520,32 @@ func (s *RunSession) executePass(rs *runState, pass int) *runEnd {
 			return endWith(store.StateError, fmt.Errorf("compose execute skills for @%s: %w", projID, err))
 		}
 
-		isResumeDirty := false
+		var rb *resumeBrief
 		if s.resuming && pass == 1 {
+			rb = &resumeBrief{}
 			if changed, err := gitops.ChangedFiles(s.ctx, workDir); err == nil && len(changed) > 0 {
-				isResumeDirty = true
+				rb.dirty = true
+			}
+			if rs.priorFailures != nil {
+				rb.prior = rs.priorFailures.failuresFor(projID)
 			}
 		}
 
 		if pass > 1 && fix == nil {
 			fix = &projectFailures{} // defensive: a FIX_PASS prompt is always in fix mode
 		}
-		execPrompt := buildExecutePrompt(execSkills.Render(), rs.specMD, plan, fix, isResumeDirty)
+		execPrompt := buildExecutePrompt(execSkills.Render(), rs.specMD, plan, fix, rb, s.operatorNotes, gate1Commands(plan, projCfg))
+		if s.engine.locks().OtherRunsOn(projID, s.runID) > 0 {
+			execPrompt += concurrentRunsNote
+		}
 		evCh, resCh := s.engine.deps.Runner.Run(s.ctx, agents.Request{
 			Prompt:  execPrompt,
 			Role:    s.roleForPhase("execute", agents.RoleExecutor),
 			Mode:    agents.ModeExecute,
 			WorkDir: workDir,
 			Timeout: s.timeoutForPhase("execute"),
+			// Pre-authorized so the Executor can reproduce Gate 1 and verify its own fixes.
+			AllowedCommands: executorAllowedCommands(plan, projCfg),
 		})
 
 		execLog := &rs.execLog
@@ -686,6 +722,7 @@ func (s *RunSession) runDelivery(rs *runState) *runEnd {
 	}
 	s.emit(Event{Type: EventArtifactWritten, Phase: "delivery", Artifact: "09-delivery.json"})
 	s.emit(Event{Type: EventDeliveryResult, Phase: "delivery", Delivery: deliveryReport})
+	s.cleanupPathDepLinks(deliveryReport)
 
 	if strategy == "discard" {
 		return &runEnd{state: store.StateCancelled, delivery: deliveryReport}
@@ -698,5 +735,41 @@ func (s *RunSession) jsonOptions(phase string, composed skills.ComposedSkills) a
 		MaxRepairRetries: s.engine.deps.Config.Guardrails.MaxJSONRepairRetries,
 		OnEvent:          s.streamForwarder(phase, ""),
 		SchemaHint:       composed.PhaseSchemaHint(),
+	}
+}
+
+// priorFailurePlan attributes the failures of the interrupted attempt so the resumed
+// Executor knows why it stopped. A review is only trusted when Gate 1 passed in the same pass
+// (07-review.json from an older pass is stale once a later Gate 1 failed).
+func priorFailurePlan(rp *resumePoint, spec *contracts.Spec, execOrder []string, exts []contracts.ScopeExtension) *fixPlan {
+	if rp == nil || rp.gate1 == nil {
+		return nil
+	}
+	// Violations covered by a granted extension are not failures anymore (never "revert" a
+	// file the Critic required).
+	g := dropExtendedViolations(rp.gate1, exts)
+	if !g.Passed {
+		return buildFixPlan(g, nil, spec, execOrder)
+	}
+	if rp.review != nil && rp.review.Verdict != "approve" && rp.review.Pass == g.Pass {
+		return buildFixPlan(g, rp.review, spec, execOrder)
+	}
+	return nil
+}
+
+// cleanupPathDepLinks removes the path-dependency symlinks of the run dir once every worktree
+// of the run was cleaned by delivery (kept otherwise, so preserved worktrees stay checkable).
+func (s *RunSession) cleanupPathDepLinks(rep *contracts.DeliveryReport) {
+	cfg := s.engine.deps.Config
+	if !cfg.Guardrails.UseGitWorktree || rep == nil || len(rep.Repositories) == 0 {
+		return
+	}
+	for _, r := range rep.Repositories {
+		if !r.WorktreeCleaned {
+			return
+		}
+	}
+	if base, err := WorktreeBaseDir(cfg, s.engine.deps.HomeDir); err == nil {
+		gitops.RemovePathDepLinks(filepath.Join(base, s.runID), nil)
 	}
 }

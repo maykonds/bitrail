@@ -699,6 +699,7 @@ func TestFSMResumeAfterExecuteTimeoutReusesWorktreeAndArtifacts(t *testing.T) {
 	runID := newRunIDBox()
 	var sawResumePrompt bool
 	var sawExistingPartialEdit bool
+	var sawOperatorNotes bool
 	resumedCalls := 0
 
 	runner := &fakeRunner{}
@@ -721,6 +722,9 @@ func TestFSMResumeAfterExecuteTimeoutReusesWorktreeAndArtifacts(t *testing.T) {
 			resumedCalls++
 			if strings.Contains(req.Prompt, "# MODE: RESUME") {
 				sawResumePrompt = true
+			}
+			if strings.Contains(req.Prompt, "# OPERATOR INSTRUCTIONS (resume)") && strings.Contains(req.Prompt, "use absolute plugin path") {
+				sawOperatorNotes = true
 			}
 			if data, err := os.ReadFile(filepath.Join(req.WorkDir, "app.go")); err == nil && strings.Contains(string(data), "partial") {
 				sawExistingPartialEdit = true
@@ -766,7 +770,7 @@ func TestFSMResumeAfterExecuteTimeoutReusesWorktreeAndArtifacts(t *testing.T) {
 	}
 
 	// Resume the failed run
-	sess2, err := eng.Resume(context.Background(), ResumeOptions{RunID: runID.Get()})
+	sess2, err := eng.Resume(context.Background(), ResumeOptions{RunID: runID.Get(), Instructions: "  use absolute plugin path  "})
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
@@ -781,6 +785,12 @@ func TestFSMResumeAfterExecuteTimeoutReusesWorktreeAndArtifacts(t *testing.T) {
 	}
 	if !sawResumePrompt {
 		t.Fatal("expected resumed Execute prompt to contain '# MODE: RESUME'")
+	}
+	if !sawOperatorNotes {
+		t.Fatal("expected resumed Execute prompt to carry the operator instructions")
+	}
+	if notes, err := st.ReadArtifact(runID.Get(), resumeNotesArtifact); err != nil || !strings.Contains(string(notes), "use absolute plugin path") {
+		t.Fatalf("expected resume-notes.md with the instructions, got %q err=%v", notes, err)
 	}
 	if !sawExistingPartialEdit {
 		t.Fatal("expected resumed Execute to reuse existing dirty worktree with partial edit")

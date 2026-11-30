@@ -657,3 +657,53 @@ func TestRunJSONSumsUsageAcrossRepairs(t *testing.T) {
 		t.Fatalf("repair usage = %+v", res.RepairUsage)
 	}
 }
+
+func TestBuildArgsAllowedCommands(t *testing.T) {
+	claude, err := NewRunner("claude", config.AgentConfig{
+		Binary:     "claude",
+		ModelFlag:  "--model",
+		AddDirFlag: "--add-dir",
+		Models:     config.AgentModelsConfig{Orchestrator: "opus", Executor: "sonnet"},
+		Modes:      config.AgentModesConfig{ReadOnly: []string{"--permission-mode", "plan"}, Execute: []string{"--permission-mode", "acceptEdits"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmds := []string{"composer test:functional", " composer  test:functional ", "php -l a.php", "bad (x)", ""}
+
+	args, _, err := claude.BuildArgs(Request{Role: RoleExecutor, Mode: ModeExecute, AllowedCommands: cmds, AddDirs: []string{"/r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"--model", "sonnet", "--permission-mode", "acceptEdits",
+		"--allowedTools", "Bash(composer test:functional:*)", "Bash(php -l a.php:*)",
+		"--add-dir", "/r",
+	}
+	if !reflect.DeepEqual(args, want) {
+		t.Fatalf("execute args=%v, want %v", args, want)
+	}
+
+	// Read-only never pre-authorizes commands.
+	args, _, _ = claude.BuildArgs(Request{Role: RoleOrchestrator, Mode: ModeReadOnly, AllowedCommands: cmds})
+	for _, a := range args {
+		if a == "--allowedTools" {
+			t.Fatalf("read_only args must not carry --allowedTools: %v", args)
+		}
+	}
+
+	// Explicitly disabled, and unknown CLIs without a flag: no rules.
+	for _, ag := range []config.AgentConfig{
+		{Binary: "claude", AllowedToolsFlag: "none"},
+		{Binary: "agy"},
+	} {
+		ag.Models = config.AgentModelsConfig{Orchestrator: "o", Executor: "e"}
+		r, _ := NewRunner("x", ag)
+		args, _, _ := r.BuildArgs(Request{Role: RoleExecutor, Mode: ModeExecute, AllowedCommands: cmds})
+		for _, a := range args {
+			if strings.HasPrefix(a, "Bash(") || a == "--allowedTools" {
+				t.Fatalf("%s: unexpected allowed rules %v", ag.Binary, args)
+			}
+		}
+	}
+}

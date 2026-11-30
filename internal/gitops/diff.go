@@ -104,7 +104,7 @@ func DiffWithOptions(ctx context.Context, workDir string, opts DiffOptions) (str
 	budgetExceeded := false
 	for _, chunk := range chunks {
 		p := chunkPath(chunk)
-		if glob := matchExcludeGlob(p, opts.ExcludeGlobs); glob != "" {
+		if glob := MatchGlob(p, opts.ExcludeGlobs); glob != "" {
 			b.WriteString(chunkSummary(chunk, p, "excluded by "+glob))
 			continue
 		}
@@ -219,18 +219,39 @@ func truncateChunk(chunk string, max int) string {
 	return cut + fmt.Sprintf("[truncated: %d bytes]\n", len(chunk)-len(cut))
 }
 
-func matchExcludeGlob(p string, globs []string) string {
+// MatchGlob returns the first glob matching the repo-relative path p ("" when none). Each
+// glob is matched (path.Match) against the full path and against its base name; in addition
+// "dir/**" matches everything under dir and "**/x" matches x at any depth.
+func MatchGlob(p string, globs []string) string {
+	p = normalizeRelPath(p)
 	base := path.Base(p)
 	for _, g := range globs {
 		g = strings.TrimSpace(g)
 		if g == "" {
 			continue
 		}
-		if ok, _ := path.Match(g, p); ok {
+		if prefix, ok := strings.CutSuffix(g, "/**"); ok && (p == prefix || strings.HasPrefix(p, prefix+"/")) {
 			return g
 		}
-		if ok, _ := path.Match(g, base); ok {
+		pattern := strings.TrimPrefix(g, "**/")
+		if ok, _ := path.Match(pattern, p); ok {
 			return g
+		}
+		if ok, _ := path.Match(pattern, base); ok {
+			return g
+		}
+		if pattern != g {
+			// "**/dir/x": match any trailing segment sequence of p.
+			for rest := p; ; {
+				i := strings.IndexByte(rest, '/')
+				if i < 0 {
+					break
+				}
+				rest = rest[i+1:]
+				if ok, _ := path.Match(pattern, rest); ok {
+					return g
+				}
+			}
 		}
 	}
 	return ""

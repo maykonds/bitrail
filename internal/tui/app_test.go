@@ -281,7 +281,7 @@ func (d *tuiDriver) waitUntil(stop func() bool) {
 			_, nextCmd := d.app.Update(msg)
 			d.enqueue(nextCmd)
 		case <-deadline:
-			d.t.Fatalf("timeout waiting for TUI state; current status=%q activeSession=%v", d.app.statusMsg, d.app.activeSession != nil)
+			d.t.Fatalf("timeout waiting for TUI state; current status=%q activeSession=%v", d.app.statusMsg, d.app.hasActiveRuns())
 		}
 	}
 }
@@ -356,7 +356,7 @@ func TestTUIFullLifecycleEndToEnd(t *testing.T) {
 		drv.sendKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 	}
 	drv.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
-	if app.activeSession == nil {
+	if !app.hasActiveRuns() {
 		t.Fatalf("expected active FSM session after modal submit, status=%q", app.statusMsg)
 	}
 
@@ -385,7 +385,7 @@ func TestTUIFullLifecycleEndToEnd(t *testing.T) {
 	// 5. Confirm delivery strategy (commit_only default) with Enter and drive until DONE.
 	drv.sendKey(tea.KeyMsg{Type: tea.KeyEnter})
 	drv.waitUntil(func() bool {
-		return app.activeSession == nil && app.demandsPane.Current() != nil && app.demandsPane.Current().State == store.StateDone
+		return !app.hasActiveRuns() && app.demandsPane.Current() != nil && app.demandsPane.Current().State == store.StateDone
 	})
 
 	cur := app.demandsPane.Current()
@@ -417,7 +417,7 @@ func TestTUISafeCtrlCCancel(t *testing.T) {
 	drv := newTUIDriver(t, app)
 
 	startCmd := app.startDemand("@demo testar cancelamento", "")
-	if app.activeSession == nil {
+	if !app.hasActiveRuns() {
 		t.Fatalf("expected active session")
 	}
 	drv.enqueue(startCmd)
@@ -427,13 +427,13 @@ func TestTUISafeCtrlCCancel(t *testing.T) {
 	if cmd1 != nil {
 		t.Fatalf("expected first Ctrl+C during active run not to quit immediately")
 	}
-	if !app.cancelRequested {
-		t.Fatalf("expected cancelRequested=true after first Ctrl+C")
+	if s := app.selectedSlot(); s == nil || !s.cancelRequested {
+		t.Fatalf("expected the selected run to be cancelled after first Ctrl+C")
 	}
 
-	// Drain until FSM reaches CANCELLED and clears activeSession.
+	// Drain until FSM reaches CANCELLED and clears its run slot.
 	drv.waitUntil(func() bool {
-		return app.activeSession == nil
+		return !app.hasActiveRuns()
 	})
 
 	// Now idle Ctrl+C quits cleanly.
