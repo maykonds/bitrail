@@ -300,7 +300,7 @@ func TestTUILayoutAndAgentSwitch(t *testing.T) {
 	for _, sz := range []tea.WindowSizeMsg{{Width: 120, Height: 36}, {Width: 80, Height: 24}, {Width: 160, Height: 50}} {
 		app.Update(sz)
 		view := app.View()
-		for _, expected := range []string{"[1] Demandas", "[2] Projetos (@)", "[3] Agentes & Modelos", "Resumo", "Perguntas", "Spec", "Logs -p", "Diff & PR"} {
+		for _, expected := range []string{"[1] Demandas", "[2] Projetos", "[3] Agentes", "Resumo", "Perguntas", "Spec", "Logs -p", "Diff & PR"} {
 			if !strings.Contains(view, expected) {
 				t.Fatalf("size %dx%d: expected view to contain %q", sz.Width, sz.Height, expected)
 			}
