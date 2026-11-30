@@ -157,12 +157,32 @@ type MemoryBudgetsConfig struct {
 
 // DeliveryConfig defines deterministic Git/PR delivery behavior.
 type DeliveryConfig struct {
-	DefaultStrategy          string `yaml:"default_strategy"`
-	BranchPrefix             string `yaml:"branch_prefix"`
-	SplitMemoryCommit        bool   `yaml:"split_memory_commit"`
-	PRProvider               string `yaml:"pr_provider"`
-	PRDraft                  bool   `yaml:"pr_draft"`
-	CleanupWorktreeOnSuccess bool   `yaml:"cleanup_worktree_on_success"`
+	DefaultStrategy          string   `yaml:"default_strategy"`
+	BranchPrefix             string   `yaml:"branch_prefix"`
+	SplitMemoryCommit        bool     `yaml:"split_memory_commit"`
+	PRProvider               string   `yaml:"pr_provider"`
+	PRDraft                  bool     `yaml:"pr_draft"`
+	CleanupWorktreeOnSuccess bool     `yaml:"cleanup_worktree_on_success"`
+	GiteaHosts               []string `yaml:"gitea_hosts,omitempty"`
+	GHBinary                 string   `yaml:"gh_binary,omitempty"`
+	TeaBinary                string   `yaml:"tea_binary,omitempty"`
+}
+
+// PRBinary returns the CLI binary for a resolved PR provider ("" for none/unknown).
+func (d DeliveryConfig) PRBinary(provider string) string {
+	switch provider {
+	case "gh":
+		if b := strings.TrimSpace(d.GHBinary); b != "" {
+			return b
+		}
+		return "gh"
+	case "tea":
+		if b := strings.TrimSpace(d.TeaBinary); b != "" {
+			return b
+		}
+		return "tea"
+	}
+	return ""
 }
 
 // AgentConfig defines CLI invocation details for a local agent.
@@ -226,6 +246,7 @@ type ProjectsFile struct {
 // ProjectConfig defines a registered @project target.
 type ProjectConfig struct {
 	DisplayName     string            `yaml:"display_name"`
+	PRProvider      string            `yaml:"pr_provider,omitempty"`
 	Path            string            `yaml:"path"`
 	Stack           string            `yaml:"stack"`
 	DefaultBranch   string            `yaml:"default_branch"`
@@ -249,6 +270,17 @@ type ProjectConfig struct {
 	// AllowedCommands lists extra shell command prefixes the Executor may run without
 	// approval (on top of the Gate 1 verification commands), e.g. "php -l", "git diff --stat".
 	AllowedCommands []string `yaml:"allowed_commands,omitempty"`
+}
+
+// EffectivePRProvider returns the project's pr_provider, else the global one, else "gh".
+func (p ProjectConfig) EffectivePRProvider(global string) string {
+	if v := strings.TrimSpace(p.PRProvider); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(global); v != "" {
+		return v
+	}
+	return "gh"
 }
 
 // EffectiveScopeExempt returns scope_exempt plus every worktree_links path and worktree_dirs tree.
@@ -424,7 +456,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("delivery.default_strategy invalid: %q", c.Delivery.DefaultStrategy)
 	}
 	switch c.Delivery.PRProvider {
-	case "gh", "none":
+	case "gh", "tea", "auto", "none":
 	default:
 		return fmt.Errorf("delivery.pr_provider invalid: %q", c.Delivery.PRProvider)
 	}
@@ -473,6 +505,11 @@ func (p *ProjectsFile) Validate() error {
 		}
 		if strings.TrimSpace(proj.Path) == "" {
 			return fmt.Errorf("project %q: path is required", id)
+		}
+		switch proj.PRProvider {
+		case "", "auto", "gh", "tea", "none":
+		default:
+			return fmt.Errorf("project %q: pr_provider invalid: %q", id, proj.PRProvider)
 		}
 		for rel := range proj.WorktreeLinks {
 			clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(rel)))

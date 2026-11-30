@@ -855,6 +855,32 @@ func (s *RunSession) deliverRepositories(
 
 	var relatedPRs []gitops.RelatedPR
 
+	// Fail fast: resolve provider + CLI for every project before any commit/push.
+	resolvedProviders := make(map[string]string, len(execOrder))
+	if strategy == "commit_push_pr" {
+		for _, projID := range execOrder {
+			projCfg := s.engine.deps.ProjectsFile.Projects[projID]
+			repoDir, err := config.ExpandPath(projCfg.Path)
+			if err != nil {
+				return nil, fmt.Errorf("expand repo path for @%s: %w", projID, err)
+			}
+			configured := projCfg.EffectivePRProvider(cfg.Delivery.PRProvider)
+			resolved, err := gitops.ResolvePRProvider(s.ctx, repoDir, configured, cfg.Delivery.GiteaHosts)
+			if err != nil {
+				return nil, fmt.Errorf("deliver @%s: %w", projID, err)
+			}
+			binary := cfg.Delivery.PRBinary(resolved)
+			if resolved == "gh" && s.engine.deps.GHBinary != "" {
+				binary = s.engine.deps.GHBinary
+			}
+			if _, err := gitops.CheckPRBinary(resolved, binary); err != nil {
+				return nil, fmt.Errorf("deliver @%s: %w", projID, err)
+			}
+			resolvedProviders[projID] = resolved
+			s.emit(Event{Type: EventLog, Phase: "delivery", Project: projID, Message: fmt.Sprintf("PR provider: %s (%s)", resolved, configured)})
+		}
+	}
+
 	for _, projID := range execOrder {
 		projCfg := s.engine.deps.ProjectsFile.Projects[projID]
 		repoDir, err := config.ExpandPath(projCfg.Path)
@@ -918,12 +944,13 @@ func (s *RunSession) deliverRepositories(
 			SplitMemoryCommit:        cfg.Delivery.SplitMemoryCommit,
 			CodeCommitMessage:        codeCommitMsg,
 			MemoryCommitMessage:      memCommitMsg,
-			PRProvider:               cfg.Delivery.PRProvider,
+			PRProvider:               prProviderFor(resolvedProviders, projID),
 			PRTitle:                  fmt.Sprintf("%s: %s", spec.CommitType, spec.Title),
 			PRBody:                   prBody,
 			PRDraft:                  cfg.Delivery.PRDraft,
 			CleanupWorktreeOnSuccess: cfg.Delivery.CleanupWorktreeOnSuccess,
-			GHBinary:                 s.engine.deps.GHBinary,
+			GHBinary:                 ghBinaryFor(cfg, s.engine.deps.GHBinary),
+			TeaBinary:                cfg.Delivery.PRBinary("tea"),
 			PushFunc:                 s.engine.deps.PushFunc,
 			ScopeExempt:              projCfg.EffectiveScopeExempt(),
 		})
@@ -939,6 +966,22 @@ func (s *RunSession) deliverRepositories(
 	}
 
 	return report, nil
+}
+
+// prProviderFor returns the pre-resolved provider for a project ("none" when not resolved).
+func prProviderFor(resolved map[string]string, projID string) string {
+	if p, ok := resolved[projID]; ok {
+		return p
+	}
+	return "none"
+}
+
+// ghBinaryFor prefers the dependency override (tests) over delivery.gh_binary.
+func ghBinaryFor(cfg *config.Config, override string) string {
+	if override != "" {
+		return override
+	}
+	return cfg.Delivery.PRBinary("gh")
 }
 
 func (s *RunSession) resolveProjectMetadata(projects []string) (map[string]string, []string, error) {

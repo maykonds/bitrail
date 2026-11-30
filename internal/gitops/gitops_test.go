@@ -251,6 +251,111 @@ func TestDeliverDiscard(t *testing.T) {
 	}
 }
 
+// writeFakeTea writes a unix fake `tea` that logs argv (one per line) to logPath and prints stdout.
+func writeFakeTea(t *testing.T, logPath, stdout string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "tea")
+	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '" + logPath + "'; done\nprintf '%s\\n' '" + stdout + "'\n"
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake tea: %v", err)
+	}
+	return p
+}
+
+func TestDeliverTeaPR(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake tea is a sh script")
+	}
+	for _, draft := range []bool{false, true} {
+		ctx := context.Background()
+		repo := initTestRepo(t)
+		wtPath := filepath.Join(t.TempDir(), "worktrees", "run-tea", "demo")
+		if err := CreateWorktree(ctx, repo, wtPath, "main"); err != nil {
+			t.Fatalf("CreateWorktree: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(wtPath, "main.go"), []byte("package main\n\nfunc main() { println(\"t\") }\n"), 0o644); err != nil {
+			t.Fatalf("write main.go: %v", err)
+		}
+		logPath := filepath.Join(t.TempDir(), "argv.log")
+		fakeTea := writeFakeTea(t, logPath, "Creating pull request...\nhttps://gitea.example.com/org/demo/pulls/7")
+
+		del, err := Deliver(ctx, DeliverRequest{
+			RepoDir:           repo,
+			WorktreeDir:       wtPath,
+			Project:           "demo",
+			BaseBranch:        "main",
+			BranchName:        "feat/koda-tea",
+			Strategy:          "commit_push_pr",
+			CodeCommitMessage: "feat(demo): tea",
+			PRProvider:        "tea",
+			PRTitle:           "feat: tea",
+			PRBody:            "line1\n\"quoted\"\n",
+			PRDraft:           draft,
+			TeaBinary:         fakeTea,
+			PushFunc:          func(context.Context, string, string) error { return nil },
+		})
+		if err != nil {
+			t.Fatalf("Deliver: %v", err)
+		}
+		if del.PRURL != "https://gitea.example.com/org/demo/pulls/7" {
+			t.Fatalf("unexpected PRURL %q", del.PRURL)
+		}
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read argv log: %v", err)
+		}
+		argv := string(raw)
+		wantTitle := "feat: tea"
+		if draft {
+			wantTitle = "WIP: feat: tea"
+		}
+		for _, want := range []string{"pr\ncreate\n", "--head\nfeat/koda-tea\n", "--title\n" + wantTitle + "\n", "--description\nline1\n\"quoted\"\n", "--base\nmain\n"} {
+			if !strings.Contains(argv, want) {
+				t.Fatalf("draft=%v: argv missing %q:\n%s", draft, want, argv)
+			}
+		}
+	}
+}
+
+func TestDeliverMissingCLIFailsBeforeCommit(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestRepo(t)
+	wtPath := filepath.Join(t.TempDir(), "worktrees", "run-missing", "demo")
+	if err := CreateWorktree(ctx, repo, wtPath, "main"); err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wtPath, "main.go"), []byte("package main\n\nfunc main() { println(\"m\") }\n"), 0o644); err != nil {
+		t.Fatalf("write main.go: %v", err)
+	}
+	before := strings.TrimSpace(mustGit(t, wtPath, "rev-parse", "HEAD"))
+
+	_, err := Deliver(ctx, DeliverRequest{
+		RepoDir:           repo,
+		WorktreeDir:       wtPath,
+		Project:           "demo",
+		BaseBranch:        "main",
+		BranchName:        "feat/koda-missing",
+		Strategy:          "commit_push_pr",
+		CodeCommitMessage: "feat(demo): x",
+		PRProvider:        "tea",
+		TeaBinary:         "koda-definitely-missing-binary",
+	})
+	if err == nil || !strings.Contains(err.Error(), "delivery.tea_binary") {
+		t.Fatalf("expected missing CLI error, got %v", err)
+	}
+	if after := strings.TrimSpace(mustGit(t, wtPath, "rev-parse", "HEAD")); after != before {
+		t.Fatalf("a commit was created despite missing CLI")
+	}
+
+	_, err = Deliver(ctx, DeliverRequest{
+		RepoDir: repo, WorktreeDir: wtPath, Project: "demo", BranchName: "feat/koda-bad",
+		Strategy: "commit_push_pr", PRProvider: "auto",
+	})
+	if err == nil {
+		t.Fatalf("expected error for unresolved provider auto")
+	}
+}
+
 func writeFakeGH(t *testing.T, prURL string) string {
 	t.Helper()
 	dir := t.TempDir()

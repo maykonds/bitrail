@@ -34,6 +34,8 @@ projects:
     path: "/home/dev/workspace/example-api"
     stack: "php"
     default_branch: "main"
+    # Opcional: sobrescreve delivery.pr_provider (auto | gh | tea | none).
+    # pr_provider: "tea"
     related_projects: []
     target:
       runtime: "PHP 7.4 / Composer 2"

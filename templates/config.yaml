@@ -41,8 +41,13 @@ delivery:
   default_strategy: "commit_push_pr"   # commit_push_pr | commit_push | commit_only
   branch_prefix: "koda"                # gera <commit_type>/koda-<slug>
   split_memory_commit: true            # 1 commit de código + 1 commit docs(koda)
-  pr_provider: "gh"                    # gh | none
-  pr_draft: false
+  pr_provider: "gh"                    # gh | tea | auto | none (projects.yaml pode sobrescrever por projeto)
+  # auto: origin github.com -> gh; host listado em gitea_hosts -> tea; senão erro.
+  # Aliases do ~/.ssh/config (ex.: git@my-gitea:org/repo) só casam se o alias estiver em gitea_hosts.
+  # gitea_hosts: ["gitea.example.com"]
+  # gh_binary: "gh"                    # default
+  # tea_binary: "tea"                  # default
+  pr_draft: false                      # tea: prefixa o título com "WIP: "
   cleanup_worktree_on_success: true
 
 agents:
