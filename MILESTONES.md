@@ -77,8 +77,8 @@
 
 ## M9 — Limpeza e Paralelismo de Checks
 - **Entregas:**
-  - [ ] D2 — Deduplicação e remoção de código morto na TUI + `panes/left_test.go`.
-  - [ ] D3 — Gate 1 paralelo por projeto (`guardrails.gate1_parallelism`, máx. 4) com relatório em ordem determinística.
+  - [x] D2 — Deduplicação e remoção de código morto na TUI + `panes/left_test.go`.
+  - [x] D3 — Gate 1 paralelo por projeto (`guardrails.gate1_parallelism`, máx. 4) com relatório em ordem determinística.
 - **Aceite:** `-race` verde; 2 projetos com `sleep 1` < 1,8 s; ordem do `06-gate1.json` estável.
 
 ## DONE WHEN (MVP v0.1)

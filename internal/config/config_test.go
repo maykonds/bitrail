@@ -200,3 +200,25 @@ func TestDiffBudgetDefaults(t *testing.T) {
 		t.Fatalf("template globs = %v", cfg.Guardrails.DiffExcludeGlobs)
 	}
 }
+
+func TestGate1ParallelismDefaultsAndCap(t *testing.T) {
+	var g GuardrailsConfig
+	for _, tc := range []struct{ cfg, projects, want int }{{0, 2, 2}, {0, 7, 4}, {-1, 3, 3}, {2, 5, 2}, {4, 1, 1}, {0, 0, 1}} {
+		g.Gate1Parallelism = tc.cfg
+		if got := g.EffectiveGate1Parallelism(tc.projects); got != tc.want {
+			t.Fatalf("parallelism(%d, %d projects) = %d, want %d", tc.cfg, tc.projects, got, tc.want)
+		}
+	}
+	home := filepath.Join(t.TempDir(), ".koda")
+	if _, err := InitHome(home, false); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(filepath.Join(home, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Guardrails.Gate1Parallelism = MaxGate1Parallelism + 1
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("gate1_parallelism above the cap must be rejected")
+	}
+}

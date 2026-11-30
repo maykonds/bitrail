@@ -41,6 +41,30 @@ type GuardrailsConfig struct {
 	DiffBudget DiffBudgetConfig `yaml:"diff_budget,omitempty"`
 	// DiffExcludeGlobs are summarized instead of diffed (nil = DefaultDiffExcludeGlobs).
 	DiffExcludeGlobs []string `yaml:"diff_exclude_globs,omitempty"`
+	// Gate1Parallelism bounds how many projects run their Gate 1 checks concurrently
+	// (<= 0 = one per project; capped at MaxGate1Parallelism).
+	Gate1Parallelism int `yaml:"gate1_parallelism,omitempty"`
+}
+
+// MaxGate1Parallelism caps concurrent per-project Gate 1 check runs.
+const MaxGate1Parallelism = 4
+
+// EffectiveGate1Parallelism returns the worker count for nProjects projects.
+func (g GuardrailsConfig) EffectiveGate1Parallelism(nProjects int) int {
+	n := g.Gate1Parallelism
+	if n <= 0 {
+		n = nProjects
+	}
+	if n > MaxGate1Parallelism {
+		n = MaxGate1Parallelism
+	}
+	if n > nProjects {
+		n = nProjects
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
 }
 
 // DiffBudgetConfig caps the LLM-facing diff size.
@@ -275,6 +299,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Guardrails.MaxCompactionPasses < 0 || c.Guardrails.MaxCompactionPasses > 1 {
 		return fmt.Errorf("guardrails.max_compaction_passes must be 0 or 1, got %d", c.Guardrails.MaxCompactionPasses)
+	}
+	if c.Guardrails.Gate1Parallelism > MaxGate1Parallelism {
+		return fmt.Errorf("guardrails.gate1_parallelism must be <= %d, got %d", MaxGate1Parallelism, c.Guardrails.Gate1Parallelism)
 	}
 	if c.Guardrails.CheckTimeoutSeconds > MaxCheckTimeoutSeconds {
 		return fmt.Errorf("guardrails.check_timeout_seconds must be <= %d, got %d", MaxCheckTimeoutSeconds, c.Guardrails.CheckTimeoutSeconds)

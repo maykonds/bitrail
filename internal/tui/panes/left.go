@@ -14,15 +14,6 @@ import (
 	"koda/internal/store"
 )
 
-// LeftPaneID identifies one of the three stacked panes in the left column.
-type LeftPaneID int
-
-const (
-	PaneDemands LeftPaneID = iota
-	PaneProjects
-	PaneAgents
-)
-
 // DemandListPane renders [1] Demandas in Atelier Noir style.
 type DemandListPane struct {
 	Runs     []store.RunMeta
@@ -32,34 +23,14 @@ type DemandListPane struct {
 }
 
 // Move adjusts the selection cursor by delta.
-func (p *DemandListPane) Move(delta int) {
-	if len(p.Runs) == 0 {
-		p.Selected = 0
-		return
-	}
-	p.Selected = Clamp(p.Selected+delta, 0, len(p.Runs)-1)
-}
+func (p *DemandListPane) Move(delta int) { p.Selected = moveCursor(p.Selected, len(p.Runs), delta) }
 
-// Current returns the currently selected RunMeta, or nil if empty.
-func (p *DemandListPane) Current() *store.RunMeta {
-	if len(p.Runs) == 0 || p.Selected < 0 || p.Selected >= len(p.Runs) {
-		return nil
-	}
-	r := p.Runs[p.Selected]
-	return &r
-}
+// Current returns a copy of the currently selected RunMeta, or nil if empty.
+func (p *DemandListPane) Current() *store.RunMeta { return currentItem(p.Runs, p.Selected) }
 
 // SelectByID selects a run by its RunID if present.
 func (p *DemandListPane) SelectByID(runID string) {
-	for i, r := range p.Runs {
-		if r.RunID == runID {
-			p.Selected = i
-			return
-		}
-	}
-	if p.Selected >= len(p.Runs) && len(p.Runs) > 0 {
-		p.Selected = len(p.Runs) - 1
-	}
+	p.Selected = selectWhere(p.Runs, p.Selected, func(r store.RunMeta) bool { return r.RunID == runID })
 }
 
 // demandDetailRows is the height of the selected-demand detail block (divider + 3 lines).
@@ -212,34 +183,14 @@ func (p *ProjectListPane) SetProjects(pf *config.ProjectsFile) {
 }
 
 // Move adjusts the selection cursor by delta.
-func (p *ProjectListPane) Move(delta int) {
-	if len(p.Items) == 0 {
-		p.Selected = 0
-		return
-	}
-	p.Selected = Clamp(p.Selected+delta, 0, len(p.Items)-1)
-}
+func (p *ProjectListPane) Move(delta int) { p.Selected = moveCursor(p.Selected, len(p.Items), delta) }
 
-// Current returns the currently selected ProjectItem, or nil.
-func (p *ProjectListPane) Current() *ProjectItem {
-	if len(p.Items) == 0 || p.Selected < 0 || p.Selected >= len(p.Items) {
-		return nil
-	}
-	it := p.Items[p.Selected]
-	return &it
-}
+// Current returns a copy of the currently selected ProjectItem, or nil.
+func (p *ProjectListPane) Current() *ProjectItem { return currentItem(p.Items, p.Selected) }
 
 // SelectByID moves selection to the project with the given ID if present.
 func (p *ProjectListPane) SelectByID(id string) {
-	for i, it := range p.Items {
-		if it.ID == id {
-			p.Selected = i
-			return
-		}
-	}
-	if p.Selected >= len(p.Items) && len(p.Items) > 0 {
-		p.Selected = len(p.Items) - 1
-	}
+	p.Selected = selectWhere(p.Items, p.Selected, func(it ProjectItem) bool { return it.ID == id })
 }
 
 // View renders the [2] Projetos pane (Painéis layout).
@@ -320,22 +271,10 @@ func (p *AgentListPane) SetConfig(cfg *config.Config) {
 }
 
 // Move adjusts the selection cursor by delta.
-func (p *AgentListPane) Move(delta int) {
-	if len(p.Items) == 0 {
-		p.Selected = 0
-		return
-	}
-	p.Selected = Clamp(p.Selected+delta, 0, len(p.Items)-1)
-}
+func (p *AgentListPane) Move(delta int) { p.Selected = moveCursor(p.Selected, len(p.Items), delta) }
 
-// Current returns the currently selected AgentItem, or nil.
-func (p *AgentListPane) Current() *AgentItem {
-	if len(p.Items) == 0 || p.Selected < 0 || p.Selected >= len(p.Items) {
-		return nil
-	}
-	it := p.Items[p.Selected]
-	return &it
-}
+// Current returns a copy of the currently selected AgentItem, or nil.
+func (p *AgentListPane) Current() *AgentItem { return currentItem(p.Items, p.Selected) }
 
 // View renders the [3] Agentes pane (Painéis layout).
 func (p *AgentListPane) View(theme Theme, width, height int, focused bool) string {
@@ -392,18 +331,6 @@ func (p *DemandListPane) SelectAtVisibleRow(rowOffset, paneHeight int) bool {
 	}
 	p.Selected = idx
 	return true
-}
-
-func shortRunLabel(runID string) string {
-	// Compact "2026-11-30_01-my-demand-slug" -> "11-30 #01 my-demand-slug" for narrow sidebars.
-	if len(runID) > 14 && runID[4] == '-' && runID[7] == '-' && runID[10] == '_' {
-		datePart := runID[5:10]
-		rest := runID[11:]
-		if dash := strings.IndexByte(rest, '-'); dash > 0 && dash <= 3 {
-			return fmt.Sprintf("%s #%s %s", datePart, rest[:dash], rest[dash+1:])
-		}
-	}
-	return runID
 }
 
 func shortRunSeq(runID string) string {
@@ -480,4 +407,37 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// Shared cursor logic of the three left-column lists (generic over the item type).
+
+// moveCursor moves selected by delta within [0, n-1] (0 for an empty list).
+func moveCursor(selected, n, delta int) int {
+	if n == 0 {
+		return 0
+	}
+	return Clamp(selected+delta, 0, n-1)
+}
+
+// currentItem returns a copy of items[selected], or nil when out of range.
+func currentItem[T any](items []T, selected int) *T {
+	if selected < 0 || selected >= len(items) {
+		return nil
+	}
+	it := items[selected]
+	return &it
+}
+
+// selectWhere returns the index of the first item matching match; otherwise it keeps
+// selected, clamped to the last item.
+func selectWhere[T any](items []T, selected int, match func(T) bool) int {
+	for i, it := range items {
+		if match(it) {
+			return i
+		}
+	}
+	if selected >= len(items) && len(items) > 0 {
+		return len(items) - 1
+	}
+	return selected
 }

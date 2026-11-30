@@ -460,6 +460,11 @@ func (s *RunSession) hasExecutionStarted(spec *contracts.Spec) bool {
 	return false
 }
 
+// runGate1 runs the deterministic Gate 1 (Diff Scope Guard + verification checks). Projects
+// run concurrently (distinct worktrees, guardrails.gate1_parallelism workers) while the checks
+// of one project stay sequential. The report is assembled in execution order, so
+// 06-gate1.json is deterministic regardless of completion order. Cancellation reaches every
+// check through s.ctx (each check runs in its own process group).
 func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string, workDirs map[string]string) (*contracts.Gate1Report, error) {
 	cfg := s.engine.deps.Config
 	report := &contracts.Gate1Report{
@@ -470,23 +475,32 @@ func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string
 		ProjectChecks:   []contracts.ProjectCheck{},
 	}
 
+	type projectGate struct {
+		violations []contracts.ScopeViolation
+		checks     []contracts.ProjectCheck
+		err        error
+	}
+	var planned []string
 	for _, projID := range execOrder {
-		plan, hasPlan := findChangePlan(spec, projID)
-		if !hasPlan {
-			continue
+		if _, ok := findChangePlan(spec, projID); ok {
+			planned = append(planned, projID)
 		}
+	}
+	results := make([]projectGate, len(planned))
+
+	runProject := func(i int) {
+		projID := planned[i]
+		plan, _ := findChangePlan(spec, projID)
 		workDir := workDirs[projID]
+		res := &results[i]
 
 		if cfg.Guardrails.EnforceDiffScopeGuard {
 			changed, err := gitops.ChangedFiles(s.ctx, workDir)
 			if err != nil {
-				return nil, fmt.Errorf("changed files for @%s: %w", projID, err)
+				res.err = fmt.Errorf("changed files for @%s: %w", projID, err)
+				return
 			}
-			violations := gitops.CheckDiffScope(projID, changed, plan.Files, false)
-			if len(violations) > 0 {
-				report.ScopeViolations = append(report.ScopeViolations, violations...)
-				report.Passed = false
-			}
+			res.violations = gitops.CheckDiffScope(projID, changed, plan.Files, false)
 		}
 
 		cmds := plan.VerificationCommands
@@ -494,28 +508,57 @@ func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string
 			projCfg := s.engine.deps.ProjectsFile.Projects[projID]
 			cmds = sortedCheckCommands(projCfg.Checks)
 		}
-
 		for _, cmdStr := range cmds {
 			trimmed := strings.TrimSpace(cmdStr)
 			if trimmed == "" {
 				continue
 			}
 			checkCtx, cancelCheck := context.WithTimeout(s.ctx, cfg.Guardrails.CheckTimeout())
-			res := s.engine.deps.CheckRunner.RunCheck(checkCtx, workDir, trimmed)
+			out := s.engine.deps.CheckRunner.RunCheck(checkCtx, workDir, trimmed)
 			cancelCheck()
-			report.ProjectChecks = append(report.ProjectChecks, contracts.ProjectCheck{
+			res.checks = append(res.checks, contracts.ProjectCheck{
 				Project:    projID,
 				Command:    trimmed,
-				ExitCode:   res.ExitCode,
-				DurationMs: res.DurationMs,
-				OutputTail: res.OutputTail,
+				ExitCode:   out.ExitCode,
+				DurationMs: out.DurationMs,
+				OutputTail: out.OutputTail,
 			})
-			if res.ExitCode != 0 {
+		}
+	}
+
+	workers := cfg.Guardrails.EffectiveGate1Parallelism(len(planned))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				runProject(i)
+			}
+		}()
+	}
+	for i := range planned {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+
+	for _, res := range results {
+		if res.err != nil {
+			return nil, res.err
+		}
+		if len(res.violations) > 0 {
+			report.ScopeViolations = append(report.ScopeViolations, res.violations...)
+			report.Passed = false
+		}
+		for _, c := range res.checks {
+			report.ProjectChecks = append(report.ProjectChecks, c)
+			if c.ExitCode != 0 {
 				report.Passed = false
 			}
 		}
 	}
-
 	return report, nil
 }
 

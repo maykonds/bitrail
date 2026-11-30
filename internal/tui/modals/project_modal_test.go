@@ -208,3 +208,36 @@ func TestDeleteProjectModal(t *testing.T) {
 		t.Fatalf("expected confirm on 'y', got confirmed=%v handled=%v open=%v", confirmed, handled, m.Open)
 	}
 }
+
+func TestPathSuggestionsCacheDirectoryListingsPerSession(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"alpha", "beta"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := NewProjectModal()
+	m.ShowCreate(nil)
+	m.PathInput.SetValue(root + string(os.PathSeparator))
+	m.updatePathSuggestions()
+	if len(m.Suggestions) != 2 {
+		t.Fatalf("expected 2 suggestions, got %v", m.Suggestions)
+	}
+	// A directory created mid-session is not re-read on every keystroke (cached listing)...
+	if err := os.MkdirAll(filepath.Join(root, "gamma"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m.PathInput.SetValue(root + string(os.PathSeparator))
+	m.updatePathSuggestions()
+	if len(m.Suggestions) != 2 {
+		t.Fatalf("listing must be served from the per-session cache, got %v", m.Suggestions)
+	}
+	// ...and a new modal session sees fresh listings.
+	m.Hide()
+	m.ShowCreate(nil)
+	m.PathInput.SetValue(root + string(os.PathSeparator))
+	m.updatePathSuggestions()
+	if len(m.Suggestions) != 3 {
+		t.Fatalf("new session must re-read the directory, got %v", m.Suggestions)
+	}
+}
