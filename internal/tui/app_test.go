@@ -29,8 +29,8 @@ type fakeTUIRunner struct {
 	blockCh chan struct{}
 }
 
-func (f *fakeTUIRunner) Name() string                  { return "fake" }
-func (f *fakeTUIRunner) CheckBinary() (string, error)  { return "fake", nil }
+func (f *fakeTUIRunner) Name() string                 { return "fake" }
+func (f *fakeTUIRunner) CheckBinary() (string, error) { return "fake", nil }
 func (f *fakeTUIRunner) BuildArgs(req agents.Request) ([]string, string, error) {
 	return []string{"-p"}, "fake-model", nil
 }

@@ -18,6 +18,9 @@ const (
 type JSONRunOptions struct {
 	MaxRepairRetries int
 	OnEvent          func(StreamEvent)
+	// SchemaHint optionally carries the exact JSON schema of the expected contract; it is
+	// included in repair prompts so the single-shot repair call does not guess field names.
+	SchemaHint string
 }
 
 // RunJSON invokes runner expecting a structured JSON contract wrapped in
@@ -71,7 +74,7 @@ func RunJSON[T any](
 
 		// Short repair retry: send ONLY the malformed excerpt + Go error, strictly read-only.
 		currentReq = Request{
-			Prompt:        buildRepairPrompt(lastRes.Output, err),
+			Prompt:        buildRepairPrompt(lastRes.Output, err, opts.SchemaHint),
 			Role:          req.Role,
 			Mode:          ModeReadOnly,
 			ModelOverride: req.ModelOverride,
@@ -84,19 +87,42 @@ func RunJSON[T any](
 	return nil, lastRes, fmt.Errorf("JSON contract failed after %d repair retry(s): %w", maxRetries, lastErr)
 }
 
-func buildRepairPrompt(malformed string, parseErr error) string {
-	excerpt := strings.TrimSpace(malformed)
-	if len(excerpt) > maxRepairExcerptLen {
-		excerpt = excerpt[:maxRepairExcerptLen] + "\n... [truncated]"
+// buildRepairPrompt sends only the relevant excerpt: from the last JSON start marker
+// (where the contract lives, typically after a Markdown summary) or, without a marker,
+// the LAST maxRepairExcerptLen bytes — never the beginning of the output.
+func buildRepairPrompt(malformed string, parseErr error, schemaHint string) string {
+	excerpt := repairExcerpt(malformed)
+	var schema string
+	if hint := strings.TrimSpace(schemaHint); hint != "" {
+		schema = fmt.Sprintf("Expected JSON schema (contract):\n```json\n%s\n```\n\n", hint)
 	}
 	return fmt.Sprintf(
 		"Your previous JSON output failed strict Go parsing/validation.\n\n"+
 			"Error:\n%s\n\n"+
+			"%s"+
 			"Malformed output:\n%s\n\n"+
 			"Return ONLY the corrected valid JSON wrapped strictly between %s and %s, with no comments or extra prose.",
 		parseErr.Error(),
+		schema,
 		excerpt,
 		contracts.JSONStartMarker,
 		contracts.JSONEndMarker,
 	)
+}
+
+func repairExcerpt(output string) string {
+	text := strings.TrimSpace(output)
+	if idx := strings.LastIndex(text, contracts.JSONStartMarker); idx != -1 {
+		seg := text[idx:]
+		if len(seg) <= maxRepairExcerptLen {
+			return seg
+		}
+		// Keep both ends of an oversized payload: parser errors often sit near the end.
+		half := maxRepairExcerptLen / 2
+		return seg[:half] + fmt.Sprintf("\n... [truncated %d bytes] ...\n", len(seg)-2*half) + seg[len(seg)-half:]
+	}
+	if len(text) > maxRepairExcerptLen {
+		return "[truncated " + fmt.Sprint(len(text)-maxRepairExcerptLen) + " leading bytes] ...\n" + text[len(text)-maxRepairExcerptLen:]
+	}
+	return text
 }

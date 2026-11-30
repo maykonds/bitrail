@@ -50,6 +50,9 @@ type Options struct {
 type fsmEventMsg struct {
 	runID string
 	ev    orchestrator.Event
+	// ch is the session event channel the message came from; the listener is re-armed on it
+	// (not on activeSession) so events buffered after Done are never dropped.
+	ch <-chan orchestrator.Event
 }
 
 type fsmEventsClosedMsg struct {
@@ -85,7 +88,10 @@ type App struct {
 
 	spinner spinner.Model
 
-	activeSession      *orchestrator.RunSession
+	activeSession *orchestrator.RunSession
+	// fsmTerminations tracks, per runID, which of the two end-of-run signals (events channel
+	// closed, Done result) have arrived; finalization runs only once both are observed.
+	fsmTerminations    map[string]*fsmTermination
 	activeRunID        string
 	activePhase        store.RunState
 	activePhaseStarted time.Time
@@ -113,11 +119,11 @@ func NewApp(opts Options) *App {
 	sp.Spinner = spinner.Dot
 
 	app := &App{
-		opts:      opts,
-		theme:     panes.DefaultTheme(),
-		width:     120,
-		height:    36,
-		focus:     FocusDemands,
+		opts:         opts,
+		theme:        panes.DefaultTheme(),
+		width:        120,
+		height:       36,
+		focus:        FocusDemands,
 		rightPane:    panes.NewRightPane(),
 		newModal:     modals.NewDemand(opts.ProjectsFile, opts.Config),
 		projectModal: modals.NewProjectModal(),
@@ -164,7 +170,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a.handleFSMEvent(msg)
 
 	case fsmEventsClosedMsg:
-		return a, nil
+		return a.handleFSMEventsClosed(msg)
 
 	case fsmDoneMsg:
 		return a.handleFSMDone(msg)
@@ -739,13 +745,54 @@ func (a *App) handleFSMEvent(msg fsmEventMsg) (tea.Model, tea.Cmd) {
 		a.setStatus(fmt.Sprintf("Erro: %v", ev.Err), true)
 	}
 
-	if a.activeSession != nil && a.activeSession.RunID() == msg.runID {
-		return a, waitForFSMEvent(msg.runID, a.activeSession.Events())
+	if msg.ch != nil {
+		return a, waitForFSMEvent(msg.runID, msg.ch)
 	}
 	return a, nil
 }
 
+// fsmTermination records the end-of-run signals received for a single run.
+type fsmTermination struct {
+	eventsClosed bool
+	done         *fsmDoneMsg
+}
+
+func (a *App) termination(runID string) *fsmTermination {
+	if a.fsmTerminations == nil {
+		a.fsmTerminations = make(map[string]*fsmTermination)
+	}
+	t, ok := a.fsmTerminations[runID]
+	if !ok {
+		t = &fsmTermination{}
+		a.fsmTerminations[runID] = t
+	}
+	return t
+}
+
+func (a *App) handleFSMEventsClosed(msg fsmEventsClosedMsg) (tea.Model, tea.Cmd) {
+	t := a.termination(msg.runID)
+	t.eventsClosed = true
+	return a.maybeFinalizeRun(msg.runID)
+}
+
 func (a *App) handleFSMDone(msg fsmDoneMsg) (tea.Model, tea.Cmd) {
+	t := a.termination(msg.runID)
+	t.done = &msg
+	return a.maybeFinalizeRun(msg.runID)
+}
+
+// maybeFinalizeRun applies run finalization exactly once, after BOTH the events channel
+// was drained/closed and the Done result arrived (in any order).
+func (a *App) maybeFinalizeRun(runID string) (tea.Model, tea.Cmd) {
+	t := a.fsmTerminations[runID]
+	if t == nil || !t.eventsClosed || t.done == nil {
+		return a, nil
+	}
+	delete(a.fsmTerminations, runID)
+	return a.finalizeRun(*t.done)
+}
+
+func (a *App) finalizeRun(msg fsmDoneMsg) (tea.Model, tea.Cmd) {
 	a.activeSession = nil
 	a.activeRunID = ""
 	a.activePhase = ""
@@ -1346,7 +1393,7 @@ func waitForFSMEvent(runID string, ch <-chan orchestrator.Event) tea.Cmd {
 		if !ok {
 			return fsmEventsClosedMsg{runID: runID}
 		}
-		return fsmEventMsg{runID: runID, ev: ev}
+		return fsmEventMsg{runID: runID, ev: ev, ch: ch}
 	}
 }
 

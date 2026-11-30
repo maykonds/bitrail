@@ -206,3 +206,67 @@ func TestConsolidationAndDeliveryValidation(t *testing.T) {
 		t.Fatalf("DeliveryReport.Validate: %v", err)
 	}
 }
+
+func TestParseJSONDeterministicRepairs(t *testing.T) {
+	type payload struct {
+		Name  string   `json:"name"`
+		Items []string `json:"items"`
+	}
+	const S, E = JSONStartMarker, JSONEndMarker
+	cases := []struct {
+		name      string
+		raw       string
+		wantName  string
+		wantItems int
+		wantErr   bool
+	}{
+		{"start without end", "# Doc\nprose\n" + S + "\n{\"name\":\"a\",\"items\":[\"x\"]}\n", "a", 1, false},
+		{"start without end with trailing prose", "md\n" + S + "\n{\"name\":\"a\",\"items\":[]}\nthat's all", "a", 0, false},
+		{"fence inside markers", S + "\n```json\n{\"name\":\"b\",\"items\":[]}\n```\n" + E, "b", 0, false},
+		{"trailing commas", S + "\n{\"name\":\"c\",\"items\":[\"x\",\"y\",],}\n" + E, "c", 2, false},
+		{"comma inside string preserved", S + "{\"name\":\"a,]\",\"items\":[\"x\",],}" + E, "a,]", 1, false},
+		{"typographic quotes", S + "{“name”: “d”, \"items\": [\"he said “hi”\"]}" + E, "d", 1, false},
+		{"unterminated fence without markers", "text\n```json\n{\"name\":\"e\",\"items\":[\"z\",]}\n", "e", 1, false},
+		{"truncated mid-object stays an error", "md\n" + S + "\n{\"name\":\"f\",\"items\":[", "", 0, true},
+		{"no json at all", "just markdown", "", 0, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseJSON[payload](tc.raw, nil)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %+v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseJSON: %v", err)
+			}
+			if got.Name != tc.wantName || len(got.Items) != tc.wantItems {
+				t.Fatalf("got %+v", got)
+			}
+		})
+	}
+}
+
+func TestParseJSONRepairStillRunsValidate(t *testing.T) {
+	type payload struct {
+		Name string `json:"name"`
+	}
+	raw := JSONStartMarker + "{\"name\":\"\",}" // repairable syntax, invalid contract
+	_, err := ParseJSON(raw, func(p *payload) error {
+		if p.Name == "" {
+			return errTestEmptyName
+		}
+		return nil
+	})
+	if err == nil {
+		t.Fatal("repaired payload must still be rejected by validate")
+	}
+}
+
+var errTestEmptyName = &testError{"name required"}
+
+type testError struct{ s string }
+
+func (e *testError) Error() string { return e.s }

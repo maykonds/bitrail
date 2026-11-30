@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestInitHomeAndLoadDefaults(t *testing.T) {
@@ -141,5 +142,32 @@ func TestProjectsValidationAndSave(t *testing.T) {
 	}
 	if loaded.Projects["koda-core"].Stack != "go" {
 		t.Fatalf("unexpected loaded project: %+v", loaded.Projects["koda-core"])
+	}
+}
+
+func TestCheckTimeoutDefaultsAndValidation(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".koda")
+	if _, err := InitHome(home, false); err != nil {
+		t.Fatalf("InitHome: %v", err)
+	}
+	cfg, err := LoadConfig(filepath.Join(home, "config.yaml"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if got := cfg.Guardrails.CheckTimeout(); got != 600*time.Second {
+		t.Fatalf("template check timeout = %s, want 600s", got)
+	}
+	for _, v := range []int{0, -5} {
+		cfg.Guardrails.CheckTimeoutSeconds = v
+		if got := cfg.Guardrails.CheckTimeout(); got != DefaultCheckTimeoutSeconds*time.Second {
+			t.Fatalf("check_timeout_seconds=%d -> %s, want default", v, got)
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("check_timeout_seconds=%d must be accepted as default: %v", v, err)
+		}
+	}
+	cfg.Guardrails.CheckTimeoutSeconds = MaxCheckTimeoutSeconds + 1
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected validation error for absurd check_timeout_seconds")
 	}
 }

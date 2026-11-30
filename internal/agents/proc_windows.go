@@ -10,11 +10,11 @@ import (
 )
 
 var (
-	kernel32                 = syscall.NewLazyDLL("kernel32.dll")
-	procCreateJobObjectW     = kernel32.NewProc("CreateJobObjectW")
-	procSetInfoJobObject     = kernel32.NewProc("SetInformationJobObject")
-	procAssignProcessToJob   = kernel32.NewProc("AssignProcessToJobObject")
-	procTerminateJobObject   = kernel32.NewProc("TerminateJobObject")
+	kernel32               = syscall.NewLazyDLL("kernel32.dll")
+	procCreateJobObjectW   = kernel32.NewProc("CreateJobObjectW")
+	procSetInfoJobObject   = kernel32.NewProc("SetInformationJobObject")
+	procAssignProcessToJob = kernel32.NewProc("AssignProcessToJobObject")
+	procTerminateJobObject = kernel32.NewProc("TerminateJobObject")
 )
 
 const (

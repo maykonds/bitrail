@@ -54,6 +54,33 @@ func (c ComposedSkills) Render() string {
 	return b.String()
 }
 
+// PhaseSchemaHint returns the first ```json fenced block of the phase-layer skill, i.e. the
+// calibrated contract schema (ADR-007). The phase skill stays the single source of truth;
+// an empty string is returned when the phase skill has no JSON block.
+func (c ComposedSkills) PhaseSchemaHint() string {
+	for i := len(c.Entries) - 1; i >= 0; i-- {
+		e := c.Entries[i]
+		if e.Layer != "phase" {
+			continue
+		}
+		const open = "```json"
+		start := strings.Index(e.Content, open)
+		if start == -1 {
+			return ""
+		}
+		body := e.Content[start+len(open):]
+		if nl := strings.IndexByte(body, '\n'); nl != -1 {
+			body = body[nl+1:]
+		}
+		end := strings.Index(body, "```")
+		if end == -1 {
+			return ""
+		}
+		return strings.TrimSpace(body[:end])
+	}
+	return ""
+}
+
 // Composer loads and composes skills in strict 4-layer order: Global -> Stack -> Project -> Phase.
 type Composer struct {
 	skillsDir string

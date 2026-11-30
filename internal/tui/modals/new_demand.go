@@ -291,7 +291,7 @@ func (m *NewDemandModal) View(theme panes.Theme) string {
 			line := "  " + desc
 			if i == m.SuggestIdx {
 				line = "▸ " + desc
-				b.WriteString(theme.ItemSelected.Width(m.width - 8).Render(panes.Truncate(line, m.width-8)) + "\n")
+				b.WriteString(theme.ItemSelected.Width(m.width-8).Render(panes.Truncate(line, m.width-8)) + "\n")
 			} else {
 				b.WriteString(theme.ItemNormal.Render(panes.Truncate(line, m.width-8)) + "\n")
 			}

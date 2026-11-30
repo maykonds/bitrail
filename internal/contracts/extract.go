@@ -71,11 +71,26 @@ func extractLastMarkerBlock(raw string) (string, bool) {
 }
 
 // ParseJSON extracts and unmarshals a contract JSON payload into T, running validate if provided.
+// When strict extraction/parsing/validation fails, deterministic repairs (RepairJSON) are tried
+// before giving up, so callers never spend an LLM repair call on mechanically fixable output.
 func ParseJSON[T any](raw string, validate func(*T) error) (*T, error) {
 	payload, err := ExtractJSON(raw)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		out, perr := decodeContract(payload, validate)
+		if perr == nil {
+			return out, nil
+		}
+		err = perr
 	}
+	for _, cand := range RepairJSON(raw) {
+		if out, rerr := decodeContract(cand, validate); rerr == nil {
+			return out, nil
+		}
+	}
+	return nil, err
+}
+
+func decodeContract[T any](payload []byte, validate func(*T) error) (*T, error) {
 	var out T
 	if err := json.Unmarshal(payload, &out); err != nil {
 		return nil, fmt.Errorf("unmarshal contract JSON: %w", err)

@@ -16,6 +16,7 @@ guardrails:
   max_json_repair_retries: 2
   max_compaction_passes: 1
   enforce_diff_scope_guard: true
+  check_timeout_seconds: 600
   phase_timeout_seconds:
     discovery: 180
     spec: 240
