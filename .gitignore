@@ -1,0 +1,10 @@
+# Compiled binaries and build artifacts
+koda
+koda.exe
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Local UI preview mockup
+tui-preview.html
