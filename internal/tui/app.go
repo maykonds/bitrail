@@ -124,7 +124,7 @@ func NewApp(opts Options) *App {
 		deleteModal:  modals.NewDeleteProjectModal(),
 		cmdPalette:   modals.NewCommandPalette(),
 		spinner:      sp,
-		statusMsg:    "Pronto · [n] Nova Demanda · [Ctrl+K] Comandos",
+		statusMsg:    "",
 	}
 	app.projectsPane.SetProjects(opts.ProjectsFile)
 	app.agentsPane.SetConfig(opts.Config)
@@ -1056,7 +1056,7 @@ func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if a.newModal.Open || a.projectModal.Open || a.deleteModal.Open || a.cmdPalette.Open || a.showHelp {
 		return a, nil
 	}
-	const bodyTop = 3 // header (1) + pipeline strip (1) + hairline (1)
+	const bodyTop = 1 // header (1)
 	leftW, _, _, hDemands, hProjects, _ := a.layoutDims()
 
 	// Mouse wheel scrolling
@@ -1103,7 +1103,7 @@ func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			switch {
 			case msg.Y < bodyTop+hDemands:
 				a.focus = FocusDemands
-				rowOffset := msg.Y - (bodyTop + 2) // bodyTop(3) + top padding(1) + section title(1)
+				rowOffset := msg.Y - (bodyTop + 1) // pane top border (1)
 				if a.demandsPane.SelectAtVisibleRow(rowOffset, hDemands) {
 					a.loadSelectedRunArtifacts()
 				}
@@ -1117,8 +1117,8 @@ func (a *App) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 		// Right pane click
 		a.focus = FocusRight
-		if msg.Y == bodyTop || msg.Y == bodyTop+1 { // underline tab bar (2 lines tall)
-			relX := msg.X - leftW - 2 // RightFrame left padding (2)
+		if msg.Y == bodyTop { // tabs are embedded in the pane's top border
+			relX := msg.X - leftW - 2 // "╭─"
 			if tab, ok := a.rightPane.TabAtX(a.theme, relX); ok {
 				a.rightPane.SetTab(tab)
 			}
@@ -1187,34 +1187,21 @@ func (a *App) layoutDims() (leftW, rightW, bodyH, hDemands, hProjects, hAgents i
 		leftW = 0
 		rightW = w
 	} else {
-		leftW = (w * 28) / 100
-		if leftW < 26 {
-			leftW = 26
-		}
-		if leftW > 42 {
-			leftW = 42
-		}
+		leftW = panes.Clamp((w*30)/100, 28, 42)
 		rightW = w - leftW
-		if rightW < 34 {
-			rightW = 34
-		}
 	}
 
-	bodyH = h - 4 // header (1) + pipeline strip (1) + hairline (1) + footer (1)
-	if bodyH < 13 {
-		bodyH = 13
-	}
-	hDemands = (bodyH * 54) / 100
-	hProjects = (bodyH * 24) / 100
-	hAgents = bodyH - hDemands - hProjects
-	if hDemands < 5 {
-		hDemands = 5
-	}
-	if hProjects < 4 {
-		hProjects = 4
-	}
-	if hAgents < 4 {
-		hAgents = 4
+	bodyH = h - 2 // header (1) + footer (1)
+	hAgents = panes.Clamp(len(a.agentsPane.Items)+2, 4, 7)
+	hProjects = panes.Clamp(len(a.projectsPane.Items)+2, 4, 9)
+	hDemands = bodyH - hAgents - hProjects
+	for hDemands < 6 && (hProjects > 4 || hAgents > 4) {
+		if hProjects > 4 {
+			hProjects--
+		} else {
+			hAgents--
+		}
+		hDemands = bodyH - hAgents - hProjects
 	}
 	return
 }
@@ -1253,16 +1240,19 @@ func (a *App) View() string {
 	a.rightPane.ActivityBannerText = a.formatActivityBanner()
 	curRun := a.demandsPane.Current()
 	a.rightPane.CanResume = a.activeSession == nil && curRun != nil && curRun.State != store.StateDone
-
-	// Atelier Noir Header (100% continuous ColorSurface background, zero reset holes)
-	sp := panes.StyleOnBG(panes.ColorText, panes.ColorSurface, false).Render(" ")
-	agentLabel := "-"
-	if a.opts.Config != nil && a.opts.Config.ActiveAgent != "" {
-		agentLabel = a.opts.Config.ActiveAgent
-		if ag, ok := a.opts.Config.Agents[agentLabel]; ok && ag.Models.Orchestrator != "" {
-			agentLabel = fmt.Sprintf("★ %s · %s/%s", agentLabel, ag.Models.Orchestrator, ag.Models.Executor)
-		}
+	a.rightPane.Welcome = panes.WelcomeInfo{
+		Projects:    a.projectsPane.Items,
+		Agents:      a.agentsPane.Items,
+		ActiveAgent: a.agentsPane.ActiveAgent,
 	}
+	if a.rightPane.Artifacts.Meta == nil && a.rightPane.ActiveTab == panes.TabSummary {
+		a.rightPane.Theme = a.theme
+		a.rightPane.RefreshViewport() // welcome dashboard reflects live projects/agents
+	}
+
+	// Header (Painéis layout): brand chip · active agent · state · mode ........ status · timer · ^K
+	bg := panes.ColorBG
+	sp := panes.StyleOnBG(bg, bg, false).Render(" ")
 	var currentState store.RunState
 	if curRun != nil {
 		currentState = curRun.State
@@ -1270,45 +1260,56 @@ func (a *App) View() string {
 	if a.activeSession != nil && a.activePhase != "" {
 		currentState = a.activePhase
 	}
-	stateBadge := a.theme.StateBadge(currentState)
-	modePill := a.theme.HeaderModeRO.Render("◇ READ-ONLY")
-	if panes.IsWorktreePhase(currentState) {
-		modePill = a.theme.HeaderModeWT.Render("▸ WORKTREE")
-	}
-	runIndicator := ""
-	if a.activeSession != nil {
-		runIndicator = sp + panes.StyleOnBG(panes.ColorInfo, panes.ColorSurface, true).Render(a.spinner.View())
-	}
 
-	headerLeft := a.theme.HeaderBrand.Render("◆ KODA") + sp +
-		a.theme.HeaderSep.Render("│") + sp +
-		a.theme.HeaderPill.Render(agentLabel) + sp +
-		stateBadge + runIndicator + sp +
-		modePill
-
-	cmdHint := a.theme.HeaderCmdHint.Render("⌘ Ctrl+K")
-	availForStatus := a.width - lipgloss.Width(headerLeft) - lipgloss.Width(cmdHint) - 6
-	if availForStatus >= 14 {
-		statusText := panes.Truncate(a.statusMsg, availForStatus)
-		if a.statusIsErr {
-			statusText = panes.StyleOnBG(panes.ColorErr, panes.ColorSurface, true).Render(statusText)
-		} else {
-			statusText = panes.StyleOnBG(panes.ColorSubtext, panes.ColorSurface, false).Render(statusText)
+	headerLeft := panes.StyleOnBG(panes.ColorDarkText, panes.ColorAccent, true).Render(" ◆ KODA ") + sp + sp
+	if a.opts.Config != nil && a.opts.Config.ActiveAgent != "" {
+		name := a.opts.Config.ActiveAgent
+		headerLeft += panes.StyleOnBG(panes.ColorWarn, bg, true).Render("★ ") + panes.StyleOnBG(panes.ColorText, bg, true).Render(name)
+		if ag, ok := a.opts.Config.Agents[name]; ok && ag.Models.Orchestrator != "" {
+			headerLeft += panes.StyleOnBG(panes.ColorMuted, bg, false).Render(fmt.Sprintf(" %s/%s", ag.Models.Orchestrator, ag.Models.Executor))
 		}
-		headerLeft = headerLeft + sp + a.theme.HeaderSep.Render("│") + sp + statusText
+		headerLeft += sp + sp
 	}
-	header := panes.FillLine(a.width, panes.ColorSurface, headerLeft, cmdHint)
+	headerLeft += a.theme.StateBadge(currentState) + sp
+	if panes.IsWorktreePhase(currentState) {
+		headerLeft += panes.StyleOnBG(panes.ColorInfo, panes.ColorInfoSoft, true).Render(" WORKTREE ")
+	} else {
+		headerLeft += panes.StyleOnBG(panes.ColorMuted, panes.ColorSurfaceAlt, false).Render(" READ-ONLY ")
+	}
 
-	// Horizontal FSM Pipeline Strip (includes crisp bottom hairline)
-	pipelineStrip := a.theme.RenderPipelineStrip(a.width, curRun, a.activePhase, a.activeRunID)
+	headerRight := panes.Keycap("^K") + panes.StyleOnBG(panes.ColorMuted, bg, false).Render(" comandos")
+	if a.activeSession != nil && !a.activePhaseStarted.IsZero() {
+		elapsed := time.Since(a.activePhaseStarted).Round(time.Second)
+		headerRight = panes.StyleOnBG(panes.ColorMuted, bg, false).Render("tempo ") +
+			panes.StyleOnBG(panes.ColorSubtext, bg, true).Render(fmt.Sprintf("%02d:%02d", int(elapsed.Minutes()), int(elapsed.Seconds())%60)) +
+			sp + sp + sp + headerRight
+	}
+	if avail := a.width - lipgloss.Width(headerLeft) - lipgloss.Width(headerRight) - 6; a.statusMsg != "" && avail >= 12 {
+		fg := panes.ColorSubtext
+		msg := a.statusMsg
+		if a.statusIsErr {
+			fg, msg = panes.ColorErr, "✗ "+msg
+		}
+		headerRight = panes.StyleOnBG(fg, bg, a.statusIsErr).Render(panes.Truncate(msg, avail)) + sp + sp + sp + headerRight
+	}
+	header := panes.FillLine(a.width, bg, headerLeft, headerRight)
 
-	// Right detail panel (72% or 100% when sidebar is collapsed with [b])
+	// Detail pane: pipeline line follows the selected demand (or the live phase of the active run).
+	pipeState := currentState
+	if curRun != nil && a.activeSession != nil && curRun.RunID != a.activeRunID {
+		pipeState = curRun.State
+	}
+	a.rightPane.PipelineLine = a.theme.RenderPipelineInline(rightW-4, pipeState)
 	rightCol := a.rightPane.View(a.theme, rightW, bodyH, a.focus == FocusRight)
 
 	var body string
 	if a.sidebarHidden {
 		body = rightCol
 	} else {
+		a.demandsPane.ActiveGlyph = ""
+		if a.activeSession != nil {
+			a.demandsPane.ActiveGlyph = a.spinner.View()
+		}
 		p1 := a.demandsPane.View(a.theme, leftW, hDemands, a.focus == FocusDemands, a.activeRunID)
 		p2 := a.projectsPane.View(a.theme, leftW, hProjects, a.focus == FocusProjects)
 		p3 := a.agentsPane.View(a.theme, leftW, hAgents, a.focus == FocusAgents)
@@ -1316,21 +1317,27 @@ func (a *App) View() string {
 		body = lipgloss.JoinHorizontal(lipgloss.Top, leftCol, rightCol)
 	}
 
-	// Atelier Noir Footer (100% continuous ColorFooterBG background, zero cutoffs)
+	// Footer (lazygit style): key · description │ … ............ ~/.koda
 	hints := GlobalKeyHints()
 	if a.focus == FocusProjects {
 		hints = ProjectKeyHints()
 	}
-	fSep := panes.StyleOnBG(panes.ColorFooterBG, panes.ColorFooterBG, false).Render("  ")
-	hintParts := make([]string, len(hints))
+	footerRight := panes.StyleOnBG(panes.ColorDim, bg, false).Render("~/.koda · 0-token gitops")
+	fSep := panes.StyleOnBG(panes.ColorHairlineLo, bg, false).Render("  │  ")
+	footerLeft := ""
 	for i, h := range hints {
-		hintParts[i] = a.theme.FormatKeyHintOn(h.Key, h.Desc, panes.ColorFooterBG)
+		part := panes.StyleOnBG(panes.ColorAccent, bg, true).Render(h.Key) + panes.StyleOnBG(panes.ColorMuted, bg, false).Render(" "+h.Desc)
+		if i > 0 {
+			part = fSep + part
+		}
+		if lipgloss.Width(footerLeft)+lipgloss.Width(part)+lipgloss.Width(footerRight)+4 > a.width {
+			break
+		}
+		footerLeft += part
 	}
-	footerLeft := strings.Join(hintParts, fSep)
-	footerRight := panes.StyleOnBG(panes.ColorMuted, panes.ColorFooterBG, false).Render("~/.koda · 0-Token GitOps")
-	footer := panes.FillLine(a.width, panes.ColorFooterBG, footerLeft, footerRight)
+	footer := panes.FillLine(a.width, bg, footerLeft, footerRight)
 
-	return lipgloss.JoinVertical(lipgloss.Left, header, pipelineStrip, body, footer)
+	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
 }
 
 func waitForFSMEvent(runID string, ch <-chan orchestrator.Event) tea.Cmd {
