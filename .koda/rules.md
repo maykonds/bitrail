@@ -12,7 +12,7 @@
 - **Zero processos órfãos:** subprocessos de CLI local rodam em process group isolado (`Setpgid: true` em Unix / Job Object em Windows) e são encerrados em cancelamento ou timeout.
 - **Permissões por fase:** `Discovery`, `Spec`, `Critic` e `Init-Repo` sempre `read-only`. Escrita só em `Execute` (código no worktree) e `Consolidate` (`.koda/` no worktree).
 - **Persistência atômica:** toda gravação em `~/.koda/` usa arquivo temporário no mesmo diretório + `os.Rename`.
-- **Entrega Git/PR 100% determinística:** `internal/gitops` executa branch, commits, push, corpo do PR (`text/template`) e `gh pr create` com 0 tokens.
+- **Entrega Git/PR 100% determinística:** `internal/gitops` executa branch, commits, push, corpo do PR (`text/template`) e abertura de PR (`gh`/`tea`, resolução local por `origin` + `exec.LookPath` fail-fast antes do 1º commit) com 0 tokens.
 - **Anti-bloat de memória (Budget Guard):** `AGENTS.md <= 80`, `.koda/context.md <= 200`, `.koda/rules.md <= 150`, `.koda/decisions.md <= 200` linhas; `max_compaction_passes: 1`.
 
 ## Regras de Contratos JSON e Prompts
