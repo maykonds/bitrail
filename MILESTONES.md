@@ -1,4 +1,4 @@
-# KODA — Plano de Milestones Executável (M0–M5)
+# KODA — Plano de Milestones Executável (M0–M9)
 
 ## M0 — Bootstrap do Repositório KODA
 - [x] Criar `AGENTS.md`, `CLAUDE.md`, `.koda/{context.md,rules.md,decisions.md,specs/INDEX.md}`, `MILESTONES.md` e `templates/` usando `KODA_BOOTSTRAP.md`.
@@ -45,6 +45,41 @@
 - [x] Rodar `koda init-repo` em 2 projetos reais de stacks distintas.
 - [x] Executar 3 demandas reais (bugfix single-repo, feature multi-repo `@projA @projB`, refactor validando Scope Guard).
 - [x] Calibrar prompts de fase e atualizar `.koda/` do próprio KODA antes da tag `v0.1.0`.
+
+## M6 — Correções Rápidas de Robustez
+- **Pacotes:** `internal/agents`, `internal/contracts`, `internal/orchestrator`, `internal/config`, `internal/skills`, `internal/tui`.
+- **Entregas:**
+  - [x] B1 — Check runner do Gate 1 em process group isolado, `guardrails.check_timeout_seconds` (default 600) e saída limitada à cauda (`MaxTailBytes`).
+  - [x] B2 — Leitor de stdout/stderr que nunca para de drenar (linhas > 4 MiB truncadas, erro de leitura registrado em `Result.Stderr`).
+  - [x] B3 — TUI aplica todos os eventos finais da run e finaliza só após `events` fechado **e** `done` recebido.
+  - [x] A3 — Reparo determinístico de JSON antes do LLM, excerpt a partir do último `START` (ou cauda) e `SchemaHint` da skill de fase.
+- **Aceite:** `gofmt -l` vazio, `go vet ./...`, `go test -race ./...` e `go build ./cmd/koda` verdes.
+
+## M7 — Economia de Tokens
+- **Ordem:** A6 → D1 → A1 → A2 → A4 → A5 → A7.
+- **Entregas:**
+  - [ ] A6 — Telemetria de custo por fase (`agents.Result.Usage`, `RunMeta.Usage`, evento para a TUI).
+  - [ ] D1 — Refatorar `runLoop` em métodos por fase com `runState` e `resolveResumePoint` (sem `goto`); prompts em `prompts.go`.
+  - [ ] A1 — Discovery/Spec compõem só a camada de fase quando o prompt já contém `01-context.md`.
+  - [ ] A2 — FIX_PASS reexecuta só projetos com falha, com prompt restrito às falhas do projeto.
+  - [ ] A4 — Diff com orçamento (`guardrails.diff_budget`, `diff_exclude_globs`) para Critic/Consolidate, reutilizado entre fases.
+  - [ ] A5 — Árvore do preflight via `git ls-files` em BFS com teto por diretório; `git status` limitado.
+  - [ ] A7 — Budget Guard com 1 chamada para todos os projetos.
+- **Aceite:** comportamento da FSM idêntico nos testes existentes + testes novos por item.
+
+## M8 — Desempenho da TUI e Backpressure
+- **Entregas:**
+  - [ ] C1 — Aba Logs com cache incremental de wrap e ring buffer único.
+  - [ ] C2 — Cache de artefatos por `runID` + `mtime`, leitura via `tea.Cmd`, `ListRuns` só no init/refresh.
+  - [ ] C3 — Trabalho por frame (spinner só com run ativa, caches de render/estilos, layout em `SetSize`, glamour por largura).
+  - [ ] B4 — Coalescência de `EventAgentStream` no orchestrator (~50 ms / ~4 KB) sem reordenar eventos de estado.
+- **Aceite:** saída renderizada idêntica byte a byte nos testes existentes.
+
+## M9 — Limpeza e Paralelismo de Checks
+- **Entregas:**
+  - [ ] D2 — Deduplicação e remoção de código morto na TUI + `panes/left_test.go`.
+  - [ ] D3 — Gate 1 paralelo por projeto (`guardrails.gate1_parallelism`, máx. 4) com relatório em ordem determinística.
+- **Aceite:** `-race` verde; 2 projetos com `sleep 1` < 1,8 s; ordem do `06-gate1.json` estável.
 
 ## DONE WHEN (MVP v0.1)
 - [x] `go vet ./...` e `go test -race ./...` retornam exit code 0 em todos os pacotes.

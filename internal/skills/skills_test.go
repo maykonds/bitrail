@@ -63,3 +63,29 @@ func TestComposerFourLayerOrderAndDedup(t *testing.T) {
 		t.Fatal("expected error for path traversal in project skill path")
 	}
 }
+
+func TestPhaseSchemaHintFromPhaseLayer(t *testing.T) {
+	c := ComposedSkills{Entries: []SkillEntry{
+		{Layer: "global", RelPath: "global/base.md", Content: "```json\n{\"wrong\":1}\n```"},
+		{Layer: "phase", RelPath: "phases/x.md", Content: "# Fase\n\ntext\n\n```json\n{\n  \"schema_version\": 1\n}\n```\nafter"},
+	}}
+	if got := c.PhaseSchemaHint(); got != "{\n  \"schema_version\": 1\n}" {
+		t.Fatalf("unexpected hint %q", got)
+	}
+	if got := (ComposedSkills{Entries: []SkillEntry{{Layer: "phase", Content: "no schema"}}}).PhaseSchemaHint(); got != "" {
+		t.Fatalf("expected empty hint, got %q", got)
+	}
+}
+
+func TestPhaseSchemaHintShippedTemplates(t *testing.T) {
+	for _, phase := range []string{"discovery", "spec", "critic", "consolidate"} {
+		composed, err := New("../../templates/skills").Compose(ComposeOptions{Phase: phase})
+		if err != nil {
+			t.Fatalf("compose %s: %v", phase, err)
+		}
+		hint := composed.PhaseSchemaHint()
+		if !strings.Contains(hint, "\"schema_version\"") {
+			t.Fatalf("phase %s: schema hint missing schema_version: %q", phase, hint)
+		}
+	}
+}

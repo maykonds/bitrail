@@ -28,7 +28,7 @@ type fakeRunner struct {
 	handler func(idx int, req agents.Request) (string, error)
 }
 
-func (f *fakeRunner) Name() string               { return "fake" }
+func (f *fakeRunner) Name() string                 { return "fake" }
 func (f *fakeRunner) CheckBinary() (string, error) { return "/usr/bin/fake", nil }
 func (f *fakeRunner) BuildArgs(req agents.Request) ([]string, string, error) {
 	return []string{"-p"}, "fake-model", nil
@@ -188,14 +188,14 @@ func mustGit(t *testing.T, dir string, args ...string) {
 
 func sampleSpec(runID string) contracts.Spec {
 	return contracts.Spec{
-		SchemaVersion: 1,
-		RunID:         runID,
-		Title:         "update hello greeting",
-		CommitType:    "feat",
-		BranchSlug:    "hello-v2",
-		Objective:     "Return v2 from Hello()",
-		Priorities:    []string{"Simplicity"},
-		Constraints:   []string{"Only touch app.go"},
+		SchemaVersion:  1,
+		RunID:          runID,
+		Title:          "update hello greeting",
+		CommitType:     "feat",
+		BranchSlug:     "hello-v2",
+		Objective:      "Return v2 from Hello()",
+		Priorities:     []string{"Simplicity"},
+		Constraints:    []string{"Only touch app.go"},
 		ExecutionOrder: []string{"demo"},
 		ChangePlan: []contracts.ProjectChangePlan{
 			{

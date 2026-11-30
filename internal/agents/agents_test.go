@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -50,6 +51,30 @@ func TestHelperProcess(t *testing.T) {
 		fmt.Println(`{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hello "}}`)
 		fmt.Println(`{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"AGY"}}`)
 		fmt.Println(`{"event":"result","result":{"conversation_id":"conv-1","status":"SUCCESS","response":"Hello AGY"}}`)
+
+	case "huge-line":
+		// A single 6 MiB line (above maxScannerLineBytes) followed by a valid contract.
+		w := bufio.NewWriterSize(os.Stdout, 1<<20)
+		_, _ = w.WriteString(strings.Repeat("x", 6*1024*1024))
+		_ = w.WriteByte('\n')
+		_, _ = w.WriteString(contracts.JSONStartMarker + "\n")
+		_, _ = w.WriteString(`{"schema_version":1,"run_id":"2026-11-28_01-test","status":"ready_for_spec","affected_projects":["api"],"discovered_files":[],"referenced_past_specs":[],"assumptions":[],"questions":[]}` + "\n")
+		_, _ = w.WriteString(contracts.JSONEndMarker + "\n")
+		_ = w.Flush()
+
+	case "md-trailing-comma":
+		counterFile := os.Getenv("FAKE_COUNTER_FILE")
+		count := 0
+		if data, err := os.ReadFile(counterFile); err == nil {
+			count, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		}
+		_ = os.WriteFile(counterFile, []byte(strconv.Itoa(count+1)), 0o644)
+		for i := 0; i < 200; i++ {
+			fmt.Printf("- discovery note %03d: lorem ipsum dolor sit amet consectetur\n", i)
+		}
+		fmt.Println(contracts.JSONStartMarker)
+		fmt.Println(`{"schema_version":1,"run_id":"2026-11-28_01-test","status":"ready_for_spec","affected_projects":["api",],"discovered_files":[],"referenced_past_specs":[],"assumptions":[],"questions":[],}`)
+		fmt.Println(contracts.JSONEndMarker)
 
 	case "empty-with-stderr":
 		fmt.Fprintln(os.Stderr, "permission denied in headless mode")
@@ -472,5 +497,107 @@ func TestRealCLIReadOnly(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToUpper(res.Output), "PONG") {
 		t.Fatalf("expected PONG in output, got: %q", res.Output)
+	}
+}
+
+func TestRunDrainsHugeLineAndExtractsJSON(t *testing.T) {
+	r := newFakeRunner(t, "huge-line")
+	start := time.Now()
+	parsed, res, err := RunJSON(
+		context.Background(),
+		r,
+		Request{
+			Prompt:  "p",
+			Mode:    ModeReadOnly,
+			Timeout: 20 * time.Second,
+			Env:     fakeEnv("huge-line"),
+		},
+		(*contracts.QuestionsReport).Validate,
+		JSONRunOptions{MaxRepairRetries: 0},
+	)
+	if err != nil {
+		t.Fatalf("RunJSON with huge line failed after %s: %v (timedOut=%v)", time.Since(start), err, res.TimedOut)
+	}
+	if res.TimedOut {
+		t.Fatal("run must not time out on a huge line")
+	}
+	if parsed.Status != "ready_for_spec" {
+		t.Fatalf("unexpected contract: %+v", parsed)
+	}
+	if !strings.Contains(res.RawOutput, "…[truncated ") {
+		t.Fatal("expected the huge line to be emitted truncated")
+	}
+}
+
+func TestScanLinesLimitTruncatesAndKeepsDraining(t *testing.T) {
+	input := "short\r\n" + strings.Repeat("a", 25) + "\n" + strings.Repeat("b", 10) + "\nlast-no-newline"
+	var got []string
+	if err := scanLinesLimit(strings.NewReader(input), 10, func(l string) { got = append(got, l) }); err != nil {
+		t.Fatalf("scanLinesLimit: %v", err)
+	}
+	want := []string{"short", "aaaaaaaaaa…[truncated 15 bytes]", "bbbbbbbbbb", "last-no-ne…[truncated 5 bytes]"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	readErr := errors.New("boom")
+	r := io.MultiReader(strings.NewReader("ok\npartial"), iotestErrReader{readErr})
+	got = nil
+	err := scanLinesLimit(r, 1024, func(l string) { got = append(got, l) })
+	if !errors.Is(err, readErr) || !reflect.DeepEqual(got, []string{"ok", "partial"}) {
+		t.Fatalf("err=%v got=%q", err, got)
+	}
+}
+
+type iotestErrReader struct{ err error }
+
+func (e iotestErrReader) Read([]byte) (int, error) { return 0, e.err }
+
+func TestRunJSONDeterministicRepairSkipsLLM(t *testing.T) {
+	counterFile := filepath.Join(t.TempDir(), "counter.txt")
+	r := newFakeRunner(t, "md-trailing-comma")
+	parsed, res, err := RunJSON(
+		context.Background(),
+		r,
+		Request{Prompt: "p", Mode: ModeReadOnly, Env: fakeEnv("md-trailing-comma", "FAKE_COUNTER_FILE="+counterFile)},
+		(*contracts.QuestionsReport).Validate,
+		JSONRunOptions{MaxRepairRetries: 2},
+	)
+	if err != nil {
+		t.Fatalf("RunJSON: %v", err)
+	}
+	if len(res.Output) < 10*1024 {
+		t.Fatalf("fixture should emit >= 10 KB of markdown, got %d bytes", len(res.Output))
+	}
+	if len(parsed.AffectedProjects) != 1 || parsed.AffectedProjects[0] != "api" {
+		t.Fatalf("unexpected contract: %+v", parsed)
+	}
+	data, _ := os.ReadFile(counterFile)
+	if got := strings.TrimSpace(string(data)); got != "1" {
+		t.Fatalf("expected exactly 1 runner call (deterministic repair), got %s", got)
+	}
+}
+
+func TestBuildRepairPromptUsesTailAndSchema(t *testing.T) {
+	head := "HEAD-SENTINEL " + strings.Repeat("markdown line\n", 1000)
+	out := head + "TAIL-SENTINEL"
+	prompt := buildRepairPrompt(out, errors.New("no valid JSON block found in output"), `{"schema_version": 1}`)
+	if !strings.Contains(prompt, "TAIL-SENTINEL") {
+		t.Fatal("repair excerpt must contain the end of the output")
+	}
+	if strings.Contains(prompt, "HEAD-SENTINEL") {
+		t.Fatal("repair excerpt must not start at the beginning of a long output")
+	}
+	if !strings.Contains(prompt, "Expected JSON schema") || !strings.Contains(prompt, `{"schema_version": 1}`) {
+		t.Fatal("repair prompt must include the schema hint")
+	}
+
+	withMarker := strings.Repeat("intro\n", 2000) + contracts.JSONStartMarker + "\n{\"broken\": }\n" + contracts.JSONEndMarker + "\nbye"
+	prompt = buildRepairPrompt(withMarker, errors.New("bad"), "")
+	if !strings.Contains(prompt, contracts.JSONStartMarker+"\n{\"broken\": }") || strings.Contains(prompt, "intro") {
+		t.Fatalf("repair excerpt must start at the last JSON start marker:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "Expected JSON schema") {
+		t.Fatal("empty schema hint must not add a schema section")
 	}
 }

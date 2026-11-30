@@ -453,6 +453,7 @@ func (s *RunSession) runLoop() {
 			agents.JSONRunOptions{
 				MaxRepairRetries: cfg.Guardrails.MaxJSONRepairRetries,
 				OnEvent:          s.streamForwarder("discovery", ""),
+				SchemaHint:       discSkills.PhaseSchemaHint(),
 			},
 		)
 		if err != nil {
@@ -567,6 +568,7 @@ func (s *RunSession) runLoop() {
 				agents.JSONRunOptions{
 					MaxRepairRetries: cfg.Guardrails.MaxJSONRepairRetries,
 					OnEvent:          s.streamForwarder("spec", ""),
+					SchemaHint:       specSkills.PhaseSchemaHint(),
 				},
 			)
 			if err != nil {
@@ -635,12 +637,12 @@ ExecutePhase:
 	}
 
 	var (
-		execLogBuf           strings.Builder
-		lastGate1            *contracts.Gate1Report
-		lastReview           *contracts.ReviewReport
-		consolidation        *contracts.ConsolidationReport
-		fixPassCount         int
-		skipExecuteAndGates  bool
+		execLogBuf          strings.Builder
+		lastGate1           *contracts.Gate1Report
+		lastReview          *contracts.ReviewReport
+		consolidation       *contracts.ConsolidationReport
+		fixPassCount        int
+		skipExecuteAndGates bool
 	)
 
 	if s.resuming {
@@ -820,6 +822,7 @@ ExecutePhase:
 			agents.JSONRunOptions{
 				MaxRepairRetries: cfg.Guardrails.MaxJSONRepairRetries,
 				OnEvent:          s.streamForwarder("critic", ""),
+				SchemaHint:       criticSkills.PhaseSchemaHint(),
 			},
 		)
 		if err != nil {
@@ -879,6 +882,7 @@ ExecutePhase:
 			agents.JSONRunOptions{
 				MaxRepairRetries: cfg.Guardrails.MaxJSONRepairRetries,
 				OnEvent:          s.streamForwarder("consolidate", ""),
+				SchemaHint:       consSkills.PhaseSchemaHint(),
 			},
 		)
 		if err != nil {
@@ -1081,7 +1085,9 @@ func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string
 			if trimmed == "" {
 				continue
 			}
-			res := s.engine.deps.CheckRunner.RunCheck(s.ctx, workDir, trimmed)
+			checkCtx, cancelCheck := context.WithTimeout(s.ctx, cfg.Guardrails.CheckTimeout())
+			res := s.engine.deps.CheckRunner.RunCheck(checkCtx, workDir, trimmed)
+			cancelCheck()
 			report.ProjectChecks = append(report.ProjectChecks, contracts.ProjectCheck{
 				Project:    projID,
 				Command:    trimmed,

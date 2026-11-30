@@ -182,12 +182,13 @@ func (r *CLIRunner) Run(ctx context.Context, req Request) (<-chan StreamEvent, <
 
 		var acc StreamAccumulator
 		var stderrBuf strings.Builder
+		var stdoutReadErr, stderrReadErr error
 		var ioWG sync.WaitGroup
 		ioWG.Add(2)
 
 		go func() {
 			defer ioWG.Done()
-			scanLines(stdoutPipe, func(line string) {
+			stdoutReadErr = scanLines(stdoutPipe, func(line string) {
 				ev := acc.IngestLine(line)
 				select {
 				case events <- ev:
@@ -198,7 +199,7 @@ func (r *CLIRunner) Run(ctx context.Context, req Request) (<-chan StreamEvent, <
 
 		go func() {
 			defer ioWG.Done()
-			scanLines(stderrPipe, func(line string) {
+			stderrReadErr = scanLines(stderrPipe, func(line string) {
 				if stderrBuf.Len() > 0 {
 					stderrBuf.WriteByte('\n')
 				}
@@ -217,6 +218,18 @@ func (r *CLIRunner) Run(ctx context.Context, req Request) (<-chan StreamEvent, <
 		}()
 
 		ioWG.Wait()
+		for _, readErr := range []struct {
+			name string
+			err  error
+		}{{"stdout", stdoutReadErr}, {"stderr", stderrReadErr}} {
+			if readErr.err == nil {
+				continue
+			}
+			if stderrBuf.Len() > 0 {
+				stderrBuf.WriteByte('\n')
+			}
+			fmt.Fprintf(&stderrBuf, "koda: %s read error: %v", readErr.name, readErr.err)
+		}
 		waitErr := cmd.Wait()
 		close(doneWatch)
 		close(events)
@@ -259,10 +272,60 @@ func (r *CLIRunner) Run(ctx context.Context, req Request) (<-chan StreamEvent, <
 	return events, resultCh
 }
 
-func scanLines(r io.Reader, onLine func(string)) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64*1024), maxScannerLineBytes)
-	for sc.Scan() {
-		onLine(sc.Text())
+// scanLines reads newline-delimited lines and NEVER stops draining r: lines longer than
+// maxScannerLineBytes are truncated (with a "…[truncated N bytes]" suffix) and still emitted,
+// so a huge line can never fill the pipe and block the subprocess. On a read error the rest
+// of r is discarded and the error is returned (io.EOF is not an error).
+func scanLines(r io.Reader, onLine func(string)) error {
+	return scanLinesLimit(r, maxScannerLineBytes, onLine)
+}
+
+func scanLinesLimit(r io.Reader, maxLine int, onLine func(string)) error {
+	br := bufio.NewReaderSize(r, 64*1024)
+	line := make([]byte, 0, 4096)
+	dropped := 0
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if len(chunk) > 0 {
+			room := maxLine - len(line)
+			if room < 0 {
+				room = 0
+			}
+			take := len(chunk)
+			if take > room {
+				take = room
+			}
+			line = append(line, chunk[:take]...)
+			dropped += len(chunk) - take
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if err == nil || len(line) > 0 || dropped > 0 {
+			if err == nil {
+				// The line ended with '\n': strip it whether it was kept or dropped.
+				if dropped > 0 {
+					dropped--
+				} else {
+					line = line[:len(line)-1]
+				}
+			}
+			text := string(line)
+			if dropped > 0 {
+				text += fmt.Sprintf("…[truncated %d bytes]", dropped)
+			} else {
+				text = strings.TrimSuffix(text, "\r")
+			}
+			onLine(text)
+		}
+		line = line[:0]
+		dropped = 0
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			_, _ = io.Copy(io.Discard, r)
+			return err
+		}
 	}
 }

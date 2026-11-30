@@ -20,7 +20,7 @@
 - Todo prompt de fase que exige JSON deve incluir inline o schema exato do Contrato e os valores explícitos de `run_id`/`pass` para evitar retries de reparo.
 - `03-questions.json`: `len(questions) <= 5`; se `status == "ready_for_spec"`, `len(questions) == 0`.
 - `07-review.json`: Go força `verdict = "reject"` se existir qualquer defeito com `severity` em `{"blocker", "major"}`.
-- Reparo de JSON malformado: máx. `max_json_repair_retries: 2`, enviando apenas o trecho malformado + erro do parser Go.
+- Reparo de JSON malformado: reparo determinístico em Go primeiro; depois máx. `max_json_repair_retries: 2`, enviando apenas o trecho a partir do último `START` (ou a cauda) + erro do parser Go + schema da skill de fase.
 
 ## Regras de Processo e Testes
 - Implementar estritamente 1 milestone por sessão (`M1 -> M2 -> M3 -> M4 -> M5`).

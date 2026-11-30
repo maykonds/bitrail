@@ -1,12 +1,13 @@
 package orchestrator
 
 import (
-	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"koda/internal/agents"
@@ -94,25 +95,73 @@ type CheckRunner interface {
 }
 
 // ShellCheckRunner is the default CheckRunner backed by the local OS shell.
+// Each check runs in an isolated process group (killed as a whole on timeout or
+// cancellation) and only the last MaxTailBytes of combined output are kept in memory.
 type ShellCheckRunner struct {
 	MaxTailBytes int
+	// Timeout optionally bounds a single check. The FSM additionally bounds every check
+	// with guardrails.check_timeout_seconds through the context deadline.
+	Timeout time.Duration
 }
+
+const (
+	defaultCheckTailBytes = 2000
+	checkTimeoutExitCode  = 124
+)
 
 // RunCheck executes command in workDir and returns its exit code, duration, and output tail.
 func (s ShellCheckRunner) RunCheck(ctx context.Context, workDir, command string) CheckResult {
 	start := time.Now()
+	if s.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, s.Timeout)
+		defer cancel()
+	}
+
+	maxTail := s.MaxTailBytes
+	if maxTail <= 0 {
+		maxTail = defaultCheckTailBytes
+	}
+
 	var cmd *exec.Cmd
 	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "cmd", "/C", command)
+		cmd = exec.Command("cmd", "/C", command)
 	} else {
-		cmd = exec.CommandContext(ctx, "sh", "-c", command)
+		cmd = exec.Command("sh", "-c", command)
 	}
 	cmd.Dir = workDir
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	// Keep some slack over maxTail so trimming trailing whitespace still leaves a full tail.
+	out := newTailBuffer(2 * maxTail)
+	cmd.Stdout = out
+	cmd.Stderr = out
+	// A descendant that inherits the pipes must not hold Wait forever after the shell exits.
+	cmd.WaitDelay = 2 * time.Second
+	agents.ConfigureProcGroup(cmd)
 
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return CheckResult{
+			ExitCode:   1,
+			DurationMs: time.Since(start).Milliseconds(),
+			OutputTail: truncateTail(err.Error(), maxTail),
+		}
+	}
+	pg := agents.AttachProcGroup(cmd)
+	defer pg.Close()
+
+	doneWatch := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = pg.Kill()
+		case <-doneWatch:
+		}
+	}()
+
+	err := cmd.Wait()
+	close(doneWatch)
+	// Reap any straggler left in the group (e.g. a backgrounded child): zero orphans.
+	_ = pg.Kill()
+
 	exitCode := 0
 	if err != nil {
 		var exitErr *exec.ExitError
@@ -123,13 +172,31 @@ func (s ShellCheckRunner) RunCheck(ctx context.Context, workDir, command string)
 		}
 	}
 
-	maxTail := s.MaxTailBytes
-	if maxTail <= 0 {
-		maxTail = 2000
+	var marker string
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			exitCode = checkTimeoutExitCode
+			limit := time.Since(start)
+			if deadline, ok := ctx.Deadline(); ok {
+				limit = deadline.Sub(start)
+			}
+			marker = fmt.Sprintf("[timeout after %ds]", int(limit.Round(time.Second).Seconds()))
+		} else if exitCode == 0 || exitCode == -1 {
+			exitCode = 1
+		}
+	} else if exitCode == -1 {
+		exitCode = 1
 	}
+
 	tail := strings.TrimSpace(out.String())
-	if len(tail) > maxTail {
-		tail = tail[len(tail)-maxTail:]
+	if marker != "" {
+		budget := maxTail - len(marker) - 1
+		if budget < 0 {
+			budget = 0
+		}
+		tail = strings.TrimSpace(truncateTail(tail, budget) + "\n" + marker)
+	} else {
+		tail = truncateTail(tail, maxTail)
 	}
 
 	return CheckResult{
@@ -137,6 +204,50 @@ func (s ShellCheckRunner) RunCheck(ctx context.Context, workDir, command string)
 		DurationMs: time.Since(start).Milliseconds(),
 		OutputTail: tail,
 	}
+}
+
+func truncateTail(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[len(s)-max:]
+}
+
+// tailBuffer is an io.Writer that retains only the last max bytes written to it,
+// bounding memory for checks that produce unbounded output.
+type tailBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf []byte
+}
+
+func newTailBuffer(max int) *tailBuffer {
+	if max <= 0 {
+		max = defaultCheckTailBytes
+	}
+	return &tailBuffer{max: max, buf: make([]byte, 0, max)}
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := len(p)
+	if n >= t.max {
+		t.buf = append(t.buf[:0], p[n-t.max:]...)
+		return n, nil
+	}
+	if overflow := len(t.buf) + n - t.max; overflow > 0 {
+		copy(t.buf, t.buf[overflow:])
+		t.buf = t.buf[:len(t.buf)-overflow]
+	}
+	t.buf = append(t.buf, p...)
+	return n, nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
 }
 
 // Dependencies wires external collaborators into the Engine.

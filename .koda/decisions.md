@@ -34,3 +34,8 @@
 - **Status:** Aceito (`M5-v0.1.0`)
 - **Decisão:** Embutir o schema JSON exato dos Contratos B–E em `templates/skills/phases/*.md` e injetar `run_id`/`pass` explicitamente nos prompt builders de `internal/orchestrator/fsm.go`.
 - **Motivo:** Calibração de dogfooding: agentes `-p` *single-shot* sem histórico não precisam adivinhar nomes de campos nem gastar retries de reparo JSON.
+
+## ADR-008: Reparo Determinístico de JSON antes do LLM
+- **Status:** Aceito (`M6`)
+- **Decisão:** `contracts.ParseJSON` aplica reparos determinísticos (START sem END, cercas ```json, vírgula final, aspas tipográficas fora de strings) antes de qualquer retry LLM; o repair LLM recebe o trecho a partir do último `START` (ou a cauda da saída) e o schema extraído do primeiro bloco ```json da skill de fase (`ComposedSkills.PhaseSchemaHint`), que continua sendo a fonte única do schema.
+- **Motivo:** Falhas mecânicas não consomem tokens e os ≤ 2 retries deixam de ser desperdiçados com o trecho errado da saída.

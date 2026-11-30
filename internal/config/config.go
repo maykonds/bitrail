@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -34,6 +35,23 @@ type GuardrailsConfig struct {
 	MaxCompactionPasses   int            `yaml:"max_compaction_passes"`
 	EnforceDiffScopeGuard bool           `yaml:"enforce_diff_scope_guard"`
 	PhaseTimeoutSeconds   map[string]int `yaml:"phase_timeout_seconds"`
+	// CheckTimeoutSeconds bounds each Gate 1 verification command (<= 0 means default 600).
+	CheckTimeoutSeconds int `yaml:"check_timeout_seconds,omitempty"`
+}
+
+// DefaultCheckTimeoutSeconds is applied when guardrails.check_timeout_seconds is unset or <= 0.
+const DefaultCheckTimeoutSeconds = 600
+
+// MaxCheckTimeoutSeconds is the upper bound accepted for guardrails.check_timeout_seconds.
+const MaxCheckTimeoutSeconds = 24 * 60 * 60
+
+// CheckTimeout returns the effective per-check Gate 1 timeout.
+func (g GuardrailsConfig) CheckTimeout() time.Duration {
+	secs := g.CheckTimeoutSeconds
+	if secs <= 0 {
+		secs = DefaultCheckTimeoutSeconds
+	}
+	return time.Duration(secs) * time.Second
 }
 
 // MemoryBudgetsConfig defines line caps for repository .koda/ files.
@@ -214,6 +232,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Guardrails.MaxCompactionPasses < 0 || c.Guardrails.MaxCompactionPasses > 1 {
 		return fmt.Errorf("guardrails.max_compaction_passes must be 0 or 1, got %d", c.Guardrails.MaxCompactionPasses)
+	}
+	if c.Guardrails.CheckTimeoutSeconds > MaxCheckTimeoutSeconds {
+		return fmt.Errorf("guardrails.check_timeout_seconds must be <= %d, got %d", MaxCheckTimeoutSeconds, c.Guardrails.CheckTimeoutSeconds)
 	}
 
 	if c.MemoryBudgets.AgentsMDMaxLines <= 0 || c.MemoryBudgets.AgentsMDMaxLines > 80 {
