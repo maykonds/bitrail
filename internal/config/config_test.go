@@ -244,3 +244,74 @@ func TestEffectiveScopeExemptAndWorktreeValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectPRProviderValidation(t *testing.T) {
+	for _, v := range []string{"", "auto", "gh", "tea", "none"} {
+		pf := &ProjectsFile{SchemaVersion: 1, Projects: map[string]ProjectConfig{"p": {Path: "/r", PRProvider: v}}}
+		if err := pf.Validate(); err != nil {
+			t.Fatalf("pr_provider %q should be valid: %v", v, err)
+		}
+	}
+	pf := &ProjectsFile{SchemaVersion: 1, Projects: map[string]ProjectConfig{"p": {Path: "/r", PRProvider: "gitlab"}}}
+	err := pf.Validate()
+	if err == nil || !strings.Contains(err.Error(), `project "p": pr_provider invalid: "gitlab"`) {
+		t.Fatalf("expected pr_provider error, got %v", err)
+	}
+}
+
+func TestEffectivePRProviderAndPRBinary(t *testing.T) {
+	cases := []struct {
+		proj, global, want string
+	}{
+		{"", "", "gh"},
+		{"", "tea", "tea"},
+		{" auto ", "gh", "auto"},
+		{"none", "tea", "none"},
+	}
+	for _, c := range cases {
+		if got := (ProjectConfig{PRProvider: c.proj}).EffectivePRProvider(c.global); got != c.want {
+			t.Fatalf("EffectivePRProvider(%q,%q) = %q, want %q", c.proj, c.global, got, c.want)
+		}
+	}
+
+	var d DeliveryConfig
+	if d.PRBinary("gh") != "gh" || d.PRBinary("tea") != "tea" || d.PRBinary("none") != "" || d.PRBinary("auto") != "" {
+		t.Fatalf("unexpected default binaries")
+	}
+	d.GHBinary, d.TeaBinary = "/opt/gh", "/opt/tea"
+	if d.PRBinary("gh") != "/opt/gh" || d.PRBinary("tea") != "/opt/tea" {
+		t.Fatalf("unexpected overridden binaries")
+	}
+}
+
+func TestPRProviderGlobalValidationAndClone(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".koda")
+	if _, err := InitHome(home, false); err != nil {
+		t.Fatalf("InitHome: %v", err)
+	}
+	cfg, err := LoadConfig(filepath.Join(home, "config.yaml"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	for _, v := range []string{"gh", "tea", "auto", "none"} {
+		c := cfg.Clone()
+		c.Delivery.PRProvider = v
+		if err := c.Validate(); err != nil {
+			t.Fatalf("delivery.pr_provider %q should be valid: %v", v, err)
+		}
+	}
+	bad := cfg.Clone()
+	bad.Delivery.PRProvider = "gitlab"
+	if err := bad.Validate(); err == nil {
+		t.Fatalf("expected error for delivery.pr_provider gitlab")
+	}
+
+	cfg.Delivery.GiteaHosts = []string{"gitea.example.com"}
+	if got := cfg.Clone().Delivery.GiteaHosts; len(got) != 1 || got[0] != "gitea.example.com" {
+		t.Fatalf("Clone lost gitea_hosts: %v", got)
+	}
+	pf := &ProjectsFile{SchemaVersion: 1, Projects: map[string]ProjectConfig{"p": {Path: "/r", PRProvider: "tea"}}}
+	if got := pf.Clone().Projects["p"].PRProvider; got != "tea" {
+		t.Fatalf("Clone lost pr_provider: %q", got)
+	}
+}

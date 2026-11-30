@@ -46,12 +46,13 @@ type DeliverRequest struct {
 	SplitMemoryCommit        bool
 	CodeCommitMessage        string
 	MemoryCommitMessage      string
-	PRProvider               string // gh | none
+	PRProvider               string // gh | tea | none (already resolved, never auto)
 	PRTitle                  string
 	PRBody                   string
 	PRDraft                  bool
 	CleanupWorktreeOnSuccess bool
 	GHBinary                 string // defaults to "gh"
+	TeaBinary                string // defaults to "tea"
 	// ScopeExempt globs (projects.yaml scope_exempt + worktree_links paths): matching changes
 	// are toolchain side effects and are never staged or committed.
 	ScopeExempt []string
@@ -138,6 +139,22 @@ func Deliver(ctx context.Context, req DeliverRequest) (contracts.RepoDelivery, e
 		return result, fmt.Errorf("branch name is required for delivery")
 	}
 
+	if req.Strategy == "commit_push_pr" {
+		switch req.PRProvider {
+		case "gh":
+			if _, err := CheckPRBinary("gh", prBinaryOrDefault(req.GHBinary, "gh")); err != nil {
+				return result, err
+			}
+		case "tea":
+			if _, err := CheckPRBinary("tea", prBinaryOrDefault(req.TeaBinary, "tea")); err != nil {
+				return result, err
+			}
+		case "none":
+		default:
+			return result, fmt.Errorf("invalid pr provider %q (want gh|tea|none)", req.PRProvider)
+		}
+	}
+
 	if _, err := runGit(ctx, workDir, "checkout", "-B", req.BranchName); err != nil {
 		return result, fmt.Errorf("create delivery branch %s: %w", req.BranchName, err)
 	}
@@ -206,8 +223,14 @@ func Deliver(ctx context.Context, req DeliverRequest) (contracts.RepoDelivery, e
 		result.Pushed = true
 	}
 
-	if req.Strategy == "commit_push_pr" && req.PRProvider == "gh" {
-		prURL, err := createPullRequestGH(ctx, workDir, req)
+	if req.Strategy == "commit_push_pr" && (req.PRProvider == "gh" || req.PRProvider == "tea") {
+		var prURL string
+		var err error
+		if req.PRProvider == "tea" {
+			prURL, err = createPullRequestTea(ctx, workDir, req)
+		} else {
+			prURL, err = createPullRequestGH(ctx, workDir, req)
+		}
 		if err != nil {
 			return result, err
 		}
@@ -295,4 +318,63 @@ func createPullRequestGH(ctx context.Context, workDir string, req DeliverRequest
 		return "", nil
 	}
 	return strings.TrimSpace(lines[len(lines)-1]), nil
+}
+
+func prBinaryOrDefault(bin, def string) string {
+	if b := strings.TrimSpace(bin); b != "" {
+		return b
+	}
+	return def
+}
+
+func createPullRequestTea(ctx context.Context, workDir string, req DeliverRequest) (string, error) {
+	teaBin := prBinaryOrDefault(req.TeaBinary, "tea")
+
+	title := strings.TrimSpace(req.PRTitle)
+	if title == "" {
+		title = req.CodeCommitMessage
+	}
+	if req.PRDraft && !strings.HasPrefix(title, "WIP:") {
+		title = "WIP: " + title
+	}
+
+	args := []string{
+		"pr", "create",
+		"--head", req.BranchName,
+		"--title", title,
+		"--description", req.PRBody,
+	}
+	if strings.TrimSpace(req.BaseBranch) != "" {
+		args = append(args, "--base", req.BaseBranch)
+	}
+
+	cmd := exec.CommandContext(ctx, teaBin, args...)
+	cmd.Dir = workDir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("tea pr create: %w (%s)", err, strings.TrimSpace(stderr.String()))
+	}
+	return lastURL(stdout.String()), nil
+}
+
+// lastURL returns the last http(s):// token in out (scanning lines from the end), or "".
+func lastURL(out string) string {
+	lines := strings.Split(out, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		fields := strings.Fields(lines[i])
+		for j := len(fields) - 1; j >= 0; j-- {
+			f := fields[j]
+			idx := strings.Index(f, "http://")
+			if k := strings.Index(f, "https://"); k >= 0 && (idx < 0 || k < idx) {
+				idx = k
+			}
+			if idx < 0 {
+				continue
+			}
+			return strings.TrimRight(f[idx:], ".,;:)]}>\"'")
+		}
+	}
+	return ""
 }
