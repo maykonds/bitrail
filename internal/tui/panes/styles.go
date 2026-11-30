@@ -2,6 +2,7 @@ package panes
 
 import (
 	"strings"
+	"sync"
 
 	"github.com/charmbracelet/lipgloss"
 
@@ -394,7 +395,7 @@ func DefaultTheme() Theme {
 // FillLine paints a single full-width bar with a continuous background color,
 // avoiding ANSI reset gaps between left and right styled segments.
 func FillLine(width int, bg lipgloss.Color, left, right string) string {
-	bgSpace := lipgloss.NewStyle().Background(bg)
+	bgSpace := bgStyle(bg)
 	padSide := bgSpace.Render(" ")
 	avail := width - 2
 	if avail < 1 {
@@ -453,7 +454,7 @@ func (t Theme) StateGlyphOn(st store.RunState, bg lipgloss.Color) string {
 	default:
 		fg = ColorInfo
 	}
-	return lipgloss.NewStyle().Bold(true).Foreground(fg).Background(bg).Render(glyph)
+	return StyleOnBG(fg, bg, true).Render(glyph)
 }
 
 // PipelineStage represents one step in the Atelier Noir horizontal pipeline strip.
@@ -535,8 +536,8 @@ func (t Theme) MiniProgressBarOn(st store.RunState, bg lipgloss.Color) string {
 		fillFG = ColorWarn
 	}
 
-	filledPart := lipgloss.NewStyle().Foreground(fillFG).Background(bg).Render(strings.Repeat("━", filled))
-	emptyPart := lipgloss.NewStyle().Foreground(ColorDim).Background(bg).Render(strings.Repeat("─", cells-filled))
+	filledPart := StyleOnBG(fillFG, bg, false).Render(strings.Repeat("━", filled))
+	emptyPart := StyleOnBG(ColorDim, bg, false).Render(strings.Repeat("─", cells-filled))
 	return filledPart + emptyPart
 }
 
@@ -602,7 +603,7 @@ func RenderBox(width, height int, borderFG lipgloss.Color, titleLeft, titleRight
 	width = maxInt(4, width)
 	height = maxInt(2, height)
 	innerW := width - 2
-	b := lipgloss.NewStyle().Foreground(borderFG).Background(ColorBG)
+	b := StyleOnBG(borderFG, ColorBG, false)
 
 	lw := lipgloss.Width(titleLeft)
 	rw := lipgloss.Width(titleRight)
@@ -645,7 +646,7 @@ func BoxRow(content string, innerW int, bg lipgloss.Color) string {
 
 // BoxRowLR renders left/right aligned content in a full inner-width row (1 col padding each side) on bg.
 func BoxRowLR(left, right string, innerW int, bg lipgloss.Color) string {
-	pad := lipgloss.NewStyle().Background(bg).Render(" ")
+	pad := bgStyle(bg).Render(" ")
 	w := maxInt(1, innerW-2)
 	if lipgloss.Width(left) > w {
 		left = lipgloss.NewStyle().MaxWidth(w).Render(left)
@@ -704,13 +705,40 @@ func (t Theme) RenderCard(width int, headerLeft, headerRight, body string, isErr
 }
 
 // StyleOnBG applies foreground and background cleanly to text (used inside cards/bars).
+// Styles are immutable values in lipgloss v1, so one instance per (fg, bg, bold) is cached.
 func StyleOnBG(fg, bg lipgloss.Color, bold bool) lipgloss.Style {
+	k := styleKey{fg: fg, bg: bg, bold: bold, hasFG: true}
+	if v, ok := styleCache.Load(k); ok {
+		return v.(lipgloss.Style)
+	}
 	st := lipgloss.NewStyle().Foreground(fg).Background(bg)
 	if bold {
 		st = st.Bold(true)
 	}
+	styleCache.Store(k, st)
 	return st
 }
+
+// bgStyle returns the cached background-only style for bg.
+func bgStyle(bg lipgloss.Color) lipgloss.Style {
+	k := styleKey{bg: bg}
+	if v, ok := styleCache.Load(k); ok {
+		return v.(lipgloss.Style)
+	}
+	st := lipgloss.NewStyle().Background(bg)
+	styleCache.Store(k, st)
+	return st
+}
+
+type styleKey struct {
+	fg, bg      lipgloss.Color
+	bold, hasFG bool
+}
+
+var (
+	styleCache  sync.Map // styleKey -> lipgloss.Style
+	keycapStyle = lipgloss.NewStyle().Bold(true).Foreground(ColorKeycapFG).Background(ColorKeycap).Padding(0, 1)
+)
 
 // FormatLogLine applies semantic Atelier Noir highlighting to a log line.
 func (t Theme) FormatLogLine(line string) string {
@@ -782,9 +810,17 @@ func WrapText(s string, maxWidth int) string {
 }
 
 func wrapSingleLine(line string, maxWidth int) []string {
+	lines, _ := wrapSingleLineTail(line, maxWidth)
+	return lines
+}
+
+// wrapSingleLineTail is wrapSingleLine that also reports whether the last returned line is the
+// unsplit remainder (hasTail). Greedy wrapping is prefix-stable: appending text to line can only
+// change that remainder, which lets callers re-wrap a growing line incrementally.
+func wrapSingleLineTail(line string, maxWidth int) ([]string, bool) {
 	runes := []rune(line)
 	if len(runes) <= maxWidth {
-		return []string{line}
+		return []string{line}, true
 	}
 
 	var result []string
@@ -821,8 +857,9 @@ func wrapSingleLine(line string, maxWidth int) []string {
 	}
 	if len(runes) > 0 {
 		result = append(result, string(runes))
+		return result, true
 	}
-	return result
+	return result, false
 }
 
 // FormatKeyHint renders a keycap + description pair for modals (painted on ColorSurface).
@@ -832,20 +869,20 @@ func (t Theme) FormatKeyHint(key, desc string) string {
 
 // Keycap renders a compact Atelier Noir keycap chip (e.g. " Ctrl+K ").
 func Keycap(key string) string {
-	return lipgloss.NewStyle().Bold(true).Foreground(ColorKeycapFG).Background(ColorKeycap).Padding(0, 1).Render(key)
+	return keycapStyle.Render(key)
 }
 
 // FormatKeyHintOn renders a keycap + description pair painted seamlessly on bg (for footer & action bars).
 func (t Theme) FormatKeyHintOn(key, desc string, bg lipgloss.Color) string {
-	sp := lipgloss.NewStyle().Background(bg).Render(" ")
-	d := lipgloss.NewStyle().Foreground(ColorSubtext).Background(bg).Render(desc)
+	sp := bgStyle(bg).Render(" ")
+	d := StyleOnBG(ColorSubtext, bg, false).Render(desc)
 	return Keycap(key) + sp + d
 }
 
 func alignOnBG(left, right string, width int, bg lipgloss.Color) string {
 	lw := lipgloss.Width(left)
 	rw := lipgloss.Width(right)
-	bgSt := lipgloss.NewStyle().Background(bg)
+	bgSt := bgStyle(bg)
 	if right == "" || lw+rw+1 > width {
 		rem := width - lw
 		if rem < 0 {

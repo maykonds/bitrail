@@ -64,6 +64,12 @@ type RunSession struct {
 	logMu  sync.Mutex
 	runLog strings.Builder
 
+	// sendMu serializes every send on events (FSM goroutine + coalescing timer) and guards
+	// pending/eventsClosed, so batching never reorders events.
+	sendMu       sync.Mutex
+	pending      *pendingStream
+	eventsClosed bool
+
 	events           chan Event
 	done             chan Result
 	answersCh        chan *contracts.AnswersReport
@@ -294,10 +300,10 @@ func (s *RunSession) emit(ev Event) {
 			s.appendRunLog(fmt.Sprintf("STDERR [%s] %s", ev.Phase, ev.Stream.Text))
 		}
 	}
-	select {
-	case s.events <- ev:
-	case <-s.ctx.Done():
-	}
+	s.sendMu.Lock()
+	s.flushPendingLocked()
+	s.sendLocked(ev)
+	s.sendMu.Unlock()
 }
 
 func (s *RunSession) transition(next store.RunState, msg string) {
@@ -343,7 +349,11 @@ func (s *RunSession) finish(finalState store.RunState, delivery *contracts.Deliv
 	}
 	s.mu.RUnlock()
 
+	s.sendMu.Lock()
+	s.flushPendingLocked()
+	s.eventsClosed = true
 	close(s.events)
+	s.sendMu.Unlock()
 	s.done <- Result{
 		RunID:      s.runID,
 		FinalState: finalState,
@@ -784,6 +794,10 @@ func (s *RunSession) timeoutForPhase(phase string) time.Duration {
 
 func (s *RunSession) streamForwarder(phase, project string) func(agents.StreamEvent) {
 	return func(ev agents.StreamEvent) {
+		if ev.Type == agents.EventText && ev.Text != "" {
+			s.emitStreamText(phase, project, ev)
+			return
+		}
 		evCopy := ev
 		s.emit(Event{
 			Type:    EventAgentStream,

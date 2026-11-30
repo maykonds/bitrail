@@ -117,3 +117,36 @@ func TestWriteFileAtomicConcurrent(t *testing.T) {
 		t.Fatalf("expected final content, got %q", string(got))
 	}
 }
+
+func TestReadArtifactTailAndStat(t *testing.T) {
+	s := New(t.TempDir())
+	meta, err := s.CreateRun("@demo tail", []string{"demo"}, "a", "o", "e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var content []byte
+	for i := 0; i < 1000; i++ {
+		content = append(content, []byte(fmt.Sprintf("line %04d\n", i))...)
+	}
+	if err := s.WriteArtifact(meta.RunID, "run.log", content); err != nil {
+		t.Fatal(err)
+	}
+	tail, err := s.ReadArtifactTail(meta.RunID, "run.log", 105)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(tail) != "line 0990\nline 0991\nline 0992\nline 0993\nline 0994\nline 0995\nline 0996\nline 0997\nline 0998\nline 0999\n" {
+		t.Fatalf("tail must start at a line boundary, got %q", tail)
+	}
+	full, _ := s.ReadArtifactTail(meta.RunID, "run.log", 1<<20)
+	if len(full) != len(content) {
+		t.Fatal("small files must be read whole")
+	}
+	info, err := s.StatArtifact(meta.RunID, "run.log")
+	if err != nil || info.Size() != int64(len(content)) {
+		t.Fatalf("stat: %v %v", info, err)
+	}
+	if _, err := s.StatArtifact(meta.RunID, "../x"); err == nil {
+		t.Fatal("stat must validate the artifact name")
+	}
+}
