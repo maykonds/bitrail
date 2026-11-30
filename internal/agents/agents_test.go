@@ -110,6 +110,9 @@ func TestHelperProcess(t *testing.T) {
 		count++
 		_ = os.WriteFile(counterFile, []byte(strconv.Itoa(count)), 0o644)
 
+		if os.Getenv("FAKE_EMIT_USAGE") == "1" {
+			fmt.Println(`{"type":"result","subtype":"success","num_turns":1,"total_cost_usd":0.5,"usage":{"input_tokens":10,"output_tokens":2}}`)
+		}
 		if failAlways || count == 1 {
 			fmt.Println("<<<KODA_JSON_START>>>")
 			fmt.Println(`{"schema_version": 1, "run_id": "2026-11-28_01-test", "status": "ready_for_spec", "questions": [broken}`)
@@ -599,5 +602,58 @@ func TestBuildRepairPromptUsesTailAndSchema(t *testing.T) {
 	}
 	if strings.Contains(prompt, "Expected JSON schema") {
 		t.Fatal("empty schema hint must not add a schema section")
+	}
+}
+
+// claudeResultFixture is a real `claude -p --output-format stream-json --verbose` result line
+// (trimmed of unrelated fields).
+const claudeResultFixture = `{"type":"result","subtype":"success","is_error":false,"duration_ms":1514,"num_turns":1,"result":"ok","stop_reason":"end_turn","total_cost_usd":0.0550288,"usage":{"input_tokens":2,"cache_creation_input_tokens":13438,"cache_read_input_tokens":12328,"output_tokens":4,"output_tokens_details":{"thinking_tokens":0},"service_tier":"standard"},"modelUsage":{"claude-sonnet-5-5":{"inputTokens":2,"outputTokens":4,"costUSD":0.0550288}}}`
+
+func TestStreamUsageParsing(t *testing.T) {
+	var acc StreamAccumulator
+	acc.IngestLine(`{"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}`)
+	acc.IngestLine(claudeResultFixture)
+	u := acc.Usage()
+	want := Usage{InputTokens: 2, OutputTokens: 4, CacheReadInputTokens: 12328, CacheCreationInputTokens: 13438, CostUSD: 0.0550288, NumTurns: 1, Calls: 1}
+	if u != want {
+		t.Fatalf("claude usage = %+v, want %+v", u, want)
+	}
+	if acc.Output() != "ok" {
+		t.Fatalf("output changed by usage parsing: %q", acc.Output())
+	}
+
+	var codex StreamAccumulator
+	codex.IngestLine(`{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":80,"output_tokens":7}}`)
+	codex.IngestLine(`{"type":"turn.completed","usage":{"input_tokens":50,"cached_input_tokens":0,"output_tokens":3}}`)
+	if got := codex.Usage(); got.InputTokens != 150 || got.CacheReadInputTokens != 80 || got.OutputTokens != 10 || got.CostUSD != 0 {
+		t.Fatalf("codex usage = %+v", got)
+	}
+
+	// agy result without a usage object: unknown format -> zero, never invented.
+	var agy StreamAccumulator
+	agy.IngestLine(`{"event":"result","result":{"conversation_id":"c","status":"SUCCESS","response":"Hello"}}`)
+	if got := agy.Usage(); got != (Usage{Calls: 1}) {
+		t.Fatalf("agy usage must stay zero, got %+v", got)
+	}
+}
+
+func TestRunJSONSumsUsageAcrossRepairs(t *testing.T) {
+	counterFile := filepath.Join(t.TempDir(), "counter.txt")
+	r := newFakeRunner(t, "repair-json")
+	_, res, err := RunJSON(
+		context.Background(),
+		r,
+		Request{Prompt: "p", Mode: ModeReadOnly, Env: fakeEnv("repair-json", "FAKE_COUNTER_FILE="+counterFile, "FAKE_EMIT_USAGE=1")},
+		(*contracts.QuestionsReport).Validate,
+		JSONRunOptions{MaxRepairRetries: 2},
+	)
+	if err != nil {
+		t.Fatalf("RunJSON: %v", err)
+	}
+	if res.Usage.Calls != 2 || res.Usage.InputTokens != 20 || res.Usage.CostUSD != 1.0 {
+		t.Fatalf("total usage = %+v", res.Usage)
+	}
+	if res.RepairUsage.Calls != 1 || res.RepairUsage.InputTokens != 10 {
+		t.Fatalf("repair usage = %+v", res.RepairUsage)
 	}
 }

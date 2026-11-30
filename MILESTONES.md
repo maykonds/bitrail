@@ -58,13 +58,13 @@
 ## M7 — Economia de Tokens
 - **Ordem:** A6 → D1 → A1 → A2 → A4 → A5 → A7.
 - **Entregas:**
-  - [ ] A6 — Telemetria de custo por fase (`agents.Result.Usage`, `RunMeta.Usage`, evento para a TUI).
-  - [ ] D1 — Refatorar `runLoop` em métodos por fase com `runState` e `resolveResumePoint` (sem `goto`); prompts em `prompts.go`.
-  - [ ] A1 — Discovery/Spec compõem só a camada de fase quando o prompt já contém `01-context.md`.
-  - [ ] A2 — FIX_PASS reexecuta só projetos com falha, com prompt restrito às falhas do projeto.
-  - [ ] A4 — Diff com orçamento (`guardrails.diff_budget`, `diff_exclude_globs`) para Critic/Consolidate, reutilizado entre fases.
-  - [ ] A5 — Árvore do preflight via `git ls-files` em BFS com teto por diretório; `git status` limitado.
-  - [ ] A7 — Budget Guard com 1 chamada para todos os projetos.
+  - [x] A6 — Telemetria de custo por fase (`agents.Result.Usage`, `RunMeta.Usage`, evento para a TUI).
+  - [x] D1 — Refatorar `runLoop` em métodos por fase com `runState` e `resolveResumePoint` (sem `goto`); prompts em `prompts.go`.
+  - [x] A1 — Discovery/Spec compõem só a camada de fase quando o prompt já contém `01-context.md`.
+  - [x] A2 — FIX_PASS reexecuta só projetos com falha, com prompt restrito às falhas do projeto.
+  - [x] A4 — Diff com orçamento (`guardrails.diff_budget`, `diff_exclude_globs`) para Critic/Consolidate, reutilizado entre fases.
+  - [x] A5 — Árvore do preflight via `git ls-files` em BFS com teto por diretório; `git status` limitado.
+  - [x] A7 — Budget Guard com 1 chamada para todos os projetos.
 - **Aceite:** comportamento da FSM idêntico nos testes existentes + testes novos por item.
 
 ## M8 — Desempenho da TUI e Backpressure

@@ -696,6 +696,15 @@ func (a *App) handleFSMEvent(msg fsmEventMsg) (tea.Model, tea.Cmd) {
 	case orchestrator.EventLog:
 		a.rightPane.AppendLog(fmt.Sprintf("[%s] %s", ts, ev.Message))
 
+	case orchestrator.EventUsage:
+		a.rightPane.AppendLog(fmt.Sprintf("[%s] %s", ts, ev.Message))
+		// Refresh the selected run's total in place (meta.json already holds the per-phase map;
+		// it replaces this single-entry map on the next reload with the same total).
+		if meta := a.rightPane.Artifacts.Meta; ev.Usage != nil && meta != nil && meta.RunID == msg.runID {
+			meta.Usage = map[string]store.PhaseUsage{"total": *ev.Usage}
+			a.rightPane.RefreshViewport()
+		}
+
 	case orchestrator.EventGate1Result:
 		if ev.Gate1 != nil {
 			a.rightPane.AppendLog(fmt.Sprintf("[%s] GATE 1 (pass %d): passed=%v checks=%d scope_violations=%d",

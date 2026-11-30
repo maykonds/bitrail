@@ -12,6 +12,7 @@ type StreamAccumulator struct {
 	streamed strings.Builder
 	final    string
 	raw      strings.Builder
+	usage    Usage
 }
 
 // IngestLine parses one stdout line, updates the accumulator, and returns a StreamEvent.
@@ -21,7 +22,10 @@ func (a *StreamAccumulator) IngestLine(line string) StreamEvent {
 	}
 	a.raw.WriteString(line)
 
-	ev, delta, finalText := parseStreamLine(line)
+	ev, delta, finalText, usage := parseStreamLine(line)
+	if usage != nil {
+		a.usage.Add(*usage)
+	}
 	if delta != "" {
 		a.streamed.WriteString(delta)
 	}
@@ -39,44 +43,60 @@ func (a *StreamAccumulator) Output() string {
 	return a.final
 }
 
+// Usage returns the token/cost telemetry reported by the CLI (zero when absent).
+func (a *StreamAccumulator) Usage() Usage {
+	u := a.usage
+	u.Calls = 1
+	return u
+}
+
 // RawOutput returns the unmodified stdout stream joined by newlines.
 func (a *StreamAccumulator) RawOutput() string {
 	return a.raw.String()
 }
 
 // parseStreamLine parses stream-json events from claude, agy, or codex with plain-text fallback.
-func parseStreamLine(line string) (ev StreamEvent, delta string, finalText string) {
+// The fourth value carries usage telemetry when the line is a final result/turn event.
+func parseStreamLine(line string) (ev StreamEvent, delta string, finalText string, usage *Usage) {
 	now := time.Now().UTC()
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
-		return StreamEvent{Timestamp: now, Type: EventRaw, Raw: line}, "", ""
+		return StreamEvent{Timestamp: now, Type: EventRaw, Raw: line}, "", "", nil
 	}
 
 	if !strings.HasPrefix(trimmed, "{") {
-		return StreamEvent{Timestamp: now, Type: EventText, Text: line, Raw: line}, line + "\n", ""
+		return StreamEvent{Timestamp: now, Type: EventText, Text: line, Raw: line}, line + "\n", "", nil
 	}
 
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
 		// Fallback to plain text when line is not valid JSON.
-		return StreamEvent{Timestamp: now, Type: EventText, Text: line, Raw: line}, line + "\n", ""
+		return StreamEvent{Timestamp: now, Type: EventText, Text: line, Raw: line}, line + "\n", "", nil
 	}
 
 	if agyEvent, ok := obj["event"].(string); ok && agyEvent != "" {
-		return parseAgyStreamEvent(now, line, agyEvent, obj)
+		ev, delta, final := parseAgyStreamEvent(now, line, agyEvent, obj)
+		var usage *Usage
+		if agyEvent == "result" {
+			// agy's usage payload is not documented/observed: parse only if a usage object exists.
+			if res, ok := obj["result"].(map[string]any); ok {
+				usage = parseUsageObject(res["usage"], nil)
+			}
+		}
+		return ev, delta, final, usage
 	}
 
 	evType, hasType := obj["type"].(string)
 	if !hasType || evType == "" {
 		// Not a stream-json protocol envelope (e.g. raw JSON contract payload): preserve as plain text.
-		return StreamEvent{Timestamp: now, Type: EventText, Text: line, Raw: line}, line + "\n", ""
+		return StreamEvent{Timestamp: now, Type: EventText, Text: line, Raw: line}, line + "\n", "", nil
 	}
 
 	switch evType {
 	case "content_block_delta":
 		if d, ok := obj["delta"].(map[string]any); ok {
 			if txt, ok := d["text"].(string); ok && txt != "" {
-				return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, ""
+				return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, "", nil
 			}
 		}
 
@@ -84,18 +104,27 @@ func parseStreamLine(line string) (ev StreamEvent, delta string, finalText strin
 		// Claude stream-json assistant message: {"type":"assistant","message":{"content":[{"type":"text","text":"..."}]}}
 		if msg, ok := obj["message"].(map[string]any); ok {
 			if txt := extractContentArrayText(msg["content"]); txt != "" {
-				return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, ""
+				return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, "", nil
 			}
 		}
 		if txt, ok := obj["text"].(string); ok && txt != "" {
-			return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, ""
+			return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, "", nil
 		}
 
 	case "result":
-		// Claude / generic final summary event: {"type":"result","result":"..."}
+		// Claude / generic final summary event:
+		// {"type":"result","result":"...","num_turns":N,"total_cost_usd":X,"usage":{...}}
+		usage := parseUsageObject(obj["usage"], obj)
 		if res, ok := obj["result"].(string); ok && res != "" {
-			return StreamEvent{Timestamp: now, Type: EventSystem, Text: res, Raw: line}, "", res
+			return StreamEvent{Timestamp: now, Type: EventSystem, Text: res, Raw: line}, "", res, usage
 		}
+		if usage != nil {
+			return StreamEvent{Timestamp: now, Type: EventSystem, Text: "result", Raw: line}, "", "", usage
+		}
+
+	case "turn.completed":
+		// Codex --json: {"type":"turn.completed","usage":{"input_tokens":..,"cached_input_tokens":..,"output_tokens":..}}
+		return StreamEvent{Timestamp: now, Type: EventSystem, Text: evType, Raw: line}, "", "", parseUsageObject(obj["usage"], nil)
 
 	case "item.completed", "item.updated":
 		// Codex --json format: {"type":"item.completed","item":{"type":"agent_message","text":"..."}}
@@ -103,35 +132,35 @@ func parseStreamLine(line string) (ev StreamEvent, delta string, finalText strin
 			itemType, _ := item["type"].(string)
 			if itemType == "agent_message" || itemType == "message" {
 				if txt, ok := item["text"].(string); ok && txt != "" {
-					return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt + "\n", ""
+					return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt + "\n", "", nil
 				}
 			}
 			if itemType == "command_execution" || itemType == "tool_call" {
-				return StreamEvent{Timestamp: now, Type: EventTool, Text: itemType, Raw: line}, "", ""
+				return StreamEvent{Timestamp: now, Type: EventTool, Text: itemType, Raw: line}, "", "", nil
 			}
 		}
 
 	case "text", "delta", "message", "output":
 		for _, key := range []string{"text", "delta", "content"} {
 			if txt, ok := obj[key].(string); ok && txt != "" {
-				return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, ""
+				return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, "", nil
 			}
 		}
 
 	case "tool_use", "tool_call", "tool_result":
 		name, _ := obj["name"].(string)
-		return StreamEvent{Timestamp: now, Type: EventTool, Text: name, Raw: line}, "", ""
+		return StreamEvent{Timestamp: now, Type: EventTool, Text: name, Raw: line}, "", "", nil
 
-	case "system", "init", "thread.started", "turn.started", "turn.completed":
-		return StreamEvent{Timestamp: now, Type: EventSystem, Text: evType, Raw: line}, "", ""
+	case "system", "init", "thread.started", "turn.started":
+		return StreamEvent{Timestamp: now, Type: EventSystem, Text: evType, Raw: line}, "", "", nil
 	}
 
 	// Generic fallback for unknown JSON objects carrying a top-level text/content field.
 	if txt, ok := obj["text"].(string); ok && txt != "" {
-		return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, ""
+		return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, "", nil
 	}
 
-	return StreamEvent{Timestamp: now, Type: EventRaw, Raw: line}, "", ""
+	return StreamEvent{Timestamp: now, Type: EventRaw, Raw: line}, "", "", nil
 }
 
 func parseAgyStreamEvent(now time.Time, line, agyEvent string, obj map[string]any) (StreamEvent, string, string) {
@@ -189,4 +218,44 @@ func extractContentArrayText(raw any) string {
 		}
 	}
 	return b.String()
+}
+
+// parseUsageObject reads token usage from a CLI "usage" object (claude/codex key names) and,
+// when envelope is given, the claude result envelope fields total_cost_usd and num_turns.
+// Returns nil when nothing is reported.
+func parseUsageObject(raw any, envelope map[string]any) *Usage {
+	var u Usage
+	found := false
+	num := func(m map[string]any, key string) (float64, bool) {
+		v, ok := m[key].(float64)
+		return v, ok
+	}
+	if m, ok := raw.(map[string]any); ok {
+		if v, ok := num(m, "input_tokens"); ok {
+			u.InputTokens, found = int64(v), true
+		}
+		if v, ok := num(m, "output_tokens"); ok {
+			u.OutputTokens, found = int64(v), true
+		}
+		if v, ok := num(m, "cache_read_input_tokens"); ok {
+			u.CacheReadInputTokens, found = int64(v), true
+		} else if v, ok := num(m, "cached_input_tokens"); ok {
+			u.CacheReadInputTokens, found = int64(v), true
+		}
+		if v, ok := num(m, "cache_creation_input_tokens"); ok {
+			u.CacheCreationInputTokens, found = int64(v), true
+		}
+	}
+	if envelope != nil {
+		if v, ok := num(envelope, "total_cost_usd"); ok {
+			u.CostUSD, found = v, true
+		}
+		if v, ok := num(envelope, "num_turns"); ok {
+			u.NumTurns, found = int(v), true
+		}
+	}
+	if !found {
+		return nil
+	}
+	return &u
 }

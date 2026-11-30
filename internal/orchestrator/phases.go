@@ -1,0 +1,702 @@
+package orchestrator
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"koda/internal/agents"
+	"koda/internal/contracts"
+	"koda/internal/gitops"
+	"koda/internal/preflight"
+	"koda/internal/skills"
+	"koda/internal/store"
+)
+
+// runEnd describes how the FSM terminates; a phase returns nil to continue.
+type runEnd struct {
+	state    store.RunState
+	delivery *contracts.DeliveryReport
+	err      error
+}
+
+func endWith(state store.RunState, err error) *runEnd {
+	return &runEnd{state: state, err: err}
+}
+
+// resumePoint holds every valid artifact found on disk for a resumed run. It is computed
+// exactly once (resolveResumePoint); each phase decides from it whether to skip.
+type resumePoint struct {
+	contextMD string
+	projects  []string
+
+	questions   *contracts.QuestionsReport
+	discoveryMD string
+	answers     *contracts.AnswersReport
+
+	spec             *contracts.Spec
+	specMD           string
+	executionStarted bool
+
+	gate1         *contracts.Gate1Report
+	review        *contracts.ReviewReport
+	consolidation *contracts.ConsolidationReport
+	executionLog  []byte
+}
+
+// runState is the data handed from phase to phase within one run.
+type runState struct {
+	composer *skills.Composer
+	resume   *resumePoint // nil for fresh runs
+
+	contextMD    string
+	projects     []string
+	projectPaths map[string]string
+
+	questions   *contracts.QuestionsReport
+	discoveryMD string
+	answers     *contracts.AnswersReport
+
+	spec            *contracts.Spec
+	specMD          string
+	reuseLoadedSpec bool
+	skipToExecute   bool
+
+	execOrder []string
+	workDirs  map[string]string
+
+	execLog             strings.Builder
+	gate1               *contracts.Gate1Report
+	review              *contracts.ReviewReport
+	consolidation       *contracts.ConsolidationReport
+	skipExecuteAndGates bool
+	// fix is the per-project failure attribution driving the next FIX_PASS (nil on pass 1).
+	fix *fixPlan
+	// diffCache holds the budgeted diff collected for the Critic; valid until the next execute pass.
+	diffCache  string
+	diffCached bool
+}
+
+func (s *RunSession) runLoop() {
+	rs := &runState{composer: skills.New(s.engine.deps.SkillsDir)}
+	if s.resuming {
+		rs.resume = s.resolveResumePoint()
+	}
+
+	phases := []func(*runState) *runEnd{
+		s.runPreflight,
+		s.runDiscovery,
+		s.awaitAnswers,
+		s.runSpecLoop,
+		s.runExecuteAndGates,
+		s.runConsolidate,
+		s.runDelivery,
+	}
+	for _, phase := range phases {
+		if end := phase(rs); end != nil {
+			s.finish(end.state, end.delivery, end.err)
+			return
+		}
+	}
+	s.finish(store.StateError, nil, fmt.Errorf("internal: FSM ended without a terminal state"))
+}
+
+// resolveResumePoint loads every valid persisted artifact once, without side effects.
+func (s *RunSession) resolveResumePoint() *resumePoint {
+	st := s.engine.deps.Store
+	rp := &resumePoint{}
+
+	if raw, err := st.ReadArtifact(s.runID, "01-context.md"); err == nil && strings.TrimSpace(string(raw)) != "" {
+		rp.contextMD = string(raw)
+		rp.projects = append([]string(nil), s.meta.Projects...)
+		if len(rp.projects) == 0 {
+			rp.projects = preflight.ParseProjectMentions(s.meta.Prompt)
+		}
+	}
+	if raw, err := st.ReadArtifact(s.runID, "03-questions.json"); err == nil {
+		var q contracts.QuestionsReport
+		if json.Unmarshal(raw, &q) == nil && q.Validate() == nil {
+			rp.questions = &q
+			if dm, err := st.ReadArtifact(s.runID, "02-discovery.md"); err == nil {
+				rp.discoveryMD = string(dm)
+			}
+		}
+	}
+	if raw, err := st.ReadArtifact(s.runID, "04-answers.json"); err == nil {
+		var a contracts.AnswersReport
+		if json.Unmarshal(raw, &a) == nil && a.Validate() == nil {
+			rp.answers = &a
+		}
+	}
+	if raw, err := st.ReadArtifact(s.runID, "05-spec.json"); err == nil {
+		var sp contracts.Spec
+		if json.Unmarshal(raw, &sp) == nil && sp.Validate() == nil {
+			rp.spec = &sp
+			if mdBytes, err := st.ReadArtifact(s.runID, "05-spec.md"); err == nil && strings.TrimSpace(string(mdBytes)) != "" {
+				rp.specMD = string(mdBytes)
+			} else {
+				rp.specMD = sp.RenderMarkdown()
+			}
+			rp.executionStarted = s.hasExecutionStarted(&sp)
+		}
+	}
+	if raw, err := st.ReadArtifact(s.runID, "06-gate1.json"); err == nil {
+		var g1 contracts.Gate1Report
+		if json.Unmarshal(raw, &g1) == nil {
+			rp.gate1 = &g1
+		}
+	}
+	if raw, err := st.ReadArtifact(s.runID, "07-review.json"); err == nil {
+		var rv contracts.ReviewReport
+		if json.Unmarshal(raw, &rv) == nil {
+			rp.review = &rv
+		}
+	}
+	if raw, err := st.ReadArtifact(s.runID, "08-consolidation.json"); err == nil {
+		var cr contracts.ConsolidationReport
+		if json.Unmarshal(raw, &cr) == nil && cr.Validate() == nil {
+			rp.consolidation = &cr
+		}
+	}
+	if raw, err := st.ReadArtifact(s.runID, "06-execution.log"); err == nil && len(raw) > 0 {
+		rp.executionLog = raw
+	}
+	return rp
+}
+
+// runPreflight — PHASE 1 (Go, 0 tokens) -> 01-context.md.
+func (s *RunSession) runPreflight(rs *runState) *runEnd {
+	st := s.engine.deps.Store
+	if rs.resume != nil && rs.resume.contextMD != "" {
+		rs.contextMD = rs.resume.contextMD
+		rs.projects = rs.resume.projects
+		s.emit(Event{Type: EventLog, Phase: "preflight", Message: "Resuming: reusing existing 01-context.md"})
+	}
+	if rs.contextMD == "" {
+		pfRes, err := preflight.Run(s.ctx, preflight.Request{
+			RunID:        s.runID,
+			Timestamp:    s.meta.CreatedAt,
+			Prompt:       s.meta.Prompt,
+			ProjectsFile: s.engine.deps.ProjectsFile,
+			SkillsDir:    s.engine.deps.SkillsDir,
+		})
+		if err != nil {
+			return endWith(s.errorOrCancelledState(err), fmt.Errorf("preflight: %w", err))
+		}
+		if err := st.WriteArtifact(s.runID, "01-context.md", []byte(pfRes.ContextMarkdown)); err != nil {
+			return endWith(store.StateError, fmt.Errorf("write 01-context.md: %w", err))
+		}
+		s.emit(Event{Type: EventArtifactWritten, Phase: "preflight", Artifact: "01-context.md"})
+		rs.contextMD = pfRes.ContextMarkdown
+		rs.projects = pfRes.Projects
+	}
+
+	paths, _, err := s.resolveProjectMetadata(rs.projects)
+	if err != nil {
+		return endWith(store.StateError, err)
+	}
+	rs.projectPaths = paths
+	return nil
+}
+
+// runDiscovery — PHASE 2 (Orchestrator, read-only) -> 02-discovery.md + 03-questions.json.
+func (s *RunSession) runDiscovery(rs *runState) *runEnd {
+	st := s.engine.deps.Store
+	if rs.resume != nil && rs.resume.questions != nil {
+		rs.questions = rs.resume.questions
+		rs.discoveryMD = rs.resume.discoveryMD
+		s.emit(Event{Type: EventLog, Phase: "discovery", Message: "Resuming: reusing existing 02-discovery.md and 03-questions.json"})
+		return nil
+	}
+
+	s.transition(store.StateDiscovery, "Running technical discovery (read-only)")
+	// 01-context.md (embedded in the prompt) already carries global/stack/project skills.
+	discSkills, err := rs.composer.Compose(skills.ComposeOptions{Phase: "discovery", PhaseOnly: true})
+	if err != nil {
+		return endWith(store.StateError, fmt.Errorf("compose discovery skills: %w", err))
+	}
+
+	questions, discRes, err := agents.RunJSON(
+		s.ctx,
+		s.engine.deps.Runner,
+		agents.Request{
+			Prompt:  buildDiscoveryPrompt(discSkills.Render(), s.runID, rs.contextMD),
+			Role:    s.roleForPhase("discovery", agents.RoleOrchestrator),
+			Mode:    agents.ModeReadOnly,
+			WorkDir: firstValue(rs.projectPaths),
+			AddDirs: mapValuesSorted(rs.projectPaths),
+			Timeout: s.timeoutForPhase("discovery"),
+		},
+		func(q *contracts.QuestionsReport) error { return q.Validate() },
+		s.jsonOptions("discovery", discSkills),
+	)
+	s.recordUsage("discovery", discRes)
+	if err != nil {
+		return endWith(s.errorOrCancelledState(err), fmt.Errorf("discovery: %w", err))
+	}
+	rs.questions = questions
+
+	rs.discoveryMD = extractMarkdownBeforeJSON(discRes.Output)
+	if err := st.WriteArtifact(s.runID, "02-discovery.md", []byte(rs.discoveryMD)); err != nil {
+		return endWith(store.StateError, fmt.Errorf("write 02-discovery.md: %w", err))
+	}
+	s.emit(Event{Type: EventArtifactWritten, Phase: "discovery", Artifact: "02-discovery.md"})
+
+	if err := st.WriteJSONArtifact(s.runID, "03-questions.json", questions); err != nil {
+		return endWith(store.StateError, fmt.Errorf("write 03-questions.json: %w", err))
+	}
+	s.emit(Event{Type: EventArtifactWritten, Phase: "discovery", Artifact: "03-questions.json"})
+	return nil
+}
+
+// awaitAnswers — PHASE 3 (Human) -> 04-answers.json; skipped on the ready_for_spec fast-path.
+func (s *RunSession) awaitAnswers(rs *runState) *runEnd {
+	if rs.questions.Status == "ready_for_spec" {
+		s.emit(Event{Type: EventLog, Phase: "discovery", Message: "Fast-path: ready_for_spec (0 questions), skipping AWAITING_ANSWERS"})
+		return nil
+	}
+	if rs.resume != nil && rs.resume.answers != nil {
+		rs.answers = rs.resume.answers
+		s.emit(Event{Type: EventLog, Phase: "answers", Message: "Resuming: reusing existing 04-answers.json"})
+		return nil
+	}
+
+	s.transition(store.StateAwaitingAnswers, "Waiting for human answers")
+	s.emit(Event{Type: EventAwaitingHuman, Phase: "answers", Artifact: "03-questions.json", Message: "Answer clarifying questions to proceed to Spec"})
+
+	select {
+	case ans := <-s.answersCh:
+		rs.answers = ans
+	case <-s.ctx.Done():
+		return endWith(store.StateCancelled, s.ctx.Err())
+	}
+
+	if err := s.engine.deps.Store.WriteJSONArtifact(s.runID, "04-answers.json", rs.answers); err != nil {
+		return endWith(store.StateError, fmt.Errorf("write 04-answers.json: %w", err))
+	}
+	s.emit(Event{Type: EventArtifactWritten, Phase: "answers", Artifact: "04-answers.json"})
+	return nil
+}
+
+// runSpecLoop — PHASE 4 (Orchestrator, read-only) -> 05-spec.json/.md + AWAITING_SPEC_APPROVAL.
+// Human "revise" decisions regenerate the spec; this loop is human-driven, never autonomous.
+func (s *RunSession) runSpecLoop(rs *runState) *runEnd {
+	st := s.engine.deps.Store
+	if rp := rs.resume; rp != nil && rp.spec != nil {
+		rs.spec, rs.specMD = rp.spec, rp.specMD
+		if rp.executionStarted {
+			s.emit(Event{Type: EventLog, Phase: "spec", Message: "Resuming: reusing approved 05-spec.json / 05-spec.md"})
+			return nil
+		}
+		rs.reuseLoadedSpec = true
+		s.emit(Event{Type: EventLog, Phase: "spec", Message: "Resuming: reusing existing 05-spec.md for human approval"})
+	}
+
+	var humanSpecFeedback string
+	for {
+		if !rs.reuseLoadedSpec {
+			s.transition(store.StateSpec, "Generating canonical specification (read-only)")
+			// 01-context.md (embedded in the prompt) already carries global/stack/project skills.
+			specSkills, err := rs.composer.Compose(skills.ComposeOptions{Phase: "spec", PhaseOnly: true})
+			if err != nil {
+				return endWith(store.StateError, fmt.Errorf("compose spec skills: %w", err))
+			}
+
+			spec, specRes, err := agents.RunJSON(
+				s.ctx,
+				s.engine.deps.Runner,
+				agents.Request{
+					Prompt:  buildSpecPrompt(specSkills.Render(), s.runID, rs.contextMD, rs.discoveryMD, rs.questions, rs.answers, humanSpecFeedback),
+					Role:    s.roleForPhase("spec", agents.RoleOrchestrator),
+					Mode:    agents.ModeReadOnly,
+					WorkDir: firstValue(rs.projectPaths),
+					AddDirs: mapValuesSorted(rs.projectPaths),
+					Timeout: s.timeoutForPhase("spec"),
+				},
+				func(sp *contracts.Spec) error { return sp.Validate() },
+				s.jsonOptions("spec", specSkills),
+			)
+			s.recordUsage("spec", specRes)
+			if err != nil {
+				return endWith(s.errorOrCancelledState(err), fmt.Errorf("spec: %w", err))
+			}
+			rs.spec = spec
+			rs.specMD = spec.RenderMarkdown()
+			if err := st.WriteJSONArtifact(s.runID, "05-spec.json", spec); err != nil {
+				return endWith(store.StateError, fmt.Errorf("write 05-spec.json: %w", err))
+			}
+			s.emit(Event{Type: EventArtifactWritten, Phase: "spec", Artifact: "05-spec.json"})
+
+			if err := st.WriteArtifact(s.runID, "05-spec.md", []byte(rs.specMD)); err != nil {
+				return endWith(store.StateError, fmt.Errorf("write 05-spec.md: %w", err))
+			}
+			s.emit(Event{Type: EventArtifactWritten, Phase: "spec", Artifact: "05-spec.md"})
+		}
+		rs.reuseLoadedSpec = false
+
+		s.transition(store.StateAwaitingSpecApproval, "Waiting for human spec approval")
+		s.emit(Event{Type: EventAwaitingHuman, Phase: "spec", Artifact: "05-spec.md", Message: "Approve, revise, or cancel 05-spec.md"})
+
+		var dec SpecDecision
+		select {
+		case dec = <-s.specDecisionCh:
+		case <-s.ctx.Done():
+			return endWith(store.StateCancelled, s.ctx.Err())
+		}
+
+		switch dec.normalizedAction() {
+		case "approve":
+			return nil
+		case "revise":
+			humanSpecFeedback = strings.TrimSpace(dec.Feedback)
+		default:
+			return endWith(store.StateCancelled, nil)
+		}
+	}
+}
+
+// runExecuteAndGates — PHASES 5 & 6: Execute -> Gate 1 -> Blind Critic, with the
+// circuit breaker max_fix_passes <= 1 (persistent failure -> ESCALATED).
+func (s *RunSession) runExecuteAndGates(rs *runState) *runEnd {
+	cfg := s.engine.deps.Config
+	st := s.engine.deps.Store
+
+	rs.execOrder = rs.spec.ExecutionOrder
+	if len(rs.execOrder) == 0 {
+		for _, cp := range rs.spec.ChangePlan {
+			rs.execOrder = append(rs.execOrder, cp.Project)
+		}
+	}
+
+	workDirs, err := s.prepareWorktrees(rs.execOrder)
+	if err != nil {
+		return endWith(s.errorOrCancelledState(err), fmt.Errorf("prepare worktrees: %w", err))
+	}
+	rs.workDirs = workDirs
+
+	maxFixPasses := cfg.Guardrails.MaxFixPasses
+	if maxFixPasses > 1 {
+		maxFixPasses = 1 // Hard invariant: zero open autonomous loops.
+	}
+
+	if rp := rs.resume; rp != nil {
+		// Reuse already-valid Gate 1 / Review / Consolidation artifacts to skip completed phases.
+		rs.gate1, rs.review = rp.gate1, rp.review
+		if rp.consolidation != nil {
+			rs.consolidation = rp.consolidation
+			rs.skipExecuteAndGates = true
+			s.emit(Event{Type: EventLog, Phase: "consolidate", Message: "Resuming: reusing existing 08-consolidation.json — jumping to Delivery approval"})
+		}
+		if !rs.skipExecuteAndGates && rs.gate1 != nil && rs.gate1.Passed && rs.review != nil && rs.review.Verdict == "approve" {
+			rs.skipExecuteAndGates = true
+			s.emit(Event{Type: EventLog, Phase: "critic", Message: "Resuming: Gate 1 and Blind Critic already approved — jumping to Consolidate"})
+		}
+		if !rs.skipExecuteAndGates && len(rp.executionLog) > 0 {
+			rs.execLog.Write(rp.executionLog)
+			if !strings.HasSuffix(string(rp.executionLog), "\n") {
+				rs.execLog.WriteByte('\n')
+			}
+		}
+	}
+	if rs.skipExecuteAndGates {
+		return nil
+	}
+
+	fixPassCount := 0
+	for pass := 1; ; pass++ {
+		if pass == 1 {
+			if s.resuming {
+				s.transition(store.StateExecute, "Resuming ChangePlan execution in isolated worktrees (Pass 1)")
+			} else {
+				s.transition(store.StateExecute, "Executing ChangePlan in isolated worktrees (Pass 1)")
+			}
+		} else {
+			s.transition(store.StateExecute, fmt.Sprintf("Executing FIX_PASS %d/%d", fixPassCount, maxFixPasses))
+		}
+
+		if end := s.executePass(rs, pass); end != nil {
+			return end
+		}
+
+		// ----- GATE 1 (Deterministic Go, 0 tokens) -----
+		s.transition(store.StateGate1, fmt.Sprintf("Running deterministic Gate 1 checks (Pass %d)", pass))
+		gate1, err := s.runGate1(pass, rs.spec, rs.execOrder, rs.workDirs)
+		if err != nil {
+			return endWith(s.errorOrCancelledState(err), fmt.Errorf("gate1: %w", err))
+		}
+		rs.gate1 = gate1
+		if err := st.WriteJSONArtifact(s.runID, "06-gate1.json", gate1); err != nil {
+			return endWith(store.StateError, fmt.Errorf("write 06-gate1.json: %w", err))
+		}
+		s.emit(Event{Type: EventArtifactWritten, Phase: "gate1", Artifact: "06-gate1.json"})
+		s.emit(Event{Type: EventGate1Result, Phase: "gate1", Gate1: gate1})
+
+		if !gate1.Passed {
+			if fixPassCount < maxFixPasses {
+				fixPassCount++
+				s.emit(Event{Type: EventLog, Phase: "gate1", Message: "Gate 1 failed; triggering bounded FIX_PASS (1/1)"})
+				// The Critic did not run in this pass: only Gate 1 failures drive the fix.
+				rs.fix = s.planFixPass(rs, gate1, nil)
+				continue
+			}
+			s.transition(store.StateEscalated, "Gate 1 failed after max_fix_passes; escalating to human")
+			return endWith(store.StateEscalated, nil)
+		}
+
+		// ----- GATE 2 (Blind Critic — Orchestrator, ModeReadOnly) -----
+		review, end := s.runBlindCritic(rs, pass)
+		if end != nil {
+			return end
+		}
+		rs.review = review
+		if review.Verdict == "approve" {
+			return nil
+		}
+		if fixPassCount < maxFixPasses {
+			fixPassCount++
+			s.emit(Event{Type: EventLog, Phase: "critic", Message: "Blind Critic rejected diff; triggering bounded FIX_PASS (1/1)"})
+			rs.fix = s.planFixPass(rs, gate1, review)
+			continue
+		}
+		s.transition(store.StateEscalated, "Blind Critic rejected after max_fix_passes; escalating to human")
+		return endWith(store.StateEscalated, nil)
+	}
+}
+
+// executePass runs the executor on every project of the ChangePlan for one pass and
+// persists 06-execution.log.
+func (s *RunSession) executePass(rs *runState, pass int) *runEnd {
+	st := s.engine.deps.Store
+	rs.diffCache, rs.diffCached = "", false // worktrees are about to change
+	for _, projID := range rs.execOrder {
+		plan, hasPlan := findChangePlan(rs.spec, projID)
+		if !hasPlan {
+			continue
+		}
+		var fix *projectFailures
+		if pass > 1 && rs.fix != nil {
+			if fix = rs.fix.failuresFor(projID); fix == nil {
+				s.emit(Event{Type: EventLog, Phase: "execute", Project: projID, Message: fmt.Sprintf("FIX_PASS: skipping @%s (no failures attributed)", projID)})
+				continue
+			}
+		}
+		workDir := rs.workDirs[projID]
+		projCfg := s.engine.deps.ProjectsFile.Projects[projID]
+
+		execSkills, err := rs.composer.Compose(skills.ComposeOptions{
+			Stacks:            nonEmptySlice(projCfg.Stack),
+			ProjectIDs:        []string{projID},
+			ProjectSkillPaths: projCfg.Skills,
+			Phase:             "execute",
+		})
+		if err != nil {
+			return endWith(store.StateError, fmt.Errorf("compose execute skills for @%s: %w", projID, err))
+		}
+
+		isResumeDirty := false
+		if s.resuming && pass == 1 {
+			if changed, err := gitops.ChangedFiles(s.ctx, workDir); err == nil && len(changed) > 0 {
+				isResumeDirty = true
+			}
+		}
+
+		if pass > 1 && fix == nil {
+			fix = &projectFailures{} // defensive: a FIX_PASS prompt is always in fix mode
+		}
+		execPrompt := buildExecutePrompt(execSkills.Render(), rs.specMD, plan, fix, isResumeDirty)
+		evCh, resCh := s.engine.deps.Runner.Run(s.ctx, agents.Request{
+			Prompt:  execPrompt,
+			Role:    s.roleForPhase("execute", agents.RoleExecutor),
+			Mode:    agents.ModeExecute,
+			WorkDir: workDir,
+			Timeout: s.timeoutForPhase("execute"),
+		})
+
+		execLog := &rs.execLog
+		fmt.Fprintf(execLog, "=== EXECUTE PASS %d | @%s ===\n", pass, projID)
+		forward := s.streamForwarder("execute", projID)
+		for ev := range evCh {
+			forward(ev)
+			switch ev.Type {
+			case agents.EventText:
+				if ev.Text != "" {
+					execLog.WriteString(ev.Text)
+				}
+			case agents.EventTool:
+				if ev.Text != "" {
+					fmt.Fprintf(execLog, "\n[tool] %s\n", ev.Text)
+				}
+			case agents.EventStderr:
+				if ev.Text != "" {
+					fmt.Fprintf(execLog, "\n[stderr] %s\n", ev.Text)
+				}
+			}
+		}
+		if execLog.Len() > 0 && !strings.HasSuffix(execLog.String(), "\n") {
+			execLog.WriteByte('\n')
+		}
+		res := <-resCh
+		s.recordUsage("execute", res)
+		if res.Output != "" && !strings.Contains(execLog.String(), res.Output) {
+			execLog.WriteString(res.Output + "\n")
+		}
+		if res.Err != nil {
+			_ = st.WriteArtifact(s.runID, "06-execution.log", []byte(execLog.String()))
+			return endWith(s.errorOrCancelledState(res.Err), fmt.Errorf("execute @%s: %w", projID, res.Err))
+		}
+	}
+
+	if err := st.WriteArtifact(s.runID, "06-execution.log", []byte(rs.execLog.String())); err != nil {
+		return endWith(store.StateError, fmt.Errorf("write 06-execution.log: %w", err))
+	}
+	s.emit(Event{Type: EventArtifactWritten, Phase: "execute", Artifact: "06-execution.log"})
+	return nil
+}
+
+// planFixPass attributes failures to projects; unattributable defects fall back to
+// re-executing every project (logged).
+func (s *RunSession) planFixPass(rs *runState, gate1 *contracts.Gate1Report, review *contracts.ReviewReport) *fixPlan {
+	plan := buildFixPlan(gate1, review, rs.spec, rs.execOrder)
+	if plan.runAll() {
+		s.emit(Event{Type: EventLog, Phase: "execute", Message: fmt.Sprintf("FIX_PASS: failures could not be attributed to specific projects (%d unattributed defect(s)); re-executing all projects", len(plan.unattributed))})
+	}
+	return plan
+}
+
+// runBlindCritic — Gate 2. ADR-003: the critic receives ONLY its skill, 05-spec.md,
+// the real git diff and 06-gate1.json.
+func (s *RunSession) runBlindCritic(rs *runState, pass int) (*contracts.ReviewReport, *runEnd) {
+	s.transition(store.StateCritic, fmt.Sprintf("Running Blind Critic review (Pass %d)", pass))
+	consolidatedDiff, err := s.reviewDiff(rs)
+	if err != nil {
+		return nil, endWith(s.errorOrCancelledState(err), fmt.Errorf("collect git diff for critic: %w", err))
+	}
+
+	criticSkills, err := rs.composer.Compose(skills.ComposeOptions{Phase: "critic"})
+	if err != nil {
+		return nil, endWith(store.StateError, fmt.Errorf("compose critic skills: %w", err))
+	}
+
+	review, criticRes, err := agents.RunJSON(
+		s.ctx,
+		s.engine.deps.Runner,
+		agents.Request{
+			Prompt:  buildBlindCriticPrompt(criticSkills.Render(), pass, rs.specMD, consolidatedDiff, rs.gate1),
+			Role:    s.roleForPhase("critic", agents.RoleOrchestrator),
+			Mode:    agents.ModeReadOnly,
+			WorkDir: firstValue(rs.workDirs),
+			Timeout: s.timeoutForPhase("critic"),
+		},
+		func(r *contracts.ReviewReport) error { return r.Validate() },
+		s.jsonOptions("critic", criticSkills),
+	)
+	s.recordUsage("critic", criticRes)
+	if err != nil {
+		return nil, endWith(s.errorOrCancelledState(err), fmt.Errorf("blind critic: %w", err))
+	}
+	if err := s.engine.deps.Store.WriteJSONArtifact(s.runID, "07-review.json", review); err != nil {
+		return nil, endWith(store.StateError, fmt.Errorf("write 07-review.json: %w", err))
+	}
+	s.emit(Event{Type: EventArtifactWritten, Phase: "critic", Artifact: "07-review.json"})
+	s.emit(Event{Type: EventReviewResult, Phase: "critic", Review: review})
+	return review, nil
+}
+
+// runConsolidate — PHASE 7 (Orchestrator + Budget Guard, max_compaction_passes <= 1).
+func (s *RunSession) runConsolidate(rs *runState) *runEnd {
+	if rs.consolidation != nil {
+		return nil
+	}
+	st := s.engine.deps.Store
+
+	s.transition(store.StateConsolidate, "Consolidating As-Built spec and living .koda/ memory")
+	consolidatedDiff, err := s.reviewDiff(rs)
+	if err != nil {
+		return endWith(s.errorOrCancelledState(err), fmt.Errorf("collect diff for consolidate: %w", err))
+	}
+	consSkills, err := rs.composer.Compose(skills.ComposeOptions{Phase: "consolidate"})
+	if err != nil {
+		return endWith(store.StateError, fmt.Errorf("compose consolidate skills: %w", err))
+	}
+
+	consolidation, consRes, err := agents.RunJSON(
+		s.ctx,
+		s.engine.deps.Runner,
+		agents.Request{
+			Prompt:  buildConsolidatePrompt(consSkills.Render(), s.runID, rs.specMD, rs.answers, consolidatedDiff, rs.gate1, rs.review, rs.execOrder, rs.workDirs),
+			Role:    s.roleForPhase("consolidate", agents.RoleOrchestrator),
+			Mode:    agents.ModeReadOnly,
+			WorkDir: firstValue(rs.workDirs),
+			Timeout: s.timeoutForPhase("consolidate"),
+		},
+		func(c *contracts.ConsolidationReport) error { return c.Validate() },
+		s.jsonOptions("consolidate", consSkills),
+	)
+	s.recordUsage("consolidate", consRes)
+	if err != nil {
+		return endWith(s.errorOrCancelledState(err), fmt.Errorf("consolidate: %w", err))
+	}
+	rs.consolidation = consolidation
+
+	if err := st.WriteJSONArtifact(s.runID, "08-consolidation.json", consolidation); err != nil {
+		return endWith(store.StateError, fmt.Errorf("write 08-consolidation.json: %w", err))
+	}
+	s.emit(Event{Type: EventArtifactWritten, Phase: "consolidate", Artifact: "08-consolidation.json"})
+	s.emit(Event{Type: EventConsolidationResult, Phase: "consolidate", Consolidation: consolidation})
+
+	if err := ApplyConsolidation(consolidation, rs.specMD, rs.workDirs); err != nil {
+		return endWith(store.StateError, fmt.Errorf("apply consolidation: %w", err))
+	}
+
+	// Deterministic Budget Guard (max_compaction_passes <= 1).
+	if err := s.runBudgetGuard(consSkills.Render(), rs.execOrder, rs.workDirs); err != nil {
+		return endWith(s.errorOrCancelledState(err), fmt.Errorf("budget guard compaction: %w", err))
+	}
+	return nil
+}
+
+// runDelivery — PHASE 8: AWAITING_DELIVERY_APPROVAL -> DELIVERY (Go, 0 tokens) -> DONE.
+func (s *RunSession) runDelivery(rs *runState) *runEnd {
+	cfg := s.engine.deps.Config
+	st := s.engine.deps.Store
+
+	s.transition(store.StateAwaitingDeliveryApproval, "Waiting for human delivery approval")
+	s.emit(Event{Type: EventAwaitingHuman, Phase: "delivery", Artifact: "08-consolidation.json", Message: "Select delivery strategy (commit_push_pr, commit_push, commit_only, discard)"})
+
+	var delDec DeliveryDecision
+	select {
+	case delDec = <-s.deliveryDecision:
+	case <-s.ctx.Done():
+		return endWith(store.StateCancelled, s.ctx.Err())
+	}
+
+	strategy := strings.TrimSpace(delDec.Strategy)
+	if strategy == "" {
+		strategy = cfg.Delivery.DefaultStrategy
+	}
+
+	s.transition(store.StateDelivery, fmt.Sprintf("Executing deterministic Git/PR delivery (%s)", strategy))
+	deliveryReport, err := s.deliverRepositories(strategy, rs.spec, rs.gate1, rs.review, rs.consolidation, rs.execOrder, rs.workDirs)
+	if err != nil {
+		return endWith(s.errorOrCancelledState(err), fmt.Errorf("delivery: %w", err))
+	}
+
+	if err := st.WriteJSONArtifact(s.runID, "09-delivery.json", deliveryReport); err != nil {
+		return endWith(store.StateError, fmt.Errorf("write 09-delivery.json: %w", err))
+	}
+	s.emit(Event{Type: EventArtifactWritten, Phase: "delivery", Artifact: "09-delivery.json"})
+	s.emit(Event{Type: EventDeliveryResult, Phase: "delivery", Delivery: deliveryReport})
+
+	if strategy == "discard" {
+		return &runEnd{state: store.StateCancelled, delivery: deliveryReport}
+	}
+	return &runEnd{state: store.StateDone, delivery: deliveryReport}
+}
+
+func (s *RunSession) jsonOptions(phase string, composed skills.ComposedSkills) agents.JSONRunOptions {
+	return agents.JSONRunOptions{
+		MaxRepairRetries: s.engine.deps.Config.Guardrails.MaxJSONRepairRetries,
+		OnEvent:          s.streamForwarder(phase, ""),
+		SchemaHint:       composed.PhaseSchemaHint(),
+	}
+}

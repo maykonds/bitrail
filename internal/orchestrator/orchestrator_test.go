@@ -26,6 +26,8 @@ type fakeRunner struct {
 	mu      sync.Mutex
 	calls   []fakeRunnerCall
 	handler func(idx int, req agents.Request) (string, error)
+	// usage, when set, is reported on every Result (opt-in telemetry for A6 tests).
+	usage *agents.Usage
 }
 
 func (f *fakeRunner) Name() string                 { return "fake" }
@@ -53,12 +55,16 @@ func (f *fakeRunner) Run(ctx context.Context, req agents.Request) (<-chan agents
 			Raw:       out,
 		}
 		close(evCh)
-		resCh <- agents.Result{
+		res := agents.Result{
 			Output:    out,
 			RawOutput: out,
 			Model:     "fake-model",
 			Err:       err,
 		}
+		if f.usage != nil {
+			res.Usage = *f.usage
+		}
+		resCh <- res
 	}()
 	return evCh, resCh
 }

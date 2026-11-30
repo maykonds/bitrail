@@ -882,6 +882,9 @@ func (p *RightPane) renderSummaryContent(wrapW int) string {
 
 	agentInfo := fmt.Sprintf("Agente: %s (%s → %s)", meta.Agent, meta.OrchestratorModel, meta.ExecutorModel)
 	ctxLines = append(ctxLines, renderWrappedLinesOnBG(agentInfo, cardInnerW, ColorSubtext, bg, false))
+	if usageLine := FormatUsageLine(meta.TotalUsage()); usageLine != "" {
+		ctxLines = append(ctxLines, renderWrappedLinesOnBG(usageLine, cardInnerW, ColorSubtext, bg, false))
+	}
 	if p.Artifacts.Spec != nil {
 		specLine := fmt.Sprintf("Spec:   %s (%s · %s)", p.Artifacts.Spec.Title, p.Artifacts.Spec.CommitType, p.Artifacts.Spec.BranchSlug)
 		ctxLines = append(ctxLines, renderWrappedLinesOnBG(specLine, cardInnerW, ColorOK, bg, false))
@@ -1518,4 +1521,33 @@ func paintBG(s string, bg lipgloss.Color) string {
 	}
 	seq := probe[:i]
 	return seq + strings.ReplaceAll(s, "\x1b[0m", "\x1b[0m"+seq) + "\x1b[0m"
+}
+
+// FormatUsageLine renders the run token/cost total for the summary card ("" when unknown).
+func FormatUsageLine(u store.PhaseUsage) string {
+	if u.Calls == 0 && u.TotalTokens() == 0 && u.CostUSD == 0 {
+		return ""
+	}
+	line := fmt.Sprintf("Custo:  %s tokens", formatTokenCount(u.TotalTokens()))
+	if cached := u.CacheReadInputTokens; cached > 0 {
+		line += fmt.Sprintf(" (cache %s)", formatTokenCount(cached))
+	}
+	if u.CostUSD > 0 {
+		line += fmt.Sprintf(" · $%.4f", u.CostUSD)
+	}
+	if u.Calls > 0 {
+		line += fmt.Sprintf(" · %d chamada(s)", u.Calls)
+	}
+	return line
+}
+
+func formatTokenCount(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1_000)
+	default:
+		return fmt.Sprintf("%d", n)
+	}
 }

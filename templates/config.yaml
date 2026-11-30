@@ -17,6 +17,10 @@ guardrails:
   max_compaction_passes: 1
   enforce_diff_scope_guard: true
   check_timeout_seconds: 600
+  diff_budget:
+    max_file_bytes: 16384
+    max_total_bytes: 122880
+  diff_exclude_globs: ["*.lock", "pubspec.lock", "go.sum", "package-lock.json", "*.g.dart", "*.freezed.dart", "*.mocks.dart", "*.pb.go", "*.min.*"]
   phase_timeout_seconds:
     discovery: 180
     spec: 240

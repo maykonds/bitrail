@@ -12,7 +12,7 @@ Construir o **KODA**, binário Go único (`Go 1.22+`) com TUI estilo `lazygit`/`
 - `internal/store`: gestão de `~/.koda/runs/YYYY-MM-DD_NN-<slug>/`, `meta.json`, escrita atômica (`tmp + rename`) e listagem ordenada.
 - `internal/agents`: interface `AgentRunner`, adapters (`claude`, `agy`, `codex`), isolamento de process group (`proc_unix.go` `Setpgid: true` / `proc_windows.go` Job Object), streaming `stream-json` e `RunJSON[T]` com reparo curto (máx. 2).
 - `internal/gitops`: `git worktree`, diff, Diff Scope Guard, branches `<commit_type>/koda-<slug>`, commits atômicos (código + `docs(koda)`), `git push` e `gh pr create` via `text/template` (0 tokens).
-- `internal/orchestrator`: FSM determinística (Fases 1–8), circuit breakers (`max_fix_passes: 1`), `InitRepo`, `ApplyConsolidation` e Budget Guard (`max_compaction_passes: 1`).
+- `internal/orchestrator`: FSM determinística (Fases 1–8) com um método por fase em `phases.go` (`runState` + `resolveResumePoint`), prompts em `prompts.go`, FIX_PASS por projeto (`fixpass.go`), circuit breakers (`max_fix_passes: 1`), `InitRepo`, `ApplyConsolidation` e Budget Guard (1 chamada por run, `max_compaction_passes: 1`).
 - `internal/tui`: root model Bubble Tea (`app.go`, `keymap.go`, `panes/`, `modals/`) desacoplado do motor via `tea.Cmd` e canais tipados.
 - `templates/`: arquivos embeddados via `//go:embed` para `koda init` (`config.yaml`, `projects.yaml`, `repo-koda/PR_TEMPLATE.md`, `skills/global/base.md`, `skills/phases/*.md` com schemas JSON calibrados).
 
