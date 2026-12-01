@@ -6,6 +6,8 @@
 
 ## Por que o KODA?
 
+> **Filosofia Central:** *KODA is not designed to maximize the use of AI. It is designed to minimize the intelligence required to deliver correct software.*
+
 - **Eficiência de tokens e previsibilidade:** pre-flight local em Go (< 500 ms, 0 tokens), chamadas `-p` *single-shot* sem histórico inflado e entrega Git/PR determinística (0 tokens).
 - **Zero loops autônomos abertos:** *circuit breaker* rígido (`max_fix_passes: 1`); falhas persistentes escalam para decisão humana (`ESCALATED`) em vez de queimar tokens em ciclos improdutivos.
 - **Segurança e isolamento por padrão:** fases de análise (`Discovery`, `Spec`, `Blind Critic`, `Init-Repo`) rodam em modo `read-only`; edições ocorrem em `git worktree` isolado por `@projeto`, protegidas por *Diff Scope Guard* e checkpoints humanos explícitos.

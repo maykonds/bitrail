@@ -88,6 +88,55 @@
   - [x] TUI multi-run: `runSlot` por run, fila FIFO (`guardrails.max_concurrent_runs`, padrão 3), logs ao vivo por run, badges de checkpoint/escalada, decisões na run selecionada, Ctrl+C por run.
 - **Aceite:** `-race` verde; 2 runs ativas + 1 na fila; checks do mesmo projeto nunca sobrepostos entre runs; aprovação vai para a run selecionada.
 
+## M11 — Resume Gate-First, Isolamento de `scope_exempt` e Hardening
+- **Entregas:**
+  - [x] Filosofia central adicionada em `README.md`.
+  - [x] Resume pula `EXECUTE` se Gate 1 já passou ou passa ao revalidar em Go (0 tokens); pula projetos sem falha atribuída no Pass 1 de resume.
+  - [x] `DiffOptions.HiddenGlobs` oculta `scope_exempt` do `--stat` e do diff do Blind Critic.
+  - [x] Hardening: removido `--dangerously-skip-permissions` de `agy.modes.read_only`, `AddDirs` + guarda determinística anti-mutação no Blind Critic, `-c core.hooksPath=/dev/null` em `CreateWorktree`, `SanitizeEnv` nos subprocessos.
+
+## M12 — Perfis `INSPECT` e `FAST` (Opção 2)
+- **Entregas:**
+  - [x] Perfil `INSPECT` (1 chamada read-only → `02-report.md` → `DONE`, zero worktrees, guarda anti-mutação).
+  - [x] Perfil `FAST` Opção 2 (1 chamada `Execute` + Gate 1 + promoção automática para Blind Critic em `fast_max_changed_files`/`high_risk_globs`/multi-repo + Consolidate determinístico em Go).
+  - [x] CLI `--profile inspect|fast|standard|strict` e seletor `Ctrl+P` no modal `[n] Nova Demanda`.
+
+## M13 — Telemetry Ledger (`usage-ledger.jsonl`) e `koda stats`
+- **Entregas:**
+  - [x] Captura de `modelUsage`, `tool_calls`, `reasoning_tokens`, `prompt_bytes` e `telemetry_status` (`observed` | `partial` | `unavailable`).
+  - [x] `usage-ledger.jsonl` atômico por invocação + `PhaseUsage.FreshTokens()` separando tokens novos de `cache_read`.
+  - [x] Subcomando offline `koda stats [run_id]` (0 tokens), agrupado estritamente por provedor.
+
+## M14 — Context Compiler, Compactação de Prompts e Consolidate Determinístico-First
+- **Entregas:**
+  - [x] `01-context-manifest.json` (fonte, projeto, SHA-256, bytes, motivo, prioridade, truncamento).
+  - [x] `CompactContextForSpec` (omite `Key Files` e `Árvore Enxuta` já sintetizados em `02-discovery.md`) e `compactGate1ForPrompt` (remove `output_tail` de checks aprovados).
+  - [x] `guardrails.consolidate_mode` (`auto` | `always_llm` | `deterministic`) e carimbo de proveniência `<!-- source: <run_id> -->` em `.koda/`.
+
+## M15 — Execution Budget Guards
+- **Entregas:**
+  - [x] `guardrails.execution_budgets` (`max_prompt_bytes`, `max_cli_calls_per_run`, `max_cost_usd_per_run`, `on_exceed: escalate | abort`).
+  - [x] Checagem preventiva antes de cada invocação CLI + `--max-budget-usd` nativo no `claude`.
+
+## M16 — Roteamento por Fase/Modelo/Effort e `AdapterCapabilities`
+- **Entregas:**
+  - [x] `phase_overrides` (`provider`, `model`, `effort`, `timeout_seconds`) retrocompatível com `phase_routing`.
+  - [x] `CapabilitiesForBinary` (`--effort`, `--no-session-persistence`, `--ephemeral`, `--max-budget-usd`, `--json-schema`/`--output-schema`).
+
+## M17 — Native Structured Output (`--json-schema` / `--output-schema`)
+- **Entregas:**
+  - [x] JSON Schemas dos Contratos C, D e E (`Spec`, `Blind Critic`, `Consolidate`) com `guardrails.use_native_json_schema`.
+  - [x] Suporte nativo em `claude`, `agy` e `codex` (arquivo temporário para `--output-schema`) mantendo `contracts.ParseJSON` e fallback determinístico.
+
+## M18 — Benchmark Passivo (`koda bench report`)
+- **Entregas:**
+  - [x] `internal/bench`: métricas empíricas offline (0 tokens) por provedor (`First-Pass`, `Fix-Pass`, `Invalid JSON`, `Resumes/Run`, `Fresh Tokens/Accepted Run`, `Cache Read`, `Cost USD`).
+  - [x] Subcomando `koda bench report [--json]`.
+
+## M19 — Evolução da TUI
+- **Entregas:**
+  - [x] Card de Resumo exibe perfil ativo (`Perfil: ...`) e separa explicitamente tokens novos (`novos`) de `cache` em `FormatUsageLine`.
+
 ## DONE WHEN (MVP v0.1)
 - [x] `go vet ./...` e `go test -race ./...` retornam exit code 0 em todos os pacotes.
 - [x] Nenhuma chamada de agente entra em loop aberto (`max_fix_passes: 1` respeitado e testado).
