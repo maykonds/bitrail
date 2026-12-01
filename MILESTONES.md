@@ -137,6 +137,18 @@
 - **Entregas:**
   - [x] Card de Resumo exibe perfil ativo (`Perfil: ...`) e separa explicitamente tokens novos (`novos`) de `cache` em `FormatUsageLine`.
 
+## M20 — Intent Engineering (Etapa 1: Universal Intent Compiler Skill)
+- **Entregas:**
+  - [x] Skill universal versionada `templates/skills/intent/intent-compiler.md` (`v1.0.0`), embarcada no binário e instalada em `~/.koda/skills/intent/` (nunca auto-injetada nas fases existentes).
+  - [x] `skills.Composer.ComposeExplicit` para carregamento explícito sem infraestrutura paralela.
+  - [x] Suíte de avaliação em `evals/intent/` (`rubric.md`, `fixtures.yaml` casos A–H, `CHANGELOG.md`) com validação determinística em Go.
+  - [x] Subcomando experimental isolado `koda intent` (1 chamada read-only, sem iniciar `koda run` nem alterar repositórios).
+- **Checkpoint (Etapa 1 → Etapa 2):** validar a skill em demandas reais com telemetria passiva (`koda stats` / `koda bench report`) antes de aprovar M21–M22.
+
+## M21–M22 — Intent Compiler Engine (`IntentIR` + Policy/FSM Integration — Etapa 2, Aguardando Checkpoint)
+- [ ] M21 — Formalizar contrato estruturado `IntentIR` (`DIRECT` | `COMPILE` | `DEEP`) após aprovação do Checkpoint empírico.
+- [ ] M22 — Integrar `IntentIR` ao Policy Engine, Context Compiler e FSM com normalização determinística padrão (`DIRECT`, 0 tokens).
+
 ## DONE WHEN (MVP v0.1)
 - [x] `go vet ./...` e `go test -race ./...` retornam exit code 0 em todos os pacotes.
 - [x] Nenhuma chamada de agente entra em loop aberto (`max_fix_passes: 1` respeitado e testado).

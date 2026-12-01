@@ -51,6 +51,8 @@ func run(args []string) error {
 		return runStats(args[1:])
 	case "bench":
 		return runBench(args[1:])
+	case "intent":
+		return runIntent(args[1:])
 	case "-h", "--help", "help":
 		printUsage()
 		return nil
@@ -58,7 +60,7 @@ func run(args []string) error {
 		if strings.HasPrefix(args[0], "-") {
 			return runTUI(args)
 		}
-		return fmt.Errorf("unknown subcommand %q (available: tui, init, preflight, run, resume, init-repo, stats, bench)", args[0])
+		return fmt.Errorf("unknown subcommand %q (available: tui, init, preflight, run, resume, init-repo, stats, bench, intent)", args[0])
 	}
 }
 
@@ -89,7 +91,10 @@ Usage:
       Print offline telemetry summary (0 tokens) from usage-ledger.jsonl / meta.json, separating fresh vs cache tokens and grouping by provider.
 
   koda bench report [--home <dir>] [--json]
-      Compute passive empirical benchmark metrics (0 tokens) over persisted runs, grouped by provider.`)
+      Compute passive empirical benchmark metrics (0 tokens) over persisted runs, grouped by provider.
+
+  koda intent [--home <dir>] [--agent <name>] [--effort <level>] [--out <file>] "<request>"
+      Experimental read-only Intent Compiler (Stage 1): compiles an informal request into a Markdown Engineering Brief without modifying repos or starting a run.`)
 }
 
 func runTUI(args []string) error {

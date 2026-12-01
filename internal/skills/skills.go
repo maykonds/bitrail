@@ -193,3 +193,35 @@ func (c *Composer) Compose(opts ComposeOptions) (ComposedSkills, error) {
 
 	return result, nil
 }
+
+// ComposeExplicit loads ONLY the explicitly named relative skill paths (e.g. "intent/intent-compiler.md")
+// without auto-injecting global, stack, project, or phase layers.
+func (c *Composer) ComposeExplicit(relPaths ...string) (ComposedSkills, error) {
+	var result ComposedSkills
+	seen := make(map[string]struct{}, len(relPaths))
+	for _, raw := range relPaths {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		cleanRel := filepath.ToSlash(filepath.Clean(trimmed))
+		if strings.HasPrefix(cleanRel, "../") || cleanRel == ".." || filepath.IsAbs(trimmed) {
+			return ComposedSkills{}, fmt.Errorf("invalid skill path %q: must be relative inside skills dir", trimmed)
+		}
+		if _, dup := seen[cleanRel]; dup {
+			continue
+		}
+		fullPath := filepath.Join(c.skillsDir, filepath.FromSlash(cleanRel))
+		data, err := os.ReadFile(fullPath)
+		if err != nil {
+			return ComposedSkills{}, fmt.Errorf("read explicit skill %q: %w", cleanRel, err)
+		}
+		seen[cleanRel] = struct{}{}
+		result.Entries = append(result.Entries, SkillEntry{
+			Layer:   "explicit",
+			RelPath: cleanRel,
+			Content: string(data),
+		})
+	}
+	return result, nil
+}

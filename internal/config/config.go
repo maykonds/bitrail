@@ -672,6 +672,7 @@ func InitHome(homeDir string, force bool) (*InitResult, error) {
 		filepath.Join(expanded, "skills", "stacks"),
 		filepath.Join(expanded, "skills", "projects"),
 		filepath.Join(expanded, "skills", "phases"),
+		filepath.Join(expanded, "skills", "intent"),
 		filepath.Join(expanded, "repo-koda"),
 	}
 	for _, dir := range requiredDirs {

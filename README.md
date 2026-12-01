@@ -110,8 +110,15 @@ koda init-repo [--agent <nome>] [--force] <projeto>
 # Executa apenas o pre-flight determinístico (< 500 ms, 0 tokens)
 koda preflight "@projeto ajustar validação de webhook"
 
-# Executa o fluxo completo (Fases 1-8) em modo CLI
-koda run [--agent <nome>] [--auto-approve] [--strategy commit_push_pr|commit_push|commit_only|discard] "@projeto ajustar validação de webhook"
+# Executa o fluxo completo (Fases 1-8) em modo CLI (com perfil opcional: inspect|fast|standard|strict)
+koda run [--agent <nome>] [--profile inspect|fast|standard|strict] [--auto-approve] [--strategy commit_push_pr|commit_push|commit_only|discard] "@projeto ajustar validação de webhook"
+
+# Experimental (Etapa 1): compila uma intenção informal em Engineering Brief (somente leitura, sem iniciar run)
+koda intent [--agent <nome>] [--effort low|medium|high] [--out brief.md] "A aplicação está lenta, implemente Redis."
+
+# Telemetria e benchmark passivo offline (0 tokens)
+koda stats [run_id]
+koda bench report [--json]
 ```
 
 ---
