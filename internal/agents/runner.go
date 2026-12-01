@@ -46,13 +46,25 @@ type Request struct {
 	Role          Role
 	Mode          Mode
 	ModelOverride string
-	WorkDir       string
-	AddDirs       []string
-	Timeout       time.Duration
-	Env           []string
+	// Effort optionally sets reasoning effort (low|medium|high|xhigh|max) when supported by the CLI.
+	Effort string
+	// Ephemeral requests non-persisted single-shot sessions when supported (--no-session-persistence / --ephemeral).
+	Ephemeral bool
+	WorkDir   string
+	AddDirs   []string
+	Timeout   time.Duration
+	Env       []string
 	// AllowedCommands are shell command prefixes pre-authorized in ModeExecute (rendered via
 	// the agent's allowed_tools_flag/format). Ignored in ModeReadOnly or when unsupported.
 	AllowedCommands []string
+	// MaxBudgetUSD optionally bounds spend for a single invocation on CLIs that support it
+	// natively (e.g. claude --max-budget-usd). <= 0 means unset.
+	MaxBudgetUSD float64
+	// JSONSchema optionally enforces native structured output on CLIs that support it
+	// (--json-schema for claude/agy; --output-schema temp file for codex).
+	JSONSchema string
+	// JSONSchemaFile is populated automatically by CLIRunner.Run for CLIs requiring a file path.
+	JSONSchemaFile string
 }
 
 // Usage aggregates token/cost telemetry reported by a CLI in its final stream events.
@@ -62,11 +74,29 @@ type Usage struct {
 	OutputTokens             int64
 	CacheReadInputTokens     int64
 	CacheCreationInputTokens int64
+	ReasoningTokens          int64
 	CostUSD                  float64
 	NumTurns                 int
 	// Calls counts agent subprocess invocations that contributed to this usage.
 	Calls int
 }
+
+// ModelUsageEntry captures per-model token/cost breakdown when reported by a CLI
+// (e.g. Claude stream-json result.modelUsage, which includes internal subagents).
+type ModelUsageEntry struct {
+	InputTokens              int64   `json:"input_tokens,omitempty"`
+	OutputTokens             int64   `json:"output_tokens,omitempty"`
+	CacheReadInputTokens     int64   `json:"cache_read_input_tokens,omitempty"`
+	CacheCreationInputTokens int64   `json:"cache_creation_input_tokens,omitempty"`
+	CostUSD                  float64 `json:"cost_usd,omitempty"`
+}
+
+// TelemetryStatus classifies how complete the CLI-reported usage telemetry is.
+const (
+	TelemetryObserved    = "observed"
+	TelemetryPartial     = "partial"
+	TelemetryUnavailable = "unavailable"
+)
 
 // Add accumulates o into u.
 func (u *Usage) Add(o Usage) {
@@ -74,6 +104,7 @@ func (u *Usage) Add(o Usage) {
 	u.OutputTokens += o.OutputTokens
 	u.CacheReadInputTokens += o.CacheReadInputTokens
 	u.CacheCreationInputTokens += o.CacheCreationInputTokens
+	u.ReasoningTokens += o.ReasoningTokens
 	u.CostUSD += o.CostUSD
 	u.NumTurns += o.NumTurns
 	u.Calls += o.Calls
@@ -90,6 +121,14 @@ type Result struct {
 	TimedOut  bool
 	Cancelled bool
 	Err       error
+	// PromptBytes is the exact byte length of Request.Prompt sent to stdin.
+	PromptBytes int
+	// ToolCalls counts observed tool invocations by tool name during the stream.
+	ToolCalls map[string]int
+	// ModelUsage holds per-model breakdown when reported by the CLI (e.g. Claude modelUsage).
+	ModelUsage map[string]ModelUsageEntry
+	// TelemetryStatus is "observed", "partial", or "unavailable".
+	TelemetryStatus string
 	// Usage is the telemetry of this call; for RunJSON it is the sum of all attempts.
 	Usage Usage
 	// RepairUsage is the portion of Usage spent on JSON repair retries (RunJSON only).

@@ -88,14 +88,38 @@ func (r *CLIRunner) BuildArgs(req Request) ([]string, string, error) {
 	args := make([]string, 0, len(r.cfg.HeadlessArgs)+len(modeArgs)+2+len(req.AddDirs)*2)
 	args = append(args, r.cfg.HeadlessArgs...)
 
+	caps := CapabilitiesForBinary(r.cfg.Binary)
+
 	if r.cfg.ModelFlag != "" && model != "" {
 		args = append(args, r.cfg.ModelFlag, model)
+	}
+
+	if effort := strings.ToLower(strings.TrimSpace(req.Effort)); effort != "" && caps.SupportsEffort {
+		args = append(args, caps.EffortFlag, effort)
 	}
 
 	args = append(args, modeArgs...)
 
 	if mode == ModeExecute {
 		args = append(args, r.allowedToolArgs(req.AllowedCommands)...)
+	}
+
+	if req.MaxBudgetUSD > 0 && caps.SupportsMaxBudgetUSD {
+		args = append(args, "--max-budget-usd", fmt.Sprintf("%.4f", req.MaxBudgetUSD))
+	}
+
+	if req.Ephemeral && caps.SupportsNoSessionPersistence {
+		args = append(args, caps.NoSessionPersistenceFlag)
+	}
+
+	if schema := strings.TrimSpace(req.JSONSchema); schema != "" && caps.SupportsJSONSchema {
+		if caps.JSONSchemaRequiresFile {
+			if f := strings.TrimSpace(req.JSONSchemaFile); f != "" {
+				args = append(args, caps.JSONSchemaFlag, f)
+			}
+		} else {
+			args = append(args, caps.JSONSchemaFlag, schema)
+		}
 	}
 
 	if r.cfg.AddDirFlag != "" {
@@ -150,6 +174,18 @@ func (r *CLIRunner) Run(ctx context.Context, req Request) (<-chan StreamEvent, <
 			defer cancel()
 		}
 
+		// Materialize JSON Schema to a temp file for CLIs whose flag requires a file path (e.g. codex).
+		caps := CapabilitiesForBinary(r.cfg.Binary)
+		if schema := strings.TrimSpace(req.JSONSchema); schema != "" && caps.SupportsJSONSchema && caps.JSONSchemaRequiresFile && strings.TrimSpace(req.JSONSchemaFile) == "" {
+			tmp, tmpErr := os.CreateTemp("", "koda-schema-*.json")
+			if tmpErr == nil {
+				_, _ = tmp.WriteString(schema)
+				_ = tmp.Close()
+				req.JSONSchemaFile = tmp.Name()
+				defer os.Remove(tmp.Name())
+			}
+		}
+
 		args, model, err := r.BuildArgs(req)
 		if err != nil {
 			close(events)
@@ -162,9 +198,7 @@ func (r *CLIRunner) Run(ctx context.Context, req Request) (<-chan StreamEvent, <
 		if req.WorkDir != "" {
 			cmd.Dir = req.WorkDir
 		}
-		if len(req.Env) > 0 {
-			cmd.Env = append(os.Environ(), req.Env...)
-		}
+		cmd.Env = append(SanitizeEnv(os.Environ()), req.Env...)
 		cmd.Stdin = strings.NewReader(req.Prompt)
 
 		stdoutPipe, err := cmd.StdoutPipe()
@@ -284,20 +318,54 @@ func (r *CLIRunner) Run(ctx context.Context, req Request) (<-chan StreamEvent, <
 		}
 
 		resultCh <- Result{
-			Output:    acc.Output(),
-			RawOutput: acc.RawOutput(),
-			Stderr:    stderrBuf.String(),
-			ExitCode:  exitCode,
-			Duration:  time.Since(start),
-			Model:     model,
-			TimedOut:  wasTimedOut,
-			Cancelled: wasCancelled,
-			Err:       resErr,
-			Usage:     acc.Usage(),
+			Output:          acc.Output(),
+			RawOutput:       acc.RawOutput(),
+			Stderr:          stderrBuf.String(),
+			ExitCode:        exitCode,
+			Duration:        time.Since(start),
+			Model:           model,
+			TimedOut:        wasTimedOut,
+			Cancelled:       wasCancelled,
+			Err:             resErr,
+			PromptBytes:     len(req.Prompt),
+			ToolCalls:       acc.ToolCalls(),
+			ModelUsage:      acc.ModelUsage(),
+			TelemetryStatus: acc.TelemetryStatus(),
+			Usage:           acc.Usage(),
 		}
 	}()
 
 	return events, resultCh
+}
+
+// deniedEnvKeys lists high-risk non-CLI credential variables stripped from agent subprocess
+// environments by default so secrets in the operator's shell are not leaked to agents.
+var deniedEnvKeys = map[string]bool{
+	"AWS_SECRET_ACCESS_KEY": true,
+	"AWS_SESSION_TOKEN":     true,
+	"DATABASE_URL":          true,
+	"PGPASSWORD":            true,
+	"MYSQL_PWD":             true,
+	"REDIS_PASSWORD":        true,
+	"GITHUB_TOKEN":          true,
+	"GH_TOKEN":              true,
+	"GITLAB_TOKEN":          true,
+	"NPM_TOKEN":             true,
+	"STRIPE_SECRET_KEY":     true,
+	"SLACK_TOKEN":           true,
+}
+
+// SanitizeEnv returns a copy of env with high-risk non-CLI credential variables removed.
+func SanitizeEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		key, _, ok := strings.Cut(kv, "=")
+		if ok && deniedEnvKeys[strings.ToUpper(strings.TrimSpace(key))] {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // scanLines reads newline-delimited lines and NEVER stops draining r: lines longer than

@@ -44,7 +44,7 @@ func CreateWorktree(ctx context.Context, repoDir, worktreePath, baseBranch strin
 		}
 	}
 
-	if _, err := runGit(ctx, repoDir, "worktree", "add", "--detach", worktreePath, ref); err != nil {
+	if _, err := runGit(ctx, repoDir, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", worktreePath, ref); err != nil {
 		return fmt.Errorf("git worktree add %s (%s): %w", worktreePath, ref, err)
 	}
 	return nil

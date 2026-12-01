@@ -164,6 +164,11 @@ func (e *Engine) Start(parentCtx context.Context, opts StartOptions) (*RunSessio
 		return nil, fmt.Errorf("unknown agent %q", agentName)
 	}
 
+	profile, err := store.NormalizeProfile(opts.Profile)
+	if err != nil {
+		return nil, err
+	}
+
 	meta, err := e.deps.Store.CreateRun(
 		prompt,
 		mentions,
@@ -173,6 +178,12 @@ func (e *Engine) Start(parentCtx context.Context, opts StartOptions) (*RunSessio
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create run: %w", err)
+	}
+	if profile != store.ProfileStandard {
+		meta.Profile = profile
+		if err := e.deps.Store.SaveMeta(meta); err != nil {
+			return nil, fmt.Errorf("save run profile: %w", err)
+		}
 	}
 
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -575,6 +586,11 @@ func (s *RunSession) hasExecutionStarted(spec *contracts.Spec) bool {
 // 06-gate1.json is deterministic regardless of completion order. Cancellation reaches every
 // check through s.ctx (each check runs in its own process group).
 func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string, workDirs map[string]string, exts []contracts.ScopeExtension) (*contracts.Gate1Report, error) {
+	rep, _, err := s.runGate1WithChanges(pass, spec, execOrder, workDirs, exts, false)
+	return rep, err
+}
+
+func (s *RunSession) runGate1WithChanges(pass int, spec *contracts.Spec, execOrder []string, workDirs map[string]string, exts []contracts.ScopeExtension, fastMode bool) (*contracts.Gate1Report, map[string][]gitops.ChangedFile, error) {
 	cfg := s.engine.deps.Config
 	report := &contracts.Gate1Report{
 		SchemaVersion:   1,
@@ -588,6 +604,7 @@ func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string
 	}
 
 	type projectGate struct {
+		changed    []gitops.ChangedFile
 		violations []contracts.ScopeViolation
 		checks     []contracts.ProjectCheck
 		err        error
@@ -606,7 +623,7 @@ func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string
 		workDir := workDirs[projID]
 		res := &results[i]
 
-		if cfg.Guardrails.EnforceDiffScopeGuard {
+		if cfg.Guardrails.EnforceDiffScopeGuard || fastMode {
 			changed, err := gitops.ChangedFiles(s.ctx, workDir)
 			if err != nil {
 				res.err = fmt.Errorf("changed files for @%s: %w", projID, err)
@@ -616,7 +633,23 @@ func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string
 			for _, ch := range exempt {
 				s.emit(Event{Type: EventLog, Phase: "gate1", Project: projID, Message: fmt.Sprintf("Scope Guard: %s ignored (scope_exempt)", ch.Path)})
 			}
-			res.violations = gitops.CheckDiffScope(projID, changed, plan.Files, false)
+			res.changed = changed
+			if cfg.Guardrails.EnforceDiffScopeGuard {
+				if fastMode {
+					// FAST mode (Option 2): no pre-planned file list; forbid .koda/ and AGENTS.md edits.
+					for _, ch := range changed {
+						if gitops.IsMemoryFile(ch.Path) {
+							res.violations = append(res.violations, contracts.ScopeViolation{
+								Project: projID,
+								File:    ch.Path,
+								Status:  ch.Status,
+							})
+						}
+					}
+				} else {
+					res.violations = gitops.CheckDiffScope(projID, changed, plan.Files, false)
+				}
+			}
 		}
 
 		cmds := gate1Commands(plan, s.engine.deps.ProjectsFile.Projects[projID])
@@ -666,10 +699,12 @@ func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string
 	close(jobs)
 	wg.Wait()
 
-	for _, res := range results {
+	changedByProj := make(map[string][]gitops.ChangedFile, len(planned))
+	for i, res := range results {
 		if res.err != nil {
-			return nil, res.err
+			return nil, nil, res.err
 		}
+		changedByProj[planned[i]] = res.changed
 		if len(res.violations) > 0 {
 			report.ScopeViolations = append(report.ScopeViolations, res.violations...)
 			report.Passed = false
@@ -681,7 +716,7 @@ func (s *RunSession) runGate1(pass int, spec *contracts.Spec, execOrder []string
 			}
 		}
 	}
-	return report, nil
+	return report, changedByProj, nil
 }
 
 // runBudgetGuard enforces memory line budgets with at most ONE compaction call for the
@@ -720,15 +755,21 @@ func (s *RunSession) runBudgetGuard(consolidateSkills string, execOrder []string
 		Message: fmt.Sprintf("Budget Guard: COMPACT_REQUIRED for %d file(s) across %d project(s) (1/1)", len(violations), countProjects(violations)),
 	})
 
+	compPrompt := buildCompactionPrompt(consolidateSkills, workDirs, violations)
+	if end := s.checkPreInvocationBudget("compaction", len(compPrompt)); end != nil {
+		return end.err
+	}
+
 	compacted, res, err := agents.RunJSON(
 		s.ctx,
 		s.engine.deps.Runner,
 		agents.Request{
-			Prompt:  buildCompactionPrompt(consolidateSkills, workDirs, violations),
-			Role:    s.roleForPhase("consolidate", agents.RoleOrchestrator),
-			Mode:    agents.ModeReadOnly,
-			WorkDir: workDirs[violations[0].Project],
-			Timeout: s.timeoutForPhase("consolidate"),
+			Prompt:       compPrompt,
+			Role:         s.roleForPhase("consolidate", agents.RoleOrchestrator),
+			Mode:         agents.ModeReadOnly,
+			WorkDir:      workDirs[violations[0].Project],
+			Timeout:      s.timeoutForPhase("consolidate"),
+			MaxBudgetUSD: s.remainingCostBudgetUSD(),
 		},
 		func(c *contracts.CompactionReport) error { return c.Validate() },
 		agents.JSONRunOptions{
@@ -1041,8 +1082,12 @@ func (s *RunSession) streamForwarder(phase, project string) func(agents.StreamEv
 }
 
 // recordUsage accumulates agent telemetry into meta.json (per phase, repair retries
-// billed to "repair") and emits EventUsage with the run total.
+// billed to "repair"), appends a normalized entry to usage-ledger.jsonl, and emits EventUsage.
 func (s *RunSession) recordUsage(phase string, res agents.Result) {
+	s.recordUsageRouted(phase, "", phaseRoute{provider: s.engine.deps.Runner.Name()}, res)
+}
+
+func (s *RunSession) recordUsageRouted(phase, project string, rt phaseRoute, res agents.Result) {
 	if res.Usage.Calls == 0 {
 		return
 	}
@@ -1063,14 +1108,50 @@ func (s *RunSession) recordUsage(phase string, res agents.Result) {
 		s.meta.Usage["repair"] = r
 	}
 	total := s.meta.TotalUsage()
+	profile := s.meta.Profile
+	if profile == "" {
+		profile = store.ProfileStandard
+	}
 	metaCopy := *s.meta
 	metaCopy.Usage = make(map[string]store.PhaseUsage, len(s.meta.Usage))
 	for k, v := range s.meta.Usage {
 		metaCopy.Usage[k] = v
 	}
+	invNum := total.Calls
 	s.mu.Unlock()
 
 	_ = s.engine.deps.Store.SaveMeta(&metaCopy)
+
+	prov := rt.provider
+	if prov == "" {
+		prov = s.engine.deps.Runner.Name()
+	}
+	entry := store.LedgerEntry{
+		Timestamp:       time.Now().UTC(),
+		InvocationID:    fmt.Sprintf("%s-%03d", phase, invNum),
+		RunID:           s.runID,
+		Phase:           phase,
+		Project:         project,
+		Provider:        prov,
+		Model:           res.Model,
+		Effort:          rt.effort,
+		Profile:         profile,
+		PromptBytes:     res.PromptBytes,
+		DurationMs:      res.Duration.Milliseconds(),
+		ExitCode:        res.ExitCode,
+		TimedOut:        res.TimedOut,
+		Cancelled:       res.Cancelled,
+		TelemetryStatus: res.TelemetryStatus,
+		Usage:           primary,
+		ToolCalls:       res.ToolCalls,
+		ModelUsage:      toLedgerModelUsage(res.ModelUsage),
+	}
+	if repair.Calls > 0 {
+		rc := repair
+		entry.RepairUsage = &rc
+	}
+	_ = s.engine.deps.Store.AppendLedger(s.runID, entry)
+
 	s.emit(Event{
 		Type:    EventUsage,
 		Phase:   phase,
@@ -1085,10 +1166,28 @@ func toPhaseUsage(u agents.Usage) store.PhaseUsage {
 		OutputTokens:             u.OutputTokens,
 		CacheReadInputTokens:     u.CacheReadInputTokens,
 		CacheCreationInputTokens: u.CacheCreationInputTokens,
+		ReasoningTokens:          u.ReasoningTokens,
 		CostUSD:                  u.CostUSD,
 		NumTurns:                 u.NumTurns,
 		Calls:                    u.Calls,
 	}
+}
+
+func toLedgerModelUsage(in map[string]agents.ModelUsageEntry) map[string]store.LedgerModelUsage {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]store.LedgerModelUsage, len(in))
+	for k, v := range in {
+		out[k] = store.LedgerModelUsage{
+			InputTokens:              v.InputTokens,
+			OutputTokens:             v.OutputTokens,
+			CacheReadInputTokens:     v.CacheReadInputTokens,
+			CacheCreationInputTokens: v.CacheCreationInputTokens,
+			CostUSD:                  v.CostUSD,
+		}
+	}
+	return out
 }
 
 // negUsage returns -u, used to subtract the repair share from a RunJSON total.
@@ -1098,6 +1197,7 @@ func negUsage(u store.PhaseUsage) store.PhaseUsage {
 		OutputTokens:             -u.OutputTokens,
 		CacheReadInputTokens:     -u.CacheReadInputTokens,
 		CacheCreationInputTokens: -u.CacheCreationInputTokens,
+		ReasoningTokens:          -u.ReasoningTokens,
 		CostUSD:                  -u.CostUSD,
 		NumTurns:                 -u.NumTurns,
 		Calls:                    -u.Calls,
@@ -1113,7 +1213,8 @@ func (s *RunSession) errorOrCancelledState(err error) store.RunState {
 
 // collectConsolidatedDiff concatenates the per-project diffs under "### @proj" headers.
 // opts.MaxTotalBytes is shared across projects (each project gets the remaining budget).
-// exempt adds per-project scope_exempt globs to opts.ExcludeGlobs.
+// exempt adds per-project scope_exempt globs to opts.HiddenGlobs so toolchain artifacts never
+// leak into the Critic --stat header or diff body.
 func collectConsolidatedDiff(ctx context.Context, execOrder []string, workDirs map[string]string, opts gitops.DiffOptions, exempt map[string][]string) (string, error) {
 	var b strings.Builder
 	for _, projID := range execOrder {
@@ -1123,7 +1224,7 @@ func collectConsolidatedDiff(ctx context.Context, execOrder []string, workDirs m
 		}
 		projOpts := opts
 		if extra := exempt[projID]; len(extra) > 0 {
-			projOpts.ExcludeGlobs = append(append([]string(nil), opts.ExcludeGlobs...), extra...)
+			projOpts.HiddenGlobs = append(append([]string(nil), opts.HiddenGlobs...), extra...)
 		}
 		if opts.MaxTotalBytes > 0 {
 			projOpts.MaxTotalBytes = opts.MaxTotalBytes - b.Len()

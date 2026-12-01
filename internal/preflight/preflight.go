@@ -50,11 +50,12 @@ type Request struct {
 	MaxKeyFileBytes int
 }
 
-// Result contains the rendered 01-context.md (Contract A) and metadata.
+// Result contains the rendered 01-context.md (Contract A), its traceable manifest, and metadata.
 type Result struct {
 	RunID           string
 	Projects        []string
 	ContextMarkdown string
+	Manifest        *ContextManifest
 	Duration        time.Duration
 }
 
@@ -140,6 +141,11 @@ func Run(ctx context.Context, req Request) (*Result, error) {
 		return nil, fmt.Errorf("compose global/stack skills: %w", err)
 	}
 
+	manifest := &ContextManifest{
+		SchemaVersion: 1,
+		RunID:         req.RunID,
+	}
+
 	var b strings.Builder
 
 	// Section 1: # DEMANDA
@@ -149,11 +155,15 @@ func Run(ctx context.Context, req Request) (*Result, error) {
 	fmt.Fprintf(&b, "- **Projetos resolvidos:** %s\n\n", formatMentionList(mentions))
 	b.WriteString("## Prompt\n\n")
 	b.WriteString(strings.TrimSpace(req.Prompt) + "\n\n")
+	manifest.add("prompt", "", "prompt", strings.TrimSpace(req.Prompt), "user demand", "required", false)
 
 	// Section 2: # REGRAS GLOBAIS E DE STACK
 	b.WriteString("# REGRAS GLOBAIS E DE STACK\n\n")
 	if rendered := strings.TrimSpace(globalAndStackSkills.Render()); rendered != "" {
 		b.WriteString(rendered + "\n\n")
+		for _, e := range globalAndStackSkills.Entries {
+			manifest.add(e.RelPath, "", "skill", e.Content, e.Layer+" skill", "high", false)
+		}
 	} else {
 		b.WriteString("_Nenhuma skill global ou de stack encontrada._\n\n")
 	}
@@ -161,15 +171,19 @@ func Run(ctx context.Context, req Request) (*Result, error) {
 	// Section 3: # CONTEXTO POR PROJETO
 	b.WriteString("# CONTEXTO POR PROJETO\n\n")
 	for _, rp := range resolved {
-		if err := writeProjectContext(ctx, &b, rp, composer, maxDepth, maxEntries, maxKeyBytes); err != nil {
+		if err := writeProjectContext(ctx, &b, manifest, rp, composer, maxDepth, maxEntries, maxKeyBytes); err != nil {
 			return nil, fmt.Errorf("collect context for @%s: %w", rp.ID, err)
 		}
 	}
 
+	rendered := b.String()
+	manifest.finalize(rendered)
+
 	return &Result{
 		RunID:           req.RunID,
 		Projects:        mentions,
-		ContextMarkdown: b.String(),
+		ContextMarkdown: rendered,
+		Manifest:        manifest,
 		Duration:        time.Since(start),
 	}, nil
 }
@@ -191,6 +205,7 @@ func formatMentionList(ids []string) string {
 func writeProjectContext(
 	ctx context.Context,
 	b *strings.Builder,
+	manifest *ContextManifest,
 	rp resolvedProject,
 	composer *skills.Composer,
 	maxDepth int,
@@ -243,6 +258,7 @@ func writeProjectContext(
 			hasKoda = true
 		}
 		fmt.Fprintf(b, "#### `%s`\n%s\n\n", rel, strings.TrimSpace(string(data)))
+		manifest.add(rel, rp.ID, "memory", string(data), "living architectural memory", "high", false)
 	}
 
 	// Project-level skills (Layer 3).
@@ -262,6 +278,7 @@ func writeProjectContext(
 				b.WriteString("### Skills do Projeto\n\n")
 				for _, e := range projEntries {
 					fmt.Fprintf(b, "#### `%s`\n%s\n\n", e.RelPath, strings.TrimSpace(e.Content))
+					manifest.add(e.RelPath, rp.ID, "skill", e.Content, "project skill", "high", false)
 				}
 			}
 		}
@@ -284,6 +301,7 @@ func writeProjectContext(
 			b.WriteString("\n```text\n")
 			b.WriteString(strings.TrimRight(content, "\n") + "\n")
 			b.WriteString("```\n\n")
+			manifest.add(rel, rp.ID, "key_file", content, "configured key_file", "medium", truncated)
 		}
 	}
 
@@ -300,6 +318,7 @@ func writeProjectContext(
 		fmt.Fprintf(b, "... (truncado em %d entradas)\n", maxEntries)
 	}
 	b.WriteString("```\n\n")
+	manifest.add("git-ls-files-tree", rp.ID, "tree", strings.Join(treeLines, "\n"), "lean directory tree", "low", truncatedTree)
 
 	// Checks from projects.yaml.
 	if len(rp.Config.Checks) > 0 {

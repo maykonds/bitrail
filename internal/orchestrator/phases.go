@@ -1,6 +1,8 @@
 package orchestrator
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -51,6 +53,10 @@ type runState struct {
 	composer *skills.Composer
 	resume   *resumePoint // nil for fresh runs
 
+	profile          string
+	promotedFromFast bool
+	changedByProj    map[string][]gitops.ChangedFile
+
 	contextMD    string
 	projects     []string
 	projectPaths map[string]string
@@ -86,19 +92,44 @@ type runState struct {
 }
 
 func (s *RunSession) runLoop() {
-	rs := &runState{composer: skills.New(s.engine.deps.SkillsDir)}
+	profile, err := store.NormalizeProfile(s.meta.Profile)
+	if err != nil {
+		s.finish(store.StateError, nil, err)
+		return
+	}
+	rs := &runState{
+		composer: skills.New(s.engine.deps.SkillsDir),
+		profile:  profile,
+	}
 	if s.resuming {
 		rs.resume = s.resolveResumePoint()
 	}
 
-	phases := []func(*runState) *runEnd{
-		s.runPreflight,
-		s.runDiscovery,
-		s.awaitAnswers,
-		s.runSpecLoop,
-		s.runExecuteAndGates,
-		s.runConsolidate,
-		s.runDelivery,
+	var phases []func(*runState) *runEnd
+	switch rs.profile {
+	case store.ProfileInspect:
+		phases = []func(*runState) *runEnd{
+			s.runPreflight,
+			s.runInspect,
+		}
+	case store.ProfileFast:
+		phases = []func(*runState) *runEnd{
+			s.runPreflight,
+			s.runFastSpec,
+			s.runExecuteAndGates,
+			s.runConsolidate,
+			s.runDelivery,
+		}
+	default:
+		phases = []func(*runState) *runEnd{
+			s.runPreflight,
+			s.runDiscovery,
+			s.awaitAnswers,
+			s.runSpecLoop,
+			s.runExecuteAndGates,
+			s.runConsolidate,
+			s.runDelivery,
+		}
 	}
 	for _, phase := range phases {
 		if end := phase(rs); end != nil {
@@ -107,6 +138,76 @@ func (s *RunSession) runLoop() {
 		}
 	}
 	s.finish(store.StateError, nil, fmt.Errorf("internal: FSM ended without a terminal state"))
+}
+
+// runInspect — INSPECT profile: single-shot read-only query/audit -> 02-report.md -> DONE.
+func (s *RunSession) runInspect(rs *runState) *runEnd {
+	st := s.engine.deps.Store
+	s.transition(store.StateInspect, "Running read-only inspection (INSPECT profile)")
+
+	inspectPrompt := buildInspectPrompt("", s.runID, rs.contextMD)
+	if end := s.checkPreInvocationBudget("inspect", len(inspectPrompt)); end != nil {
+		return end
+	}
+
+	rt := s.resolvePhaseRoute("inspect", agents.RoleOrchestrator)
+	beforeSnap := s.snapshotWorktrees(rs.projects, rs.projectPaths)
+	evCh, resCh := rt.runner.Run(s.ctx, agents.Request{
+		Prompt:        inspectPrompt,
+		Role:          rt.role,
+		Mode:          agents.ModeReadOnly,
+		ModelOverride: rt.modelOverride,
+		Effort:        rt.effort,
+		Ephemeral:     true,
+		WorkDir:       firstValue(rs.projectPaths),
+		AddDirs:       mapValuesSorted(rs.projectPaths),
+		Timeout:       rt.timeout,
+		MaxBudgetUSD:  s.remainingCostBudgetUSD(),
+	})
+	forward := s.streamForwarder("inspect", "")
+	for ev := range evCh {
+		forward(ev)
+	}
+	res := <-resCh
+	s.recordUsageRouted("inspect", "", rt, res)
+	if res.Err != nil {
+		return endWith(s.errorOrCancelledState(res.Err), fmt.Errorf("inspect: %w", res.Err))
+	}
+	if mutated := s.detectWorktreeMutation(rs.projects, rs.projectPaths, beforeSnap); mutated != "" {
+		return endWith(store.StateError, fmt.Errorf("read-only violation: inspect modified repository @%s", mutated))
+	}
+
+	report := strings.TrimSpace(res.Output)
+	if report != "" {
+		report += "\n"
+	}
+	if err := st.WriteArtifact(s.runID, "02-report.md", []byte(report)); err != nil {
+		return endWith(store.StateError, fmt.Errorf("write 02-report.md: %w", err))
+	}
+	s.emit(Event{Type: EventArtifactWritten, Phase: "inspect", Artifact: "02-report.md"})
+	return &runEnd{state: store.StateDone}
+}
+
+// runFastSpec — FAST profile: synthesizes a minimal Contract C Spec deterministically in Go (0 tokens).
+func (s *RunSession) runFastSpec(rs *runState) *runEnd {
+	st := s.engine.deps.Store
+	if rp := rs.resume; rp != nil && rp.spec != nil {
+		rs.spec, rs.specMD = rp.spec, rp.specMD
+		s.emit(Event{Type: EventLog, Phase: "spec", Message: "Resuming FAST: reusing existing 05-spec.json / 05-spec.md"})
+		return nil
+	}
+	rs.spec = buildFastSpec(s.runID, s.meta.Prompt, rs.projects, s.engine.deps.ProjectsFile)
+	rs.specMD = rs.spec.RenderMarkdown()
+	if err := st.WriteJSONArtifact(s.runID, "05-spec.json", rs.spec); err != nil {
+		return endWith(store.StateError, fmt.Errorf("write 05-spec.json: %w", err))
+	}
+	s.emit(Event{Type: EventArtifactWritten, Phase: "spec", Artifact: "05-spec.json"})
+	if err := st.WriteArtifact(s.runID, "05-spec.md", []byte(rs.specMD)); err != nil {
+		return endWith(store.StateError, fmt.Errorf("write 05-spec.md: %w", err))
+	}
+	s.emit(Event{Type: EventArtifactWritten, Phase: "spec", Artifact: "05-spec.md"})
+	s.emit(Event{Type: EventLog, Phase: "spec", Message: "FAST profile: synthesized minimal spec in Go (0 tokens), skipping Discovery/Spec/Approval"})
+	return nil
 }
 
 // resolveResumePoint loads every valid persisted artifact once, without side effects.
@@ -198,6 +299,11 @@ func (s *RunSession) runPreflight(rs *runState) *runEnd {
 			return endWith(store.StateError, fmt.Errorf("write 01-context.md: %w", err))
 		}
 		s.emit(Event{Type: EventArtifactWritten, Phase: "preflight", Artifact: "01-context.md"})
+		if pfRes.Manifest != nil {
+			if err := st.WriteJSONArtifact(s.runID, "01-context-manifest.json", pfRes.Manifest); err == nil {
+				s.emit(Event{Type: EventArtifactWritten, Phase: "preflight", Artifact: "01-context-manifest.json"})
+			}
+		}
 		rs.contextMD = pfRes.ContextMarkdown
 		rs.projects = pfRes.Projects
 	}
@@ -227,21 +333,31 @@ func (s *RunSession) runDiscovery(rs *runState) *runEnd {
 		return endWith(store.StateError, fmt.Errorf("compose discovery skills: %w", err))
 	}
 
+	discPrompt := buildDiscoveryPrompt(discSkills.Render(), s.runID, rs.contextMD)
+	if end := s.checkPreInvocationBudget("discovery", len(discPrompt)); end != nil {
+		return end
+	}
+
+	rt := s.resolvePhaseRoute("discovery", agents.RoleOrchestrator)
 	questions, discRes, err := agents.RunJSON(
 		s.ctx,
-		s.engine.deps.Runner,
+		rt.runner,
 		agents.Request{
-			Prompt:  buildDiscoveryPrompt(discSkills.Render(), s.runID, rs.contextMD),
-			Role:    s.roleForPhase("discovery", agents.RoleOrchestrator),
-			Mode:    agents.ModeReadOnly,
-			WorkDir: firstValue(rs.projectPaths),
-			AddDirs: mapValuesSorted(rs.projectPaths),
-			Timeout: s.timeoutForPhase("discovery"),
+			Prompt:        discPrompt,
+			Role:          rt.role,
+			Mode:          agents.ModeReadOnly,
+			ModelOverride: rt.modelOverride,
+			Effort:        rt.effort,
+			Ephemeral:     true,
+			WorkDir:       firstValue(rs.projectPaths),
+			AddDirs:       mapValuesSorted(rs.projectPaths),
+			Timeout:       rt.timeout,
+			MaxBudgetUSD:  s.remainingCostBudgetUSD(),
 		},
 		func(q *contracts.QuestionsReport) error { return q.Validate() },
 		s.jsonOptions("discovery", discSkills),
 	)
-	s.recordUsage("discovery", discRes)
+	s.recordUsageRouted("discovery", "", rt, discRes)
 	if err != nil {
 		return endWith(s.errorOrCancelledState(err), fmt.Errorf("discovery: %w", err))
 	}
@@ -313,21 +429,32 @@ func (s *RunSession) runSpecLoop(rs *runState) *runEnd {
 				return endWith(store.StateError, fmt.Errorf("compose spec skills: %w", err))
 			}
 
+			specPrompt := buildSpecPrompt(specSkills.Render(), s.runID, rs.contextMD, rs.discoveryMD, rs.questions, rs.answers, humanSpecFeedback)
+			if end := s.checkPreInvocationBudget("spec", len(specPrompt)); end != nil {
+				return end
+			}
+
+			rt := s.resolvePhaseRoute("spec", agents.RoleOrchestrator)
 			spec, specRes, err := agents.RunJSON(
 				s.ctx,
-				s.engine.deps.Runner,
+				rt.runner,
 				agents.Request{
-					Prompt:  buildSpecPrompt(specSkills.Render(), s.runID, rs.contextMD, rs.discoveryMD, rs.questions, rs.answers, humanSpecFeedback),
-					Role:    s.roleForPhase("spec", agents.RoleOrchestrator),
-					Mode:    agents.ModeReadOnly,
-					WorkDir: firstValue(rs.projectPaths),
-					AddDirs: mapValuesSorted(rs.projectPaths),
-					Timeout: s.timeoutForPhase("spec"),
+					Prompt:        specPrompt,
+					Role:          rt.role,
+					Mode:          agents.ModeReadOnly,
+					ModelOverride: rt.modelOverride,
+					Effort:        rt.effort,
+					Ephemeral:     true,
+					JSONSchema:    s.nativeSchema(contracts.SpecJSONSchema),
+					WorkDir:       firstValue(rs.projectPaths),
+					AddDirs:       mapValuesSorted(rs.projectPaths),
+					Timeout:       rt.timeout,
+					MaxBudgetUSD:  s.remainingCostBudgetUSD(),
 				},
 				func(sp *contracts.Spec) error { return sp.Validate() },
 				s.jsonOptions("spec", specSkills),
 			)
-			s.recordUsage("spec", specRes)
+			s.recordUsageRouted("spec", "", rt, specRes)
 			if err != nil {
 				return endWith(s.errorOrCancelledState(err), fmt.Errorf("spec: %w", err))
 			}
@@ -427,7 +554,68 @@ func (s *RunSession) runExecuteAndGates(rs *runState) *runEnd {
 	}
 
 	fixPassCount := 0
-	for pass := 1; ; pass++ {
+	startPass := 1
+
+	// Resume Gate-First (M11): when resuming without explicit operator instructions, avoid
+	// re-running Execute if Gate 1 already passed (e.g. Critic errored) or now passes after
+	// config/worktree adjustments (e.g. scope_exempt updated).
+	if s.resuming && s.operatorNotes == "" && rs.gate1 != nil {
+		if !rs.gate1.Passed {
+			s.emit(Event{Type: EventLog, Phase: "gate1", Message: "Resuming: re-running deterministic Gate 1 before Execute (0 tokens)"})
+			s.transition(store.StateGate1, fmt.Sprintf("Re-checking deterministic Gate 1 (Pass %d)", rs.gate1.Pass))
+			rechecked, changedByProj, err := s.runGate1WithChanges(rs.gate1.Pass, rs.spec, rs.execOrder, rs.workDirs, rs.scopeExt, rs.profile == store.ProfileFast)
+			if err != nil {
+				return endWith(s.errorOrCancelledState(err), fmt.Errorf("gate1: %w", err))
+			}
+			rs.gate1 = rechecked
+			rs.changedByProj = changedByProj
+			if err := st.WriteJSONArtifact(s.runID, "06-gate1.json", rechecked); err != nil {
+				return endWith(store.StateError, fmt.Errorf("write 06-gate1.json: %w", err))
+			}
+			s.emit(Event{Type: EventArtifactWritten, Phase: "gate1", Artifact: "06-gate1.json"})
+			s.emit(Event{Type: EventGate1Result, Phase: "gate1", Gate1: rechecked})
+			if !rechecked.Passed {
+				rs.priorFailures = buildFixPlan(rechecked, nil, rs.spec, rs.execOrder)
+			} else {
+				rs.priorFailures = nil
+			}
+		}
+
+		if rs.gate1.Passed && (rs.review == nil || rs.review.Pass < rs.gate1.Pass) {
+			if rs.profile == store.ProfileFast && !rs.promotedFromFast {
+				if promoted, reasons := evaluateFastPromotion(rs.execOrder, rs.changedByProj, s.engine.deps.ProjectsFile, cfg.Guardrails.EffectiveFastMaxChangedFiles()); !promoted {
+					s.emit(Event{Type: EventLog, Phase: "gate1", Message: "Resuming FAST: Gate 1 passed within low-risk bounds — skipping Blind Critic (0 tokens)"})
+					return nil
+				} else {
+					rs.promotedFromFast = true
+					s.emit(Event{Type: EventLog, Phase: "gate1", Message: "FAST -> STANDARD promoted: " + strings.Join(reasons, "; ")})
+				}
+			}
+			s.emit(Event{Type: EventLog, Phase: "critic", Message: "Resuming: Gate 1 already passed — skipping Execute and running Blind Critic"})
+			review, end := s.runBlindCritic(rs, rs.gate1.Pass)
+			if end != nil {
+				return end
+			}
+			rs.review = review
+			if review.Verdict == "approve" {
+				return nil
+			}
+			if fixPassCount < maxFixPasses {
+				fixPassCount++
+				s.emit(Event{Type: EventLog, Phase: "critic", Message: "Blind Critic rejected diff; triggering bounded FIX_PASS (1/1)"})
+				if err := s.applyScopeExtensions(rs, review); err != nil {
+					return endWith(store.StateError, err)
+				}
+				rs.fix = s.planFixPass(rs, rs.gate1, review)
+				startPass = rs.gate1.Pass + 1
+			} else {
+				s.transition(store.StateEscalated, "Blind Critic rejected after max_fix_passes; escalating to human")
+				return endWith(store.StateEscalated, nil)
+			}
+		}
+	}
+
+	for pass := startPass; ; pass++ {
 		if pass == 1 {
 			if s.resuming {
 				s.transition(store.StateExecute, "Resuming ChangePlan execution in isolated worktrees (Pass 1)")
@@ -444,11 +632,12 @@ func (s *RunSession) runExecuteAndGates(rs *runState) *runEnd {
 
 		// ----- GATE 1 (Deterministic Go, 0 tokens) -----
 		s.transition(store.StateGate1, fmt.Sprintf("Running deterministic Gate 1 checks (Pass %d)", pass))
-		gate1, err := s.runGate1(pass, rs.spec, rs.execOrder, rs.workDirs, rs.scopeExt)
+		gate1, changedByProj, err := s.runGate1WithChanges(pass, rs.spec, rs.execOrder, rs.workDirs, rs.scopeExt, rs.profile == store.ProfileFast)
 		if err != nil {
 			return endWith(s.errorOrCancelledState(err), fmt.Errorf("gate1: %w", err))
 		}
 		rs.gate1 = gate1
+		rs.changedByProj = changedByProj
 		if err := st.WriteJSONArtifact(s.runID, "06-gate1.json", gate1); err != nil {
 			return endWith(store.StateError, fmt.Errorf("write 06-gate1.json: %w", err))
 		}
@@ -465,6 +654,18 @@ func (s *RunSession) runExecuteAndGates(rs *runState) *runEnd {
 			}
 			s.transition(store.StateEscalated, "Gate 1 failed after max_fix_passes; escalating to human")
 			return endWith(store.StateEscalated, nil)
+		}
+
+		// FAST profile (Option 2): skip Blind Critic when changes stay within low-risk bounds;
+		// automatically promote to STANDARD (mandatory Blind Critic) if bounds are exceeded.
+		if rs.profile == store.ProfileFast && !rs.promotedFromFast {
+			promoted, reasons := evaluateFastPromotion(rs.execOrder, changedByProj, s.engine.deps.ProjectsFile, cfg.Guardrails.EffectiveFastMaxChangedFiles())
+			if !promoted {
+				s.emit(Event{Type: EventLog, Phase: "gate1", Message: "FAST profile: Gate 1 passed within low-risk bounds — skipping Blind Critic (0 tokens)"})
+				return nil
+			}
+			rs.promotedFromFast = true
+			s.emit(Event{Type: EventLog, Phase: "gate1", Message: "FAST -> STANDARD promoted: " + strings.Join(reasons, "; ")})
 		}
 
 		// ----- GATE 2 (Blind Critic — Orchestrator, ModeReadOnly) -----
@@ -506,6 +707,11 @@ func (s *RunSession) executePass(rs *runState, pass int) *runEnd {
 				s.emit(Event{Type: EventLog, Phase: "execute", Project: projID, Message: fmt.Sprintf("FIX_PASS: skipping @%s (no failures attributed)", projID)})
 				continue
 			}
+		} else if s.resuming && pass == 1 && s.operatorNotes == "" && rs.priorFailures != nil && !rs.priorFailures.runAll() {
+			if rs.priorFailures.failuresFor(projID) == nil {
+				s.emit(Event{Type: EventLog, Phase: "execute", Project: projID, Message: fmt.Sprintf("RESUME: skipping @%s (no prior failures attributed)", projID)})
+				continue
+			}
 		}
 		workDir := rs.workDirs[projID]
 		projCfg := s.engine.deps.ProjectsFile.Projects[projID]
@@ -534,18 +740,31 @@ func (s *RunSession) executePass(rs *runState, pass int) *runEnd {
 		if pass > 1 && fix == nil {
 			fix = &projectFailures{} // defensive: a FIX_PASS prompt is always in fix mode
 		}
-		execPrompt := buildExecutePrompt(execSkills.Render(), rs.specMD, plan, fix, rb, s.operatorNotes, gate1Commands(plan, projCfg))
+		var execPrompt string
+		if rs.profile == store.ProfileFast {
+			execPrompt = buildFastExecutePrompt(execSkills.Render(), rs.contextMD, projID, fix, rb, s.operatorNotes, gate1Commands(plan, projCfg), s.engine.deps.Config.Guardrails.EffectiveFastMaxChangedFiles())
+		} else {
+			execPrompt = buildExecutePrompt(execSkills.Render(), rs.specMD, plan, fix, rb, s.operatorNotes, gate1Commands(plan, projCfg))
+		}
 		if s.engine.locks().OtherRunsOn(projID, s.runID) > 0 {
 			execPrompt += concurrentRunsNote
 		}
-		evCh, resCh := s.engine.deps.Runner.Run(s.ctx, agents.Request{
-			Prompt:  execPrompt,
-			Role:    s.roleForPhase("execute", agents.RoleExecutor),
-			Mode:    agents.ModeExecute,
-			WorkDir: workDir,
-			Timeout: s.timeoutForPhase("execute"),
+		if end := s.checkPreInvocationBudget("execute", len(execPrompt)); end != nil {
+			return end
+		}
+		rt := s.resolvePhaseRoute("execute", agents.RoleExecutor)
+		evCh, resCh := rt.runner.Run(s.ctx, agents.Request{
+			Prompt:        execPrompt,
+			Role:          rt.role,
+			Mode:          agents.ModeExecute,
+			ModelOverride: rt.modelOverride,
+			Effort:        rt.effort,
+			Ephemeral:     true,
+			WorkDir:       workDir,
+			Timeout:       rt.timeout,
 			// Pre-authorized so the Executor can reproduce Gate 1 and verify its own fixes.
 			AllowedCommands: executorAllowedCommands(plan, projCfg),
+			MaxBudgetUSD:    s.remainingCostBudgetUSD(),
 		})
 
 		execLog := &rs.execLog
@@ -572,13 +791,18 @@ func (s *RunSession) executePass(rs *runState, pass int) *runEnd {
 			execLog.WriteByte('\n')
 		}
 		res := <-resCh
-		s.recordUsage("execute", res)
+		s.recordUsageRouted("execute", projID, rt, res)
 		if res.Output != "" && !strings.Contains(execLog.String(), res.Output) {
 			execLog.WriteString(res.Output + "\n")
 		}
 		if res.Err != nil {
 			_ = st.WriteArtifact(s.runID, "06-execution.log", []byte(execLog.String()))
 			return endWith(s.errorOrCancelledState(res.Err), fmt.Errorf("execute @%s: %w", projID, res.Err))
+		}
+		if len(plan.Files) > 0 {
+			if changed, cerr := gitops.ChangedFiles(s.ctx, workDir); cerr == nil && len(changed) == 0 {
+				s.emit(Event{Type: EventLog, Phase: "execute", Project: projID, Message: fmt.Sprintf("Warning: @%s exited 0 with no file changes despite %d planned file(s)", projID, len(plan.Files))})
+			}
 		}
 	}
 
@@ -613,22 +837,39 @@ func (s *RunSession) runBlindCritic(rs *runState, pass int) (*contracts.ReviewRe
 		return nil, endWith(store.StateError, fmt.Errorf("compose critic skills: %w", err))
 	}
 
+	criticPrompt := buildBlindCriticPrompt(criticSkills.Render(), pass, rs.specMD, consolidatedDiff, rs.gate1)
+	if end := s.checkPreInvocationBudget("critic", len(criticPrompt)); end != nil {
+		return nil, end
+	}
+
+	beforeSnap := s.snapshotWorktrees(rs.execOrder, rs.workDirs)
+
+	rt := s.resolvePhaseRoute("critic", agents.RoleOrchestrator)
 	review, criticRes, err := agents.RunJSON(
 		s.ctx,
-		s.engine.deps.Runner,
+		rt.runner,
 		agents.Request{
-			Prompt:  buildBlindCriticPrompt(criticSkills.Render(), pass, rs.specMD, consolidatedDiff, rs.gate1),
-			Role:    s.roleForPhase("critic", agents.RoleOrchestrator),
-			Mode:    agents.ModeReadOnly,
-			WorkDir: firstValue(rs.workDirs),
-			Timeout: s.timeoutForPhase("critic"),
+			Prompt:        criticPrompt,
+			Role:          rt.role,
+			Mode:          agents.ModeReadOnly,
+			ModelOverride: rt.modelOverride,
+			Effort:        rt.effort,
+			Ephemeral:     true,
+			JSONSchema:    s.nativeSchema(contracts.ReviewJSONSchema),
+			WorkDir:       firstValue(rs.workDirs),
+			AddDirs:       mapValuesSorted(rs.workDirs),
+			Timeout:       rt.timeout,
+			MaxBudgetUSD:  s.remainingCostBudgetUSD(),
 		},
 		func(r *contracts.ReviewReport) error { return r.Validate() },
 		s.jsonOptions("critic", criticSkills),
 	)
-	s.recordUsage("critic", criticRes)
+	s.recordUsageRouted("critic", "", rt, criticRes)
 	if err != nil {
 		return nil, endWith(s.errorOrCancelledState(err), fmt.Errorf("blind critic: %w", err))
+	}
+	if mutated := s.detectWorktreeMutation(rs.execOrder, rs.workDirs, beforeSnap); mutated != "" {
+		return nil, endWith(store.StateError, fmt.Errorf("read-only violation: blind critic modified worktree @%s", mutated))
 	}
 	if err := s.engine.deps.Store.WriteJSONArtifact(s.runID, "07-review.json", review); err != nil {
 		return nil, endWith(store.StateError, fmt.Errorf("write 07-review.json: %w", err))
@@ -639,11 +880,40 @@ func (s *RunSession) runBlindCritic(rs *runState, pass int) (*contracts.ReviewRe
 }
 
 // runConsolidate — PHASE 7 (Orchestrator + Budget Guard, max_compaction_passes <= 1).
+// For non-promoted FAST runs, consolidation is 100% deterministic in Go (0 tokens).
 func (s *RunSession) runConsolidate(rs *runState) *runEnd {
 	if rs.consolidation != nil {
 		return nil
 	}
 	st := s.engine.deps.Store
+
+	useDeterministic := (rs.profile == store.ProfileFast && !rs.promotedFromFast)
+	if !useDeterministic && rs.profile != store.ProfileStrict {
+		switch s.engine.deps.Config.Guardrails.EffectiveConsolidateMode() {
+		case "deterministic":
+			useDeterministic = true
+		case "auto":
+			if needed, reason := needsLLMConsolidation(rs.spec, rs.scopeExt, rs.changedByProj, s.engine.deps.ProjectsFile); !needed {
+				useDeterministic = true
+			} else {
+				s.emit(Event{Type: EventLog, Phase: "consolidate", Message: "Consolidate LLM triggered (" + reason + ")"})
+			}
+		}
+	}
+	if useDeterministic {
+		s.transition(store.StateConsolidate, "Consolidating As-Built spec deterministically (Go, 0 tokens)")
+		consolidation := buildDeterministicConsolidation(s.runID, rs.spec, rs.gate1, rs.changedByProj)
+		rs.consolidation = consolidation
+		if err := st.WriteJSONArtifact(s.runID, "08-consolidation.json", consolidation); err != nil {
+			return endWith(store.StateError, fmt.Errorf("write 08-consolidation.json: %w", err))
+		}
+		s.emit(Event{Type: EventArtifactWritten, Phase: "consolidate", Artifact: "08-consolidation.json"})
+		s.emit(Event{Type: EventConsolidationResult, Phase: "consolidate", Consolidation: consolidation})
+		if err := ApplyConsolidation(consolidation, rs.specMD, rs.workDirs); err != nil {
+			return endWith(store.StateError, fmt.Errorf("apply consolidation: %w", err))
+		}
+		return nil
+	}
 
 	s.transition(store.StateConsolidate, "Consolidating As-Built spec and living .koda/ memory")
 	consolidatedDiff, err := s.reviewDiff(rs)
@@ -655,20 +925,31 @@ func (s *RunSession) runConsolidate(rs *runState) *runEnd {
 		return endWith(store.StateError, fmt.Errorf("compose consolidate skills: %w", err))
 	}
 
+	consPrompt := buildConsolidatePrompt(consSkills.Render(), s.runID, rs.specMD, rs.answers, consolidatedDiff, rs.gate1, rs.review, rs.execOrder, rs.workDirs)
+	if end := s.checkPreInvocationBudget("consolidate", len(consPrompt)); end != nil {
+		return end
+	}
+
+	rt := s.resolvePhaseRoute("consolidate", agents.RoleOrchestrator)
 	consolidation, consRes, err := agents.RunJSON(
 		s.ctx,
-		s.engine.deps.Runner,
+		rt.runner,
 		agents.Request{
-			Prompt:  buildConsolidatePrompt(consSkills.Render(), s.runID, rs.specMD, rs.answers, consolidatedDiff, rs.gate1, rs.review, rs.execOrder, rs.workDirs),
-			Role:    s.roleForPhase("consolidate", agents.RoleOrchestrator),
-			Mode:    agents.ModeReadOnly,
-			WorkDir: firstValue(rs.workDirs),
-			Timeout: s.timeoutForPhase("consolidate"),
+			Prompt:        consPrompt,
+			Role:          rt.role,
+			Mode:          agents.ModeReadOnly,
+			ModelOverride: rt.modelOverride,
+			Effort:        rt.effort,
+			Ephemeral:     true,
+			JSONSchema:    s.nativeSchema(contracts.ConsolidationJSONSchema),
+			WorkDir:       firstValue(rs.workDirs),
+			Timeout:       rt.timeout,
+			MaxBudgetUSD:  s.remainingCostBudgetUSD(),
 		},
 		func(c *contracts.ConsolidationReport) error { return c.Validate() },
 		s.jsonOptions("consolidate", consSkills),
 	)
-	s.recordUsage("consolidate", consRes)
+	s.recordUsageRouted("consolidate", "", rt, consRes)
 	if err != nil {
 		return endWith(s.errorOrCancelledState(err), fmt.Errorf("consolidate: %w", err))
 	}
@@ -755,6 +1036,54 @@ func priorFailurePlan(rp *resumePoint, spec *contracts.Spec, execOrder []string,
 		return buildFixPlan(g, rp.review, spec, execOrder)
 	}
 	return nil
+}
+
+// snapshotWorktrees hashes each git worktree's status + diff before a read-only phase so
+// KODA can deterministically verify that the agent did not mutate files on disk.
+func (s *RunSession) snapshotWorktrees(execOrder []string, workDirs map[string]string) map[string]string {
+	snaps := make(map[string]string, len(execOrder))
+	for _, projID := range execOrder {
+		wd := workDirs[projID]
+		if wd == "" {
+			continue
+		}
+		if h, ok := s.worktreeHash(wd); ok {
+			snaps[projID] = h
+		}
+	}
+	return snaps
+}
+
+func (s *RunSession) detectWorktreeMutation(execOrder []string, workDirs map[string]string, before map[string]string) string {
+	for _, projID := range execOrder {
+		prev, ok := before[projID]
+		if !ok {
+			continue
+		}
+		cur, ok := s.worktreeHash(workDirs[projID])
+		if !ok || cur != prev {
+			return projID
+		}
+	}
+	return ""
+}
+
+func (s *RunSession) worktreeHash(workDir string) (string, bool) {
+	changed, err := gitops.ChangedFiles(s.ctx, workDir)
+	if err != nil {
+		return "", false
+	}
+	diff, err := gitops.Diff(s.ctx, workDir)
+	if err != nil {
+		return "", false
+	}
+	h := sha256.New()
+	for _, ch := range changed {
+		fmt.Fprintf(h, "%s:%s\n", ch.Status, ch.Path)
+	}
+	h.Write([]byte("---\n"))
+	h.Write([]byte(diff))
+	return hex.EncodeToString(h.Sum(nil)), true
 }
 
 // cleanupPathDepLinks removes the path-dependency symlinks of the run dir once every worktree

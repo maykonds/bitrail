@@ -20,6 +20,7 @@ type RunState string
 
 const (
 	StatePreflight                RunState = "PREFLIGHT"
+	StateInspect                  RunState = "INSPECT"
 	StateDiscovery                RunState = "DISCOVERY"
 	StateAwaitingAnswers          RunState = "AWAITING_ANSWERS"
 	StateSpec                     RunState = "SPEC"
@@ -43,6 +44,7 @@ type RunMeta struct {
 	Prompt            string    `json:"prompt"`
 	State             RunState  `json:"state"`
 	Agent             string    `json:"agent,omitempty"`
+	Profile           string    `json:"profile,omitempty"`
 	OrchestratorModel string    `json:"orchestrator_model,omitempty"`
 	ExecutorModel     string    `json:"executor_model,omitempty"`
 	Projects          []string  `json:"projects"`
@@ -54,12 +56,35 @@ type RunMeta struct {
 	Usage map[string]PhaseUsage `json:"usage,omitempty"`
 }
 
+// Execution profile identifiers persisted in RunMeta.Profile.
+const (
+	ProfileInspect  = "inspect"
+	ProfileFast     = "fast"
+	ProfileStandard = "standard"
+	ProfileStrict   = "strict"
+)
+
+// NormalizeProfile validates and normalizes an execution profile name ("" -> "standard").
+func NormalizeProfile(raw string) (string, error) {
+	p := strings.ToLower(strings.TrimSpace(raw))
+	if p == "" {
+		return ProfileStandard, nil
+	}
+	switch p {
+	case ProfileInspect, ProfileFast, ProfileStandard, ProfileStrict:
+		return p, nil
+	default:
+		return "", fmt.Errorf("invalid profile %q: expected inspect, fast, standard, or strict", raw)
+	}
+}
+
 // PhaseUsage is the accumulated agent telemetry of one phase of a run.
 type PhaseUsage struct {
 	InputTokens              int64   `json:"input_tokens,omitempty"`
 	OutputTokens             int64   `json:"output_tokens,omitempty"`
 	CacheReadInputTokens     int64   `json:"cache_read_input_tokens,omitempty"`
 	CacheCreationInputTokens int64   `json:"cache_creation_input_tokens,omitempty"`
+	ReasoningTokens          int64   `json:"reasoning_tokens,omitempty"`
 	CostUSD                  float64 `json:"cost_usd,omitempty"`
 	NumTurns                 int     `json:"num_turns,omitempty"`
 	Calls                    int     `json:"calls,omitempty"`
@@ -71,9 +96,15 @@ func (u *PhaseUsage) Add(o PhaseUsage) {
 	u.OutputTokens += o.OutputTokens
 	u.CacheReadInputTokens += o.CacheReadInputTokens
 	u.CacheCreationInputTokens += o.CacheCreationInputTokens
+	u.ReasoningTokens += o.ReasoningTokens
 	u.CostUSD += o.CostUSD
 	u.NumTurns += o.NumTurns
 	u.Calls += o.Calls
+}
+
+// FreshTokens returns non-cache-read tokens (input + output + cache creation).
+func (u PhaseUsage) FreshTokens() int64 {
+	return u.InputTokens + u.OutputTokens + u.CacheCreationInputTokens
 }
 
 // TotalTokens is input + output + cache read + cache creation tokens.

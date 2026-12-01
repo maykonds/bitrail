@@ -87,3 +87,43 @@ func TestDiffWithOptionsTotalBudgetSummarizesRest(t *testing.T) {
 		t.Fatalf("files beyond budget must be summarized:\n%s", out)
 	}
 }
+
+func TestDiffWithOptionsHiddenGlobs(t *testing.T) {
+	dir := initTestRepo(t)
+	mustGit(t, dir, "config", "core.autocrlf", "false")
+	if err := os.WriteFile(filepath.Join(dir, "analysis_options.yaml"), []byte("linter:\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dir, "add", ".")
+	mustGit(t, dir, "commit", "-m", "add analysis_options")
+
+	if err := os.WriteFile(filepath.Join(dir, "analysis_options.yaml"), []byte("linter:\n  rules: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "android"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "android", "local.properties"), []byte("sdk.dir=/tmp\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte("package app\n\nfunc Ok() bool { return true }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := DiffWithOptions(context.Background(), dir, DiffOptions{
+		MaxFileBytes:  4096,
+		MaxTotalBytes: 32 * 1024,
+		HiddenGlobs:   []string{"analysis_options.yaml", "android/local.properties"},
+	})
+	if err != nil {
+		t.Fatalf("DiffWithOptions: %v", err)
+	}
+	for _, hidden := range []string{"analysis_options.yaml", "local.properties"} {
+		if strings.Contains(out, hidden) {
+			t.Fatalf("hidden scope_exempt file %q leaked into diff/stat:\n%s", hidden, out)
+		}
+	}
+	if !strings.Contains(out, "app.go") || !strings.Contains(out, "func Ok() bool") {
+		t.Fatalf("real code diff missing:\n%s", out)
+	}
+}

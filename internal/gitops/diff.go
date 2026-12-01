@@ -22,10 +22,13 @@ type DiffOptions struct {
 	// ExcludeGlobs omits matching files (matched against the path and its base name),
 	// replacing their diff with a one-line summary.
 	ExcludeGlobs []string
+	// HiddenGlobs completely hides matching files (e.g. scope_exempt toolchain artifacts)
+	// from both the --stat header and the diff body, without emitting summary lines.
+	HiddenGlobs []string
 }
 
 func (o DiffOptions) budgeted() bool {
-	return o.MaxFileBytes > 0 || o.MaxTotalBytes > 0 || len(o.ExcludeGlobs) > 0
+	return o.MaxFileBytes > 0 || o.MaxTotalBytes > 0 || len(o.ExcludeGlobs) > 0 || len(o.HiddenGlobs) > 0
 }
 
 // Diff returns the unified git diff against HEAD, plus synthetic diffs for untracked files
@@ -53,6 +56,9 @@ func DiffWithOptions(ctx context.Context, workDir string, opts DiffOptions) (str
 	if raw, err := runGit(ctx, workDir, "ls-files", "--others", "--exclude-standard"); err == nil {
 		for _, rel := range strings.Split(raw, "\n") {
 			if rel = strings.TrimSpace(rel); rel != "" {
+				if len(opts.HiddenGlobs) > 0 && MatchGlob(rel, opts.HiddenGlobs) != "" {
+					continue
+				}
 				untracked = append(untracked, rel)
 			}
 		}
@@ -80,6 +86,9 @@ func DiffWithOptions(ctx context.Context, workDir string, opts DiffOptions) (str
 		statArgs = []string{"diff", "--stat=200"}
 	}
 	stat, _ := runGit(ctx, workDir, statArgs...)
+	if len(opts.HiddenGlobs) > 0 {
+		stat = filterStatLines(stat, opts.HiddenGlobs)
+	}
 	b.WriteString("# git diff --stat\n")
 	b.WriteString(strings.TrimRight(stat, "\n"))
 	if strings.TrimSpace(stat) != "" {
@@ -104,6 +113,9 @@ func DiffWithOptions(ctx context.Context, workDir string, opts DiffOptions) (str
 	budgetExceeded := false
 	for _, chunk := range chunks {
 		p := chunkPath(chunk)
+		if len(opts.HiddenGlobs) > 0 && MatchGlob(p, opts.HiddenGlobs) != "" {
+			continue
+		}
 		if glob := MatchGlob(p, opts.ExcludeGlobs); glob != "" {
 			b.WriteString(chunkSummary(chunk, p, "excluded by "+glob))
 			continue
@@ -217,6 +229,37 @@ func truncateChunk(chunk string, max int) string {
 		cut = cut[:nl+1]
 	}
 	return cut + fmt.Sprintf("[truncated: %d bytes]\n", len(chunk)-len(cut))
+}
+
+// filterStatLines removes git diff --stat entries matching hidden globs. If any file line
+// is removed, the trailing aggregate summary line ("N files changed, ...") is also omitted
+// so the totals never contradict the listed files.
+func filterStatLines(stat string, hidden []string) string {
+	if strings.TrimSpace(stat) == "" || len(hidden) == 0 {
+		return stat
+	}
+	lines := strings.Split(strings.TrimRight(stat, "\n"), "\n")
+	kept := make([]string, 0, len(lines))
+	removedAny := false
+	for _, line := range lines {
+		if idx := strings.Index(line, " | "); idx >= 0 {
+			filePart := strings.TrimSpace(line[:idx])
+			if MatchGlob(filePart, hidden) != "" {
+				removedAny = true
+				continue
+			}
+			kept = append(kept, line)
+			continue
+		}
+		// Summary line (no " | "): keep only if nothing was hidden.
+		if !removedAny {
+			kept = append(kept, line)
+		}
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	return strings.Join(kept, "\n") + "\n"
 }
 
 // MatchGlob returns the first glob matching the repo-relative path p ("" when none). Each

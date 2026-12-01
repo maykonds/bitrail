@@ -110,7 +110,7 @@ func ApplyConsolidation(
 		if !ok {
 			continue
 		}
-		if err := applyMemoryUpdate(workDir, upd); err != nil {
+		if err := applyMemoryUpdate(workDir, report.RunID, upd); err != nil {
 			return fmt.Errorf("apply memory update (%s %s) for @%s: %w", upd.Action, upd.File, upd.Project, err)
 		}
 	}
@@ -178,7 +178,7 @@ func upsertSpecsIndex(workDir, runID, entry string) error {
 	return store.WriteFileAtomic(indexPath, []byte(content), 0o644)
 }
 
-func applyMemoryUpdate(workDir string, upd contracts.MemoryUpdate) error {
+func applyMemoryUpdate(workDir, runID string, upd contracts.MemoryUpdate) error {
 	fullPath := filepath.Join(workDir, filepath.FromSlash(upd.File))
 	existingBytes, err := os.ReadFile(fullPath)
 	if err != nil && !os.IsNotExist(err) {
@@ -188,6 +188,9 @@ func applyMemoryUpdate(workDir string, upd contracts.MemoryUpdate) error {
 	newContent := strings.TrimSpace(upd.Content)
 	if newContent == "" {
 		return nil
+	}
+	if strings.TrimSpace(runID) != "" && !strings.Contains(newContent, "<!-- source:") {
+		newContent = newContent + "\n<!-- source: " + strings.TrimSpace(runID) + " -->"
 	}
 
 	var updated string

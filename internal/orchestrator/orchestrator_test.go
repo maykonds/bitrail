@@ -628,6 +628,7 @@ func TestFSMBudgetGuardTriggersSingleCompactionPass(t *testing.T) {
 	}
 
 	eng, _, _, _ := setupTestEnv(t, runner, &fakeCheckRunner{})
+	eng.deps.Config.Guardrails.ConsolidateMode = "always_llm"
 	sess, err := eng.Start(context.Background(), StartOptions{Prompt: "@demo budget guard"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -753,6 +754,7 @@ func TestFSMResumeAfterExecuteTimeoutReusesWorktreeAndArtifacts(t *testing.T) {
 	}
 
 	eng, st, _, _ := setupTestEnv(t, runner, &fakeCheckRunner{})
+	eng.deps.Config.Guardrails.ConsolidateMode = "always_llm"
 	sess1, err := eng.Start(context.Background(), StartOptions{Prompt: "@demo resume after timeout"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)

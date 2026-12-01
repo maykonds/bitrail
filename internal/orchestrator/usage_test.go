@@ -36,6 +36,7 @@ func TestFSMRecordsUsagePerPhase(t *testing.T) {
 	}
 
 	eng, st, _, _ := setupTestEnv(t, runner, &fakeCheckRunner{})
+	eng.deps.Config.Guardrails.ConsolidateMode = "always_llm"
 	sess, err := eng.Start(context.Background(), StartOptions{Prompt: "@demo usage"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)

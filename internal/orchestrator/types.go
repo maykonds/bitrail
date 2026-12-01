@@ -273,6 +273,8 @@ type Dependencies struct {
 type StartOptions struct {
 	Prompt        string
 	AgentOverride string
+	// Profile selects the execution profile: "inspect", "fast", "standard" (default), or "strict".
+	Profile string
 }
 
 // ResumeOptions configures resuming an existing non-DONE run from its last persisted artifacts.

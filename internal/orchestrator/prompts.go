@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"koda/internal/contracts"
+	"koda/internal/preflight"
 )
 
 func buildDiscoveryPrompt(skillsMD, runID, contextMD string) string {
@@ -23,7 +24,11 @@ func buildSpecPrompt(skillsMD, runID, contextMD, discoveryMD string, questions *
 	var b strings.Builder
 	b.WriteString(skillsMD)
 	fmt.Fprintf(&b, "\n\n---\n\n# RUN ID: `%s`\n\n# 01-context.md\n\n", runID)
-	b.WriteString(contextMD)
+	if strings.TrimSpace(discoveryMD) != "" {
+		b.WriteString(preflight.CompactContextForSpec(contextMD))
+	} else {
+		b.WriteString(contextMD)
+	}
 	b.WriteString("\n\n---\n\n# 02-discovery.md\n\n")
 	b.WriteString(discoveryMD)
 	if questions != nil {
@@ -194,7 +199,7 @@ func buildBlindCriticPrompt(criticSkills string, pass int, specMD, consolidatedD
 	b.WriteString(consolidatedDiff)
 	b.WriteString("\n```\n")
 	if gate1 != nil {
-		if gJSON, err := json.MarshalIndent(gate1, "", "  "); err == nil {
+		if gJSON, err := json.MarshalIndent(compactGate1ForPrompt(gate1), "", "  "); err == nil {
 			b.WriteString("\n---\n\n# 06-gate1.json\n```json\n")
 			b.Write(gJSON)
 			b.WriteString("\n```\n")
@@ -227,7 +232,7 @@ func buildConsolidatePrompt(
 	b.WriteString(consolidatedDiff)
 	b.WriteString("\n```\n")
 	if gate1 != nil {
-		if gJSON, err := json.MarshalIndent(gate1, "", "  "); err == nil {
+		if gJSON, err := json.MarshalIndent(compactGate1ForPrompt(gate1), "", "  "); err == nil {
 			b.WriteString("\n# 06-gate1.json\n```json\n")
 			b.Write(gJSON)
 			b.WriteString("\n```\n")
@@ -251,6 +256,25 @@ func buildConsolidatePrompt(
 	}
 	b.WriteString("\nReturn ONLY the Contract E JSON (08-consolidation.json) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n")
 	return b.String()
+}
+
+// compactGate1ForPrompt returns a shallow copy of g with verbose OutputTail stripped from
+// passing checks (exit_code == 0), preserving full output only for failing checks.
+func compactGate1ForPrompt(g *contracts.Gate1Report) *contracts.Gate1Report {
+	if g == nil {
+		return nil
+	}
+	cp := *g
+	if len(g.ProjectChecks) > 0 {
+		cp.ProjectChecks = make([]contracts.ProjectCheck, len(g.ProjectChecks))
+		for i, c := range g.ProjectChecks {
+			if c.ExitCode == 0 {
+				c.OutputTail = ""
+			}
+			cp.ProjectChecks[i] = c
+		}
+	}
+	return &cp
 }
 
 // buildCompactionPrompt batches every over-budget memory file of every project in ONE prompt.

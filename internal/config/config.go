@@ -18,13 +18,23 @@ import (
 
 // Config represents ~/.koda/config.yaml.
 type Config struct {
-	SchemaVersion int                    `yaml:"schema_version"`
-	ActiveAgent   string                 `yaml:"active_agent"`
-	PhaseRouting  map[string]string      `yaml:"phase_routing"`
-	Guardrails    GuardrailsConfig       `yaml:"guardrails"`
-	MemoryBudgets MemoryBudgetsConfig    `yaml:"memory_budgets"`
-	Delivery      DeliveryConfig         `yaml:"delivery"`
-	Agents        map[string]AgentConfig `yaml:"agents"`
+	SchemaVersion  int                         `yaml:"schema_version"`
+	ActiveAgent    string                      `yaml:"active_agent"`
+	PhaseRouting   map[string]string           `yaml:"phase_routing"`
+	PhaseOverrides map[string]PhaseRouteConfig `yaml:"phase_overrides,omitempty"`
+	Guardrails     GuardrailsConfig            `yaml:"guardrails"`
+	MemoryBudgets  MemoryBudgetsConfig         `yaml:"memory_budgets"`
+	Delivery       DeliveryConfig              `yaml:"delivery"`
+	Agents         map[string]AgentConfig      `yaml:"agents"`
+}
+
+// PhaseRouteConfig optionally overrides provider, model, reasoning effort, or timeout for
+// a specific FSM phase (e.g. discovery, spec, execute, critic, consolidate, inspect).
+type PhaseRouteConfig struct {
+	Provider       string `yaml:"provider,omitempty"`
+	Model          string `yaml:"model,omitempty"`
+	Effort         string `yaml:"effort,omitempty"` // low | medium | high | xhigh | max
+	TimeoutSeconds int    `yaml:"timeout_seconds,omitempty"`
 }
 
 // GuardrailsConfig defines execution safety limits and timeouts.
@@ -48,6 +58,59 @@ type GuardrailsConfig struct {
 	// MaxConcurrentRuns bounds how many demands run at the same time in the TUI; extra
 	// demands are queued (<= 0 = DefaultMaxConcurrentRuns; capped at MaxConcurrentRunsCap).
 	MaxConcurrentRuns int `yaml:"max_concurrent_runs,omitempty"`
+	// FastMaxChangedFiles caps how many non-exempt files a FAST-profile run may modify
+	// before being automatically promoted to STANDARD (Blind Critic). <= 0 means default 5.
+	FastMaxChangedFiles int `yaml:"fast_max_changed_files,omitempty"`
+	// ConsolidateMode controls when Phase 7 invokes an LLM:
+	// "auto" (deterministic Go when no architectural triggers), "deterministic" (always Go),
+	// or "always_llm" (legacy default when unset).
+	ConsolidateMode string `yaml:"consolidate_mode,omitempty"`
+	// ExecutionBudgets bounds prompt size, CLI invocation count, and observable USD cost per run.
+	ExecutionBudgets ExecutionBudgetsConfig `yaml:"execution_budgets,omitempty"`
+	// UseNativeJSONSchema passes --json-schema / --output-schema on CLIs that support it
+	// for JSON-only phases (Spec, Blind Critic, Consolidate), keeping deterministic Go
+	// parsing/validation and delimiter fallback intact.
+	UseNativeJSONSchema bool `yaml:"use_native_json_schema,omitempty"`
+}
+
+// ExecutionBudgetsConfig defines preventive and post-call execution limits per run (0 = unlimited).
+type ExecutionBudgetsConfig struct {
+	MaxPromptBytes    int     `yaml:"max_prompt_bytes,omitempty"`
+	MaxCLICallsPerRun int     `yaml:"max_cli_calls_per_run,omitempty"`
+	MaxCostUSDPerRun  float64 `yaml:"max_cost_usd_per_run,omitempty"`
+	// OnExceed selects FSM action when a limit is hit: "escalate" (default) or "abort".
+	OnExceed string `yaml:"on_exceed,omitempty"`
+}
+
+// EffectiveOnExceed returns "abort" or "escalate" (default).
+func (e ExecutionBudgetsConfig) EffectiveOnExceed() string {
+	if strings.EqualFold(strings.TrimSpace(e.OnExceed), "abort") {
+		return "abort"
+	}
+	return "escalate"
+}
+
+// EffectiveConsolidateMode returns "auto", "deterministic", or "always_llm" (default when unset).
+func (g GuardrailsConfig) EffectiveConsolidateMode() string {
+	switch strings.ToLower(strings.TrimSpace(g.ConsolidateMode)) {
+	case "auto":
+		return "auto"
+	case "deterministic":
+		return "deterministic"
+	default:
+		return "always_llm"
+	}
+}
+
+// DefaultFastMaxChangedFiles is the default changed-file threshold for FAST profile promotion.
+const DefaultFastMaxChangedFiles = 5
+
+// EffectiveFastMaxChangedFiles returns the FAST changed-file threshold with default applied.
+func (g GuardrailsConfig) EffectiveFastMaxChangedFiles() int {
+	if g.FastMaxChangedFiles <= 0 {
+		return DefaultFastMaxChangedFiles
+	}
+	return g.FastMaxChangedFiles
 }
 
 // DefaultMaxConcurrentRuns / MaxConcurrentRunsCap bound simultaneous demands (M10).
@@ -270,6 +333,34 @@ type ProjectConfig struct {
 	// AllowedCommands lists extra shell command prefixes the Executor may run without
 	// approval (on top of the Gate 1 verification commands), e.g. "php -l", "git diff --stat".
 	AllowedCommands []string `yaml:"allowed_commands,omitempty"`
+	// HighRiskGlobs lists repo-relative globs that automatically promote FAST runs to
+	// STANDARD (requiring Blind Critic review) when modified.
+	HighRiskGlobs []string `yaml:"high_risk_globs,omitempty"`
+}
+
+// DefaultHighRiskGlobs are sensitive path patterns that always promote FAST runs to Blind Critic.
+var DefaultHighRiskGlobs = []string{
+	"**/auth/**",
+	"**/security/**",
+	"**/payment/**",
+	"**/payments/**",
+	"**/migrations/**",
+	".github/workflows/**",
+	"go.mod",
+	"pubspec.yaml",
+	"composer.json",
+}
+
+// EffectiveHighRiskGlobs returns DefaultHighRiskGlobs plus any project-specific HighRiskGlobs.
+func (p ProjectConfig) EffectiveHighRiskGlobs() []string {
+	out := make([]string, 0, len(DefaultHighRiskGlobs)+len(p.HighRiskGlobs))
+	out = append(out, DefaultHighRiskGlobs...)
+	for _, g := range p.HighRiskGlobs {
+		if g = strings.TrimSpace(g); g != "" {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // EffectivePRProvider returns the project's pr_provider, else the global one, else "gh".
@@ -417,6 +508,21 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("phase_routing.%s must be 'orchestrator' or 'executor', got %q", phase, role)
 		}
 	}
+	for phase, ov := range c.PhaseOverrides {
+		if p := strings.TrimSpace(ov.Provider); p != "" {
+			if _, ok := c.Agents[p]; !ok {
+				return fmt.Errorf("phase_overrides.%s.provider %q is not defined in agents", phase, p)
+			}
+		}
+		switch strings.ToLower(strings.TrimSpace(ov.Effort)) {
+		case "", "low", "medium", "high", "xhigh", "max":
+		default:
+			return fmt.Errorf("phase_overrides.%s.effort invalid: %q (expected low, medium, high, xhigh, or max)", phase, ov.Effort)
+		}
+		if ov.TimeoutSeconds < 0 {
+			return fmt.Errorf("phase_overrides.%s.timeout_seconds must be >= 0, got %d", phase, ov.TimeoutSeconds)
+		}
+	}
 
 	if c.Guardrails.MaxFixPasses < 0 || c.Guardrails.MaxFixPasses > 1 {
 		return fmt.Errorf("guardrails.max_fix_passes must be 0 or 1, got %d", c.Guardrails.MaxFixPasses)
@@ -435,6 +541,26 @@ func (c *Config) Validate() error {
 	}
 	if c.Guardrails.CheckTimeoutSeconds > MaxCheckTimeoutSeconds {
 		return fmt.Errorf("guardrails.check_timeout_seconds must be <= %d, got %d", MaxCheckTimeoutSeconds, c.Guardrails.CheckTimeoutSeconds)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Guardrails.ConsolidateMode)) {
+	case "", "auto", "always_llm", "deterministic":
+	default:
+		return fmt.Errorf("guardrails.consolidate_mode invalid: %q (expected auto, always_llm, or deterministic)", c.Guardrails.ConsolidateMode)
+	}
+	eb := c.Guardrails.ExecutionBudgets
+	if eb.MaxPromptBytes < 0 {
+		return fmt.Errorf("guardrails.execution_budgets.max_prompt_bytes must be >= 0, got %d", eb.MaxPromptBytes)
+	}
+	if eb.MaxCLICallsPerRun < 0 {
+		return fmt.Errorf("guardrails.execution_budgets.max_cli_calls_per_run must be >= 0, got %d", eb.MaxCLICallsPerRun)
+	}
+	if eb.MaxCostUSDPerRun < 0 {
+		return fmt.Errorf("guardrails.execution_budgets.max_cost_usd_per_run must be >= 0, got %v", eb.MaxCostUSDPerRun)
+	}
+	switch strings.ToLower(strings.TrimSpace(eb.OnExceed)) {
+	case "", "escalate", "abort":
+	default:
+		return fmt.Errorf("guardrails.execution_budgets.on_exceed invalid: %q (expected escalate or abort)", eb.OnExceed)
 	}
 
 	if c.MemoryBudgets.AgentsMDMaxLines <= 0 || c.MemoryBudgets.AgentsMDMaxLines > 80 {
