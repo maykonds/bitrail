@@ -78,7 +78,7 @@ Usage:
   koda preflight [--home <dir>] "<prompt with @project>"
       Run deterministic pre-flight (0 tokens) and write 01-context.md into ~/.koda/runs/<run_id>/.
 
-  koda run [--home <dir>] [--agent <name>] [--profile inspect|fast|standard|strict] [--auto-approve] [--strategy <strategy>] "<prompt with @project>"
+  koda run [--home <dir>] [--agent <name>] [--profile inspect|fast|standard|strict] [--intent-mode direct|compile|deep] [--auto-approve] [--strategy <strategy>] "<prompt with @project>"
       Run the full headless FSM (Phases 1-8): Pre-flight -> Discovery -> Spec -> Execute -> Dual Gate -> Consolidate -> Delivery.
 
   koda resume [--home <dir>] [--agent <name>] [--auto-approve] [--strategy <strategy>] [--instructions <text>] <run_id>
@@ -234,6 +234,7 @@ func runHeadless(args []string) error {
 	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
 	agentFlag := fs.String("agent", "", "override active_agent from config.yaml")
 	profileFlag := fs.String("profile", "", "execution profile: inspect, fast, standard (default), or strict")
+	intentModeFlag := fs.String("intent-mode", "", "intent preparation mode: direct (default, 0 tokens), compile, or deep")
 	autoApprove := fs.Bool("auto-approve", false, "automatically accept defaults/approvals at human checkpoints")
 	strategyFlag := fs.String("strategy", "", "delivery strategy override (commit_push_pr, commit_push, commit_only, discard)")
 	if err := fs.Parse(args); err != nil {
@@ -292,17 +293,22 @@ func runHeadless(args []string) error {
 	if err != nil {
 		return err
 	}
+	intentMode, err := store.NormalizeIntentMode(*intentModeFlag)
+	if err != nil {
+		return err
+	}
 
 	sess, err := engine.Start(ctx, orchestrator.StartOptions{
 		Prompt:        prompt,
 		AgentOverride: agentName,
 		Profile:       profile,
+		IntentMode:    intentMode,
 	})
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf("KODA Run started: %s (agent=%s, profile=%s)\n", sess.RunID(), agentName, profile)
+	fmt.Printf("KODA Run started: %s (agent=%s, profile=%s, intent=%s)\n", sess.RunID(), agentName, profile, intentMode)
 	return driveHeadlessSession(sess, st, cfg, *autoApprove, *strategyFlag)
 }
 

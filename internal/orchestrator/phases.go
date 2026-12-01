@@ -30,6 +30,7 @@ func endWith(state store.RunState, err error) *runEnd {
 // resumePoint holds every valid artifact found on disk for a resumed run. It is computed
 // exactly once (resolveResumePoint); each phase decides from it whether to skip.
 type resumePoint struct {
+	intent    *contracts.IntentIR
 	contextMD string
 	projects  []string
 
@@ -54,6 +55,9 @@ type runState struct {
 	resume   *resumePoint // nil for fresh runs
 
 	profile          string
+	intentMode       string
+	intent           *contracts.IntentIR
+	policy           EffectivePolicy
 	promotedFromFast bool
 	changedByProj    map[string][]gitops.ChangedFile
 
@@ -97,24 +101,37 @@ func (s *RunSession) runLoop() {
 		s.finish(store.StateError, nil, err)
 		return
 	}
+	intentMode, err := store.NormalizeIntentMode(s.meta.IntentMode)
+	if err != nil {
+		s.finish(store.StateError, nil, err)
+		return
+	}
 	rs := &runState{
-		composer: skills.New(s.engine.deps.SkillsDir),
-		profile:  profile,
+		composer:   skills.New(s.engine.deps.SkillsDir),
+		profile:    profile,
+		intentMode: intentMode,
 	}
 	if s.resuming {
 		rs.resume = s.resolveResumePoint()
 	}
 
+	// Stage 1: deterministic Preflight (0 tokens) + Intent Normalization / Policy Resolution.
+	for _, prep := range []func(*runState) *runEnd{s.runPreflight, s.runIntentNormalization} {
+		if end := prep(rs); end != nil {
+			s.finish(end.state, end.delivery, end.err)
+			return
+		}
+	}
+
+	// Stage 2: dispatch remaining phases according to the effective policy resolved in Go.
 	var phases []func(*runState) *runEnd
 	switch rs.profile {
 	case store.ProfileInspect:
 		phases = []func(*runState) *runEnd{
-			s.runPreflight,
 			s.runInspect,
 		}
 	case store.ProfileFast:
 		phases = []func(*runState) *runEnd{
-			s.runPreflight,
 			s.runFastSpec,
 			s.runExecuteAndGates,
 			s.runConsolidate,
@@ -122,7 +139,6 @@ func (s *RunSession) runLoop() {
 		}
 	default:
 		phases = []func(*runState) *runEnd{
-			s.runPreflight,
 			s.runDiscovery,
 			s.awaitAnswers,
 			s.runSpecLoop,
@@ -138,6 +154,81 @@ func (s *RunSession) runLoop() {
 		}
 	}
 	s.finish(store.StateError, nil, fmt.Errorf("internal: FSM ended without a terminal state"))
+}
+
+// runIntentNormalization produces 00-intent.json (deterministic DIRECT with 0 tokens by default,
+// or semantic COMPILE/DEEP when requested) and resolves 00-policy.json deterministically in Go.
+func (s *RunSession) runIntentNormalization(rs *runState) *runEnd {
+	st := s.engine.deps.Store
+	if rs.resume != nil && rs.resume.intent != nil {
+		rs.intent = rs.resume.intent
+		s.emit(Event{Type: EventLog, Phase: "intent", Message: "Resuming: reusing existing 00-intent.json"})
+	}
+
+	if rs.intent == nil {
+		if rs.intentMode == contracts.IntentModeDirect {
+			rs.intent = NormalizeIntentDirect(s.meta.Prompt, rs.projects, s.meta.Profile)
+		} else {
+			skillMD := readEmbeddedIntentSkill()
+			if composed, err := rs.composer.ComposeExplicit("intent/intent-compiler.md"); err == nil && len(composed.Entries) > 0 {
+				skillMD = composed.Render()
+			}
+			intentPrompt := buildIntentIRPrompt(skillMD, rs.intentMode, s.meta.Prompt, rs.contextMD)
+			if end := s.checkPreInvocationBudget("intent", len(intentPrompt)); end != nil {
+				return end
+			}
+			rt := s.resolvePhaseRoute("intent", agents.RoleOrchestrator)
+			ir, irRes, err := agents.RunJSON(
+				s.ctx,
+				rt.runner,
+				agents.Request{
+					Prompt:        intentPrompt,
+					Role:          rt.role,
+					Mode:          agents.ModeReadOnly,
+					ModelOverride: rt.modelOverride,
+					Effort:        rt.effort,
+					Ephemeral:     true,
+					JSONSchema:    s.nativeSchema(contracts.IntentIRJSONSchema),
+					WorkDir:       firstValue(rs.projectPaths),
+					AddDirs:       mapValuesSorted(rs.projectPaths),
+					Timeout:       rt.timeout,
+					MaxBudgetUSD:  s.remainingCostBudgetUSD(),
+				},
+				func(x *contracts.IntentIR) error { return x.Validate() },
+				agents.JSONRunOptions{
+					MaxRepairRetries: s.engine.deps.Config.Guardrails.MaxJSONRepairRetries,
+					OnEvent:          s.streamForwarder("intent", ""),
+				},
+			)
+			s.recordUsageRouted("intent", "", rt, irRes)
+			if err != nil {
+				return endWith(s.errorOrCancelledState(err), fmt.Errorf("intent compilation: %w", err))
+			}
+			// Hard invariant: Preserve Intent — OriginalRequest is never alterable by the LLM.
+			ir.OriginalRequest = strings.TrimSpace(s.meta.Prompt)
+			ir.CompilationMode = rs.intentMode
+			rs.intent = ir
+		}
+
+		if err := st.WriteJSONArtifact(s.runID, "00-intent.json", rs.intent); err != nil {
+			return endWith(store.StateError, fmt.Errorf("write 00-intent.json: %w", err))
+		}
+		s.emit(Event{Type: EventArtifactWritten, Phase: "intent", Artifact: "00-intent.json"})
+	}
+
+	rs.policy = ResolveEffectivePolicy(s.meta.Profile, rs.intent, rs.projects)
+	rs.profile = rs.policy.EffectiveProfile
+	if rs.policy.Promoted {
+		s.emit(Event{Type: EventLog, Phase: "intent", Message: "Policy Engine: " + rs.policy.PromotionReason})
+	}
+	if rs.policy.DowngradeBlocked {
+		s.emit(Event{Type: EventLog, Phase: "intent", Message: "Policy Engine: " + rs.policy.DowngradeReason})
+	}
+	if err := st.WriteJSONArtifact(s.runID, "00-policy.json", rs.policy); err != nil {
+		return endWith(store.StateError, fmt.Errorf("write 00-policy.json: %w", err))
+	}
+	s.emit(Event{Type: EventArtifactWritten, Phase: "intent", Artifact: "00-policy.json"})
+	return nil
 }
 
 // runInspect — INSPECT profile: single-shot read-only query/audit -> 02-report.md -> DONE.
@@ -215,6 +306,12 @@ func (s *RunSession) resolveResumePoint() *resumePoint {
 	st := s.engine.deps.Store
 	rp := &resumePoint{}
 
+	if raw, err := st.ReadArtifact(s.runID, "00-intent.json"); err == nil {
+		var ir contracts.IntentIR
+		if json.Unmarshal(raw, &ir) == nil && ir.Validate() == nil {
+			rp.intent = &ir
+		}
+	}
 	if raw, err := st.ReadArtifact(s.runID, "01-context.md"); err == nil && strings.TrimSpace(string(raw)) != "" {
 		rp.contextMD = string(raw)
 		rp.projects = append([]string(nil), s.meta.Projects...)
@@ -333,7 +430,11 @@ func (s *RunSession) runDiscovery(rs *runState) *runEnd {
 		return endWith(store.StateError, fmt.Errorf("compose discovery skills: %w", err))
 	}
 
-	discPrompt := buildDiscoveryPrompt(discSkills.Render(), s.runID, rs.contextMD)
+	var discIntent string
+	if rs.intent != nil && rs.intent.CompilationMode != contracts.IntentModeDirect {
+		discIntent = rs.intent.ProjectForDiscovery()
+	}
+	discPrompt := buildDiscoveryPrompt(discSkills.Render(), s.runID, rs.contextMD, discIntent)
 	if end := s.checkPreInvocationBudget("discovery", len(discPrompt)); end != nil {
 		return end
 	}
@@ -429,7 +530,11 @@ func (s *RunSession) runSpecLoop(rs *runState) *runEnd {
 				return endWith(store.StateError, fmt.Errorf("compose spec skills: %w", err))
 			}
 
-			specPrompt := buildSpecPrompt(specSkills.Render(), s.runID, rs.contextMD, rs.discoveryMD, rs.questions, rs.answers, humanSpecFeedback)
+			var specIntent string
+			if rs.intent != nil && rs.intent.CompilationMode != contracts.IntentModeDirect {
+				specIntent = rs.intent.ProjectForSpec()
+			}
+			specPrompt := buildSpecPrompt(specSkills.Render(), s.runID, rs.contextMD, specIntent, rs.discoveryMD, rs.questions, rs.answers, humanSpecFeedback)
 			if end := s.checkPreInvocationBudget("spec", len(specPrompt)); end != nil {
 				return end
 			}

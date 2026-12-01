@@ -45,6 +45,7 @@ type RunMeta struct {
 	State             RunState  `json:"state"`
 	Agent             string    `json:"agent,omitempty"`
 	Profile           string    `json:"profile,omitempty"`
+	IntentMode        string    `json:"intent_mode,omitempty"`
 	OrchestratorModel string    `json:"orchestrator_model,omitempty"`
 	ExecutorModel     string    `json:"executor_model,omitempty"`
 	Projects          []string  `json:"projects"`
@@ -75,6 +76,20 @@ func NormalizeProfile(raw string) (string, error) {
 		return p, nil
 	default:
 		return "", fmt.Errorf("invalid profile %q: expected inspect, fast, standard, or strict", raw)
+	}
+}
+
+// NormalizeIntentMode validates and normalizes an intent compilation mode ("" -> "direct").
+func NormalizeIntentMode(raw string) (string, error) {
+	m := strings.ToLower(strings.TrimSpace(raw))
+	if m == "" {
+		return "direct", nil
+	}
+	switch m {
+	case "direct", "compile", "deep":
+		return m, nil
+	default:
+		return "", fmt.Errorf("invalid intent_mode %q: expected direct, compile, or deep", raw)
 	}
 }
 

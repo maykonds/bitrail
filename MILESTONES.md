@@ -145,9 +145,9 @@
   - [x] Subcomando experimental isolado `koda intent` (1 chamada read-only, sem iniciar `koda run` nem alterar repositórios).
 - **Checkpoint (Etapa 1 → Etapa 2):** validar a skill em demandas reais com telemetria passiva (`koda stats` / `koda bench report`) antes de aprovar M21–M22.
 
-## M21–M22 — Intent Compiler Engine (`IntentIR` + Policy/FSM Integration — Etapa 2, Aguardando Checkpoint)
-- [ ] M21 — Formalizar contrato estruturado `IntentIR` (`DIRECT` | `COMPILE` | `DEEP`) após aprovação do Checkpoint empírico.
-- [ ] M22 — Integrar `IntentIR` ao Policy Engine, Context Compiler e FSM com normalização determinística padrão (`DIRECT`, 0 tokens).
+## M21–M22 — Intent Compiler Engine (`IntentIR` + Policy/FSM Integration — Etapa 2)
+- [x] M21 — Contrato estruturado `IntentIR` (`00-intent.json`), `IntentIRJSONSchema`, projeções focadas (`ProjectForDiscovery`, `ProjectForSpec`), `NormalizeIntentDirect` (0 tokens) e `ResolveEffectivePolicy` em Go (impede ampliação de permissões e downgrade inseguro).
+- [x] M22 — Integração na FSM (`runIntentNormalization`, `00-policy.json`, modos `direct` padrão 0-tokens / `compile` / `deep`, projeções em Discovery/Spec) e flag `--intent-mode` em `koda run`.
 
 ## DONE WHEN (MVP v0.1)
 - [x] `go vet ./...` e `go test -race ./...` retornam exit code 0 em todos os pacotes.

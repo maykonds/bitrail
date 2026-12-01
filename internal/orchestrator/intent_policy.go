@@ -1,0 +1,156 @@
+package orchestrator
+
+import (
+	"fmt"
+	"strings"
+
+	"koda/internal/contracts"
+	"koda/internal/store"
+	"koda/templates"
+)
+
+// EffectivePolicy is the deterministic authorization and execution policy computed by Go
+// from the human request, project rules, and advisory IntentIR.
+// An LLM recommendation in IntentIR can promote rigor upward, but can NEVER widen
+// read-only authorization or downgrade a stricter requested profile.
+type EffectivePolicy struct {
+	RequestedProfile   string `json:"requested_profile"`
+	RecommendedProfile string `json:"recommended_profile,omitempty"`
+	EffectiveProfile   string `json:"effective_profile"`
+	AuthorizedReadOnly bool   `json:"authorized_read_only"`
+	Promoted           bool   `json:"promoted,omitempty"`
+	PromotionReason    string `json:"promotion_reason,omitempty"`
+	DowngradeBlocked   bool   `json:"downgrade_blocked,omitempty"`
+	DowngradeReason    string `json:"downgrade_reason,omitempty"`
+}
+
+// NormalizeIntentDirect deterministically builds a DIRECT IntentIR (0 LLM tokens),
+// preserving OriginalRequest verbatim with user_reported provenance.
+func NormalizeIntentDirect(prompt string, projects []string, requestedProfile string) *contracts.IntentIR {
+	clean := strings.TrimSpace(prompt)
+	prof, err := store.NormalizeProfile(requestedProfile)
+	if err != nil {
+		prof = store.ProfileStandard
+	}
+	readOnly := prof == store.ProfileInspect
+	maxPhase := "deliver"
+	if readOnly {
+		maxPhase = "inspect"
+	}
+	return &contracts.IntentIR{
+		SchemaVersion:   1,
+		CompilationMode: contracts.IntentModeDirect,
+		OriginalRequest: clean,
+		Objective:       clean,
+		KnownFacts: []contracts.ProvenancedFact{
+			{Statement: clean, Provenance: contracts.ProvenanceUserReported},
+		},
+		RecommendedScope: contracts.ScopeRecommendation{
+			ReadOnly: readOnly,
+			MaxPhase: maxPhase,
+		},
+		RecommendedProfile: prof,
+	}
+}
+
+// ResolveEffectivePolicy deterministically reconciles the human-requested profile with
+// IntentIR recommendations and repository scope.
+func ResolveEffectivePolicy(requestedProfile string, ir *contracts.IntentIR, projects []string) EffectivePolicy {
+	explicitReq := strings.TrimSpace(requestedProfile) != ""
+	reqProf, err := store.NormalizeProfile(requestedProfile)
+	if err != nil {
+		reqProf = store.ProfileStandard
+	}
+
+	pol := EffectivePolicy{
+		RequestedProfile: reqProf,
+		EffectiveProfile: reqProf,
+	}
+
+	var recProf string
+	var recReadOnly bool
+	if ir != nil {
+		recProf = strings.ToLower(strings.TrimSpace(ir.RecommendedProfile))
+		recReadOnly = ir.RecommendedScope.ReadOnly || recProf == store.ProfileInspect
+		pol.RecommendedProfile = recProf
+	}
+
+	// Hard Invariant 1: read-only authorization requested by the human can NEVER be widened.
+	if reqProf == store.ProfileInspect {
+		pol.EffectiveProfile = store.ProfileInspect
+		pol.AuthorizedReadOnly = true
+		if recProf != "" && recProf != store.ProfileInspect {
+			pol.DowngradeBlocked = true
+			pol.DowngradeReason = fmt.Sprintf("read-only inspect profile cannot be widened to %q by IntentIR", recProf)
+		}
+		return pol
+	}
+
+	// If the human did not explicitly force a write profile and IntentIR recommends read-only,
+	// honor the safer read-only recommendation.
+	if !explicitReq && recReadOnly {
+		pol.EffectiveProfile = store.ProfileInspect
+		pol.AuthorizedReadOnly = true
+		return pol
+	}
+
+	// Multi-project FAST demands are always promoted to STANDARD.
+	if pol.EffectiveProfile == store.ProfileFast && len(projects) > 1 {
+		pol.EffectiveProfile = store.ProfileStandard
+		pol.Promoted = true
+		pol.PromotionReason = fmt.Sprintf("multi-project demand (%d projects) promoted from fast to standard", len(projects))
+	}
+
+	// Compare write profile strictness ranks: fast(1) < standard(2) < strict(3).
+	if recRank := writeProfileRank(recProf); recRank > 0 {
+		effRank := writeProfileRank(pol.EffectiveProfile)
+		switch {
+		case recRank > effRank:
+			prev := pol.EffectiveProfile
+			pol.EffectiveProfile = recProf
+			pol.Promoted = true
+			pol.PromotionReason = fmt.Sprintf("promoted from %s to %s per IntentIR risk recommendation", prev, recProf)
+		case recRank < effRank:
+			pol.DowngradeBlocked = true
+			pol.DowngradeReason = fmt.Sprintf("blocked downgrade from %s to %s", pol.EffectiveProfile, recProf)
+		}
+	}
+
+	return pol
+}
+
+func writeProfileRank(p string) int {
+	switch p {
+	case store.ProfileFast:
+		return 1
+	case store.ProfileStandard:
+		return 2
+	case store.ProfileStrict:
+		return 3
+	default:
+		return 0
+	}
+}
+
+func buildIntentIRPrompt(skillMD, mode, originalRequest, contextMD string) string {
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(skillMD))
+	fmt.Fprintf(&b, "\n\n---\n\n# COMPILATION MODE: `%s`\n", mode)
+	if mode == contracts.IntentModeDeep {
+		b.WriteString("Perform thorough analysis: decompose investigation fronts, map alternatives, risks, and verification criteria.\n")
+	}
+	b.WriteString("\n# ORIGINAL USER REQUEST\n\n")
+	b.WriteString(strings.TrimSpace(originalRequest))
+	b.WriteString("\n\n---\n\n# 01-context.md\n\n")
+	b.WriteString(strings.TrimSpace(contextMD))
+	fmt.Fprintf(&b, "\n\nReturn ONLY a valid IntentIR JSON object (schema_version=1, compilation_mode=%q, original_request preserved verbatim) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n", mode)
+	return b.String()
+}
+
+func readEmbeddedIntentSkill() string {
+	raw, err := templates.FS.ReadFile("skills/intent/intent-compiler.md")
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}

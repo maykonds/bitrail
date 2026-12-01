@@ -11,18 +11,26 @@ import (
 	"koda/internal/preflight"
 )
 
-func buildDiscoveryPrompt(skillsMD, runID, contextMD string) string {
+func buildDiscoveryPrompt(skillsMD, runID, contextMD, intentProjection string) string {
 	var b strings.Builder
 	b.WriteString(skillsMD)
+	if strings.TrimSpace(intentProjection) != "" {
+		b.WriteString("\n\n---\n\n")
+		b.WriteString(strings.TrimSpace(intentProjection))
+	}
 	fmt.Fprintf(&b, "\n\n---\n\n# RUN ID: `%s`\n\n# 01-context.md\n\n", runID)
 	b.WriteString(contextMD)
 	fmt.Fprintf(&b, "\n\nRespond with concise technical discovery notes in Markdown followed by the Contract B JSON (with \"run_id\": %q) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n", runID)
 	return b.String()
 }
 
-func buildSpecPrompt(skillsMD, runID, contextMD, discoveryMD string, questions *contracts.QuestionsReport, answers *contracts.AnswersReport, feedback string) string {
+func buildSpecPrompt(skillsMD, runID, contextMD, intentProjection, discoveryMD string, questions *contracts.QuestionsReport, answers *contracts.AnswersReport, feedback string) string {
 	var b strings.Builder
 	b.WriteString(skillsMD)
+	if strings.TrimSpace(intentProjection) != "" {
+		b.WriteString("\n\n---\n\n")
+		b.WriteString(strings.TrimSpace(intentProjection))
+	}
 	fmt.Fprintf(&b, "\n\n---\n\n# RUN ID: `%s`\n\n# 01-context.md\n\n", runID)
 	if strings.TrimSpace(discoveryMD) != "" {
 		b.WriteString(preflight.CompactContextForSpec(contextMD))

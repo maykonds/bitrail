@@ -275,6 +275,8 @@ type StartOptions struct {
 	AgentOverride string
 	// Profile selects the execution profile: "inspect", "fast", "standard" (default), or "strict".
 	Profile string
+	// IntentMode selects intent preparation: "direct" (default, 0 tokens), "compile", or "deep".
+	IntentMode string
 }
 
 // ResumeOptions configures resuming an existing non-DONE run from its last persisted artifacts.

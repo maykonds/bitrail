@@ -168,6 +168,10 @@ func (e *Engine) Start(parentCtx context.Context, opts StartOptions) (*RunSessio
 	if err != nil {
 		return nil, err
 	}
+	intentMode, err := store.NormalizeIntentMode(opts.IntentMode)
+	if err != nil {
+		return nil, err
+	}
 
 	meta, err := e.deps.Store.CreateRun(
 		prompt,
@@ -179,10 +183,18 @@ func (e *Engine) Start(parentCtx context.Context, opts StartOptions) (*RunSessio
 	if err != nil {
 		return nil, fmt.Errorf("create run: %w", err)
 	}
+	metaDirty := false
 	if profile != store.ProfileStandard {
 		meta.Profile = profile
+		metaDirty = true
+	}
+	if intentMode != contracts.IntentModeDirect {
+		meta.IntentMode = intentMode
+		metaDirty = true
+	}
+	if metaDirty {
 		if err := e.deps.Store.SaveMeta(meta); err != nil {
-			return nil, fmt.Errorf("save run profile: %w", err)
+			return nil, fmt.Errorf("save run profile/intent_mode: %w", err)
 		}
 	}
 
