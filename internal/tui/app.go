@@ -306,7 +306,7 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if a.newModal.Open {
 		res, cmd := a.newModal.Update(msg)
 		if res != nil {
-			startCmd := a.startDemand(res.Prompt, res.AgentOverride)
+			startCmd := a.startDemandWithProfile(res.Prompt, res.AgentOverride, res.Profile)
 			return a, tea.Batch(cmd, startCmd)
 		}
 		return a, cmd
@@ -523,21 +523,31 @@ func submitAsync(submit func() error) tea.Cmd {
 	}
 }
 
-// startDemand starts a new demand now, or queues it when max_concurrent_runs is reached.
+// startDemand starts a new demand now (default profile), or queues it when max_concurrent_runs is reached.
 func (a *App) startDemand(prompt, agentOverride string) tea.Cmd {
+	return a.startDemandWithProfile(prompt, agentOverride, "")
+}
+
+// startDemandWithProfile starts a new demand with an explicit execution profile, or queues it.
+func (a *App) startDemandWithProfile(prompt, agentOverride, profile string) tea.Cmd {
 	if !a.canStartSession() {
 		return nil
 	}
 	if a.atCapacity() {
-		a.enqueue(queuedDemand{prompt: prompt, agentOverride: agentOverride})
+		a.enqueue(queuedDemand{prompt: prompt, agentOverride: agentOverride, profile: profile})
 		return nil
 	}
-	return a.launchDemand(prompt, agentOverride, true)
+	return a.launchDemandWithProfile(prompt, agentOverride, profile, true)
 }
 
-// launchDemand creates and binds a new run. focus selects it and shows its logs (user
-// action); queued demands start in the background without stealing the selection.
+// launchDemand creates and binds a new run with the default profile.
 func (a *App) launchDemand(prompt, agentOverride string, focus bool) tea.Cmd {
+	return a.launchDemandWithProfile(prompt, agentOverride, "", focus)
+}
+
+// launchDemandWithProfile creates and binds a new run. focus selects it and shows its logs (user
+// action); queued demands start in the background without stealing the selection.
+func (a *App) launchDemandWithProfile(prompt, agentOverride, profile string, focus bool) tea.Cmd {
 	agentName := strings.TrimSpace(agentOverride)
 	if agentName == "" {
 		agentName = a.opts.Config.ActiveAgent
@@ -549,14 +559,19 @@ func (a *App) launchDemand(prompt, agentOverride string, focus bool) tea.Cmd {
 	sess, err := engine.Start(context.Background(), orchestrator.StartOptions{
 		Prompt:        prompt,
 		AgentOverride: agentName,
+		Profile:       profile,
 	})
 	if err != nil {
 		a.setStatus(fmt.Sprintf("Erro ao iniciar demanda: %v", err), true)
 		return nil
 	}
+	profTag := strings.TrimSpace(profile)
+	if profTag == "" {
+		profTag = store.ProfileStandard
+	}
 	return a.bindSession(sess, agentName, store.StatePreflight,
-		fmt.Sprintf("[KODA] Run %s iniciada (agent=%s)", sess.RunID(), agentName),
-		fmt.Sprintf("Demanda %s iniciada (%s)...", sess.RunID(), agentName), focus)
+		fmt.Sprintf("[KODA] Run %s iniciada (agent=%s, profile=%s)", sess.RunID(), agentName, profTag),
+		fmt.Sprintf("Demanda %s iniciada (%s/%s)...", sess.RunID(), agentName, profTag), focus)
 }
 
 func (a *App) resumeSelectedDemand() tea.Cmd {

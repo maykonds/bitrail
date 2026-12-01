@@ -47,6 +47,10 @@ func run(args []string) error {
 		return runResume(args[1:])
 	case "init-repo":
 		return runInitRepo(args[1:])
+	case "stats":
+		return runStats(args[1:])
+	case "bench":
+		return runBench(args[1:])
 	case "-h", "--help", "help":
 		printUsage()
 		return nil
@@ -54,7 +58,7 @@ func run(args []string) error {
 		if strings.HasPrefix(args[0], "-") {
 			return runTUI(args)
 		}
-		return fmt.Errorf("unknown subcommand %q (available: tui, init, preflight, run, resume, init-repo)", args[0])
+		return fmt.Errorf("unknown subcommand %q (available: tui, init, preflight, run, resume, init-repo, stats, bench)", args[0])
 	}
 }
 
@@ -72,14 +76,20 @@ Usage:
   koda preflight [--home <dir>] "<prompt with @project>"
       Run deterministic pre-flight (0 tokens) and write 01-context.md into ~/.koda/runs/<run_id>/.
 
-  koda run [--home <dir>] [--agent <name>] [--auto-approve] [--strategy <strategy>] "<prompt with @project>"
+  koda run [--home <dir>] [--agent <name>] [--profile inspect|fast|standard|strict] [--auto-approve] [--strategy <strategy>] "<prompt with @project>"
       Run the full headless FSM (Phases 1-8): Pre-flight -> Discovery -> Spec -> Execute -> Dual Gate -> Consolidate -> Delivery.
 
   koda resume [--home <dir>] [--agent <name>] [--auto-approve] [--strategy <strategy>] [--instructions <text>] <run_id>
       Resume an interrupted, failed, cancelled, or escalated run from its last saved artifacts and worktree.
 
   koda init-repo [--home <dir>] [--agent <name>] [--force] <project>
-      Analyze an existing registered project in read-only mode and generate AGENTS.md + .koda/ baseline.`)
+      Analyze an existing registered project in read-only mode and generate AGENTS.md + .koda/ baseline.
+
+  koda stats [--home <dir>] [run_id]
+      Print offline telemetry summary (0 tokens) from usage-ledger.jsonl / meta.json, separating fresh vs cache tokens and grouping by provider.
+
+  koda bench report [--home <dir>] [--json]
+      Compute passive empirical benchmark metrics (0 tokens) over persisted runs, grouped by provider.`)
 }
 
 func runTUI(args []string) error {
@@ -218,6 +228,7 @@ func runHeadless(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
 	agentFlag := fs.String("agent", "", "override active_agent from config.yaml")
+	profileFlag := fs.String("profile", "", "execution profile: inspect, fast, standard (default), or strict")
 	autoApprove := fs.Bool("auto-approve", false, "automatically accept defaults/approvals at human checkpoints")
 	strategyFlag := fs.String("strategy", "", "delivery strategy override (commit_push_pr, commit_push, commit_only, discard)")
 	if err := fs.Parse(args); err != nil {
@@ -272,15 +283,21 @@ func runHeadless(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	profile, err := store.NormalizeProfile(*profileFlag)
+	if err != nil {
+		return err
+	}
+
 	sess, err := engine.Start(ctx, orchestrator.StartOptions{
 		Prompt:        prompt,
 		AgentOverride: agentName,
+		Profile:       profile,
 	})
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf("KODA Run started: %s (agent=%s)\n", sess.RunID(), agentName)
+	fmt.Printf("KODA Run started: %s (agent=%s, profile=%s)\n", sess.RunID(), agentName, profile)
 	return driveHeadlessSession(sess, st, cfg, *autoApprove, *strategyFlag)
 }
 

@@ -1076,7 +1076,12 @@ func (p *RightPane) renderSummaryContent(wrapW int) string {
 	ctxLines = append(ctxLines, renderWrappedLinesOnBG(meta.Prompt, cardInnerW, ColorText, bg, true))
 	ctxLines = append(ctxLines, StyleOnBG(ColorCard, bg, false).Width(cardInnerW).Render(""))
 
+	profile := strings.TrimSpace(meta.Profile)
+	if profile == "" {
+		profile = store.ProfileStandard
+	}
 	metaRow1 := StyleOnBG(ColorMuted, bg, false).Render("Estado: ") + t.StateBadge(meta.State) +
+		StyleOnBG(ColorMuted, bg, false).Render("   Perfil: ") + StyleOnBG(ColorSubtext, bg, true).Render(profile) +
 		StyleOnBG(ColorMuted, bg, false).Render("   Repos: ") + StyleOnBG(ColorAccent, bg, true).Render(formatProjectTags(meta.Projects))
 	ctxLines = append(ctxLines, alignOnBG(metaRow1, "", cardInnerW, bg))
 
@@ -1800,14 +1805,17 @@ func bgSequence(bg lipgloss.Color) string {
 	return seq
 }
 
-// FormatUsageLine renders the run token/cost total for the summary card ("" when unknown).
+// FormatUsageLine renders the run token/cost total for the summary card ("" when unknown),
+// explicitly separating fresh tokens (input + output + cache creation) from cache reads.
 func FormatUsageLine(u store.PhaseUsage) string {
 	if u.Calls == 0 && u.TotalTokens() == 0 && u.CostUSD == 0 {
 		return ""
 	}
-	line := fmt.Sprintf("Custo:  %s tokens", formatTokenCount(u.TotalTokens()))
+	var line string
 	if cached := u.CacheReadInputTokens; cached > 0 {
-		line += fmt.Sprintf(" (cache %s)", formatTokenCount(cached))
+		line = fmt.Sprintf("Custo:  %s novos + %s cache", formatTokenCount(u.FreshTokens()), formatTokenCount(cached))
+	} else {
+		line = fmt.Sprintf("Custo:  %s tokens", formatTokenCount(u.FreshTokens()))
 	}
 	if u.CostUSD > 0 {
 		line += fmt.Sprintf(" · $%.4f", u.CostUSD)

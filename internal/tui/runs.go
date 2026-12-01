@@ -37,6 +37,7 @@ type runSlot struct {
 type queuedDemand struct {
 	prompt        string // new demand
 	agentOverride string
+	profile       string
 	resumeRunID   string // resume of an existing run
 	instructions  string
 }
@@ -201,7 +202,7 @@ func (a *App) startQueued() tea.Cmd {
 		if q.resumeRunID != "" {
 			cmds = append(cmds, a.launchResume(q.resumeRunID, q.instructions, false))
 		} else {
-			cmds = append(cmds, a.launchDemand(q.prompt, q.agentOverride, false))
+			cmds = append(cmds, a.launchDemandWithProfile(q.prompt, q.agentOverride, q.profile, false))
 		}
 	}
 	return tea.Batch(cmds...)

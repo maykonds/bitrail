@@ -18,6 +18,7 @@ import (
 type NewDemandResult struct {
 	Prompt        string
 	AgentOverride string
+	Profile       string
 }
 
 // ProjectChoice represents a registered project available for @ autocomplete.
@@ -32,10 +33,12 @@ type ProjectChoice struct {
 type NewDemandModal struct {
 	Open bool
 
-	Input    textinput.Model
-	Projects []ProjectChoice
-	Agents   []string // "" means default active_agent
-	AgentIdx int
+	Input      textinput.Model
+	Projects   []ProjectChoice
+	Agents     []string // "" means default active_agent
+	AgentIdx   int
+	Profiles   []string
+	ProfileIdx int
 
 	DefaultAgent string
 	Suggestions  []ProjectChoice
@@ -53,8 +56,9 @@ func NewDemand(pf *config.ProjectsFile, cfg *config.Config) *NewDemandModal {
 	ti.Width = 64
 
 	m := &NewDemandModal{
-		Input: ti,
-		width: 72,
+		Input:    ti,
+		Profiles: []string{"standard", "fast", "inspect", "strict"},
+		width:    72,
 	}
 	m.RefreshOptions(pf, cfg)
 	return m
@@ -99,6 +103,7 @@ func (m *NewDemandModal) Show(prefill string) tea.Cmd {
 	m.Open = true
 	m.ErrorMsg = ""
 	m.AgentIdx = 0
+	m.ProfileIdx = 0
 	m.Input.SetValue(prefill)
 	m.Input.CursorEnd()
 	m.updateSuggestions()
@@ -135,6 +140,14 @@ func (m *NewDemandModal) SelectedAgentOverride() string {
 	return m.Agents[m.AgentIdx]
 }
 
+// SelectedProfile returns the chosen execution profile ("standard" by default).
+func (m *NewDemandModal) SelectedProfile() string {
+	if len(m.Profiles) == 0 || m.ProfileIdx < 0 || m.ProfileIdx >= len(m.Profiles) {
+		return "standard"
+	}
+	return m.Profiles[m.ProfileIdx]
+}
+
 // Update processes keyboard events while the modal is open.
 // Returns (submittedResult, cmd).
 func (m *NewDemandModal) Update(msg tea.KeyMsg) (*NewDemandResult, tea.Cmd) {
@@ -150,6 +163,12 @@ func (m *NewDemandModal) Update(msg tea.KeyMsg) (*NewDemandResult, tea.Cmd) {
 	case "ctrl+a", "f2":
 		if len(m.Agents) > 0 {
 			m.AgentIdx = (m.AgentIdx + 1) % len(m.Agents)
+		}
+		return nil, nil
+
+	case "ctrl+p", "f3":
+		if len(m.Profiles) > 0 {
+			m.ProfileIdx = (m.ProfileIdx + 1) % len(m.Profiles)
 		}
 		return nil, nil
 
@@ -196,6 +215,7 @@ func (m *NewDemandModal) Update(msg tea.KeyMsg) (*NewDemandResult, tea.Cmd) {
 		res := &NewDemandResult{
 			Prompt:        prompt,
 			AgentOverride: m.SelectedAgentOverride(),
+			Profile:       m.SelectedProfile(),
 		}
 		m.Hide()
 		return res, nil
@@ -304,6 +324,7 @@ func (m *NewDemandModal) View(theme panes.Theme) string {
 		agentLabel = ov + " (override)"
 	}
 	b.WriteString(fmt.Sprintf("Agente: %s  %s\n", theme.BadgeRun.Render(agentLabel), theme.FormatKeyHint("Ctrl+A", "Trocar agente")))
+	b.WriteString(fmt.Sprintf("Perfil: %s  %s\n", theme.BadgeRun.Render(m.SelectedProfile()), theme.FormatKeyHint("Ctrl+P", "Trocar perfil")))
 
 	if m.ErrorMsg != "" {
 		b.WriteByte('\n')
