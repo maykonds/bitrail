@@ -54,8 +54,9 @@ type Request struct {
 	AddDirs   []string
 	Timeout   time.Duration
 	Env       []string
-	// AllowedCommands are shell command prefixes pre-authorized in ModeExecute (rendered via
-	// the agent's allowed_tools_flag/format). Ignored in ModeReadOnly or when unsupported.
+	// AllowedCommands are shell command prefixes pre-authorized in either mode (rendered via
+	// the agent's allowed_tools_flag/format/encoding). ModeReadOnly callers must pass only
+	// non-mutating commands. Ignored when the agent has no allow-rule mechanism.
 	AllowedCommands []string
 	// MaxBudgetUSD optionally bounds spend for a single invocation on CLIs that support it
 	// natively (e.g. claude --max-budget-usd). <= 0 means unset.

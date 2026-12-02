@@ -3,6 +3,7 @@ package agents
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -100,9 +101,9 @@ func (r *CLIRunner) BuildArgs(req Request) ([]string, string, error) {
 
 	args = append(args, modeArgs...)
 
-	if mode == ModeExecute {
-		args = append(args, r.allowedToolArgs(req.AllowedCommands)...)
-	}
+	// Pre-authorized commands apply in both modes; read-only callers pass only
+	// non-mutating commands (e.g. INSPECT) and most pass none.
+	args = append(args, r.allowedToolArgs(req.AllowedCommands)...)
 
 	if req.MaxBudgetUSD > 0 && caps.SupportsMaxBudgetUSD {
 		args = append(args, "--max-budget-usd", fmt.Sprintf("%.4f", req.MaxBudgetUSD))
@@ -135,10 +136,11 @@ func (r *CLIRunner) BuildArgs(req Request) ([]string, string, error) {
 	return args, model, nil
 }
 
-// allowedToolArgs renders cmds as `<flag> <rule>...` (one rule per argv element, deduped).
-// Commands that would break the rule syntax (parentheses, newlines) are skipped.
+// allowedToolArgs renders cmds as `<flag> <rule>...` (one rule per argv element, deduped), or
+// as `<flag> <settings JSON>` for the settings_json encoding. Commands that would break the
+// rule syntax (parentheses, newlines) are skipped.
 func (r *CLIRunner) allowedToolArgs(cmds []string) []string {
-	flag, format := r.cfg.EffectiveAllowedTools()
+	flag, format, encoding := r.cfg.EffectiveAllowedTools()
 	if flag == "" || len(cmds) == 0 {
 		return nil
 	}
@@ -154,6 +156,14 @@ func (r *CLIRunner) allowedToolArgs(cmds []string) []string {
 	}
 	if len(rules) == 0 {
 		return nil
+	}
+	if encoding == config.AllowedToolsEncodingSettingsJSON {
+		settings := map[string]any{"permissions": map[string]any{"allow": rules}}
+		raw, err := json.Marshal(settings)
+		if err != nil {
+			return nil
+		}
+		return []string{flag, string(raw)}
 	}
 	return append([]string{flag}, rules...)
 }

@@ -70,8 +70,8 @@ agents:
     modes:
       read_only: ["--permission-mode", "plan"]
       execute: ["--permission-mode", "acceptEdits"]
-    # Pre-autoriza (só no modo execute) os comandos do Gate 1 + checks + allowed_commands do
-    # projeto, para o Executor headless verificar as próprias correções. "none" desativa.
+    # Pre-autoriza os comandos do Gate 1 + checks + allowed_commands do projeto (execute) e os
+    # comandos somente-leitura do INSPECT (read_only). "none" desativa.
     allowed_tools_flag: "--allowedTools"
     allowed_tool_format: "Bash({cmd}:*)"
 

@@ -236,7 +236,7 @@ func (s *RunSession) runInspect(rs *runState) *runEnd {
 	st := s.engine.deps.Store
 	s.transition(store.StateInspect, "Running read-only inspection (INSPECT profile)")
 
-	inspectPrompt := buildInspectPrompt("", s.runID, rs.contextMD)
+	inspectPrompt := buildInspectPrompt("", s.runID, rs.contextMD, inspectReadOnlyCommands)
 	if end := s.checkPreInvocationBudget("inspect", len(inspectPrompt)); end != nil {
 		return end
 	}
@@ -244,19 +244,26 @@ func (s *RunSession) runInspect(rs *runState) *runEnd {
 	rt := s.resolvePhaseRoute("inspect", agents.RoleOrchestrator)
 	beforeSnap := s.snapshotWorktrees(rs.projects, rs.projectPaths)
 	evCh, resCh := rt.runner.Run(s.ctx, agents.Request{
-		Prompt:        inspectPrompt,
-		Role:          rt.role,
-		Mode:          agents.ModeReadOnly,
-		ModelOverride: rt.modelOverride,
-		Effort:        rt.effort,
-		Ephemeral:     true,
-		WorkDir:       firstValue(rs.projectPaths),
-		AddDirs:       mapValuesSorted(rs.projectPaths),
-		Timeout:       rt.timeout,
-		MaxBudgetUSD:  s.remainingCostBudgetUSD(),
+		Prompt:          inspectPrompt,
+		Role:            rt.role,
+		Mode:            agents.ModeReadOnly,
+		AllowedCommands: inspectReadOnlyCommands,
+		ModelOverride:   rt.modelOverride,
+		Effort:          rt.effort,
+		Ephemeral:       true,
+		WorkDir:         firstValue(rs.projectPaths),
+		AddDirs:         mapValuesSorted(rs.projectPaths),
+		Timeout:         rt.timeout,
+		MaxBudgetUSD:    s.remainingCostBudgetUSD(),
 	})
 	forward := s.streamForwarder("inspect", "")
+	// Agent-reported errors (e.g. agy result.status=ERROR) arrive as stdout stream
+	// events, not in res.Stderr; collect them so an empty report fails loudly.
+	var agentErrs []string
 	for ev := range evCh {
+		if ev.Type == agents.EventStderr && strings.TrimSpace(ev.Text) != "" {
+			agentErrs = append(agentErrs, strings.TrimSpace(ev.Text))
+		}
 		forward(ev)
 	}
 	res := <-resCh
@@ -269,9 +276,14 @@ func (s *RunSession) runInspect(rs *runState) *runEnd {
 	}
 
 	report := strings.TrimSpace(res.Output)
-	if report != "" {
-		report += "\n"
+	if report == "" {
+		reason := "no stderr"
+		if len(agentErrs) > 0 {
+			reason = strings.Join(agentErrs, "; ")
+		}
+		return endWith(store.StateError, fmt.Errorf("inspect: agent produced empty report (exit %d): %s", res.ExitCode, reason))
 	}
+	report += "\n"
 	if err := st.WriteArtifact(s.runID, "02-report.md", []byte(report)); err != nil {
 		return endWith(store.StateError, fmt.Errorf("write 02-report.md: %w", err))
 	}

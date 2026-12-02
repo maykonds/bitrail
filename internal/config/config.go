@@ -264,28 +264,53 @@ type AgentConfig struct {
 	// AllowedToolFormat renders one command into a permission rule; "{cmd}" is replaced by
 	// the command (e.g. "Bash({cmd}:*)"). "" = default for known CLIs.
 	AllowedToolFormat string `yaml:"allowed_tool_format,omitempty"`
+	// AllowedToolsEncoding selects how rules are passed: "args" (`<flag> <rule>...`, claude)
+	// or "settings_json" (`<flag> {"permissions":{"allow":[<rule>...]}}`, agy --settings).
+	// "" = default for known CLIs, otherwise "args".
+	AllowedToolsEncoding string `yaml:"allowed_tools_encoding,omitempty"`
 }
 
-// EffectiveAllowedTools returns the flag and rule format used to pre-authorize verification
-// commands, or ("", "") when the agent has no such mechanism (agy/codex already bypass or
-// sandbox permissions).
-func (a AgentConfig) EffectiveAllowedTools() (flag, format string) {
+// Allowed-tools encodings (see AgentConfig.AllowedToolsEncoding).
+const (
+	AllowedToolsEncodingArgs         = "args"
+	AllowedToolsEncodingSettingsJSON = "settings_json"
+)
+
+// EffectiveAllowedTools returns the flag, rule format and encoding used to pre-authorize
+// shell commands, or ("", "", "") when the agent has no such mechanism (codex sandboxes
+// permissions). agy rules are prefix-matched per command segment (`a | b`, `a && b`).
+func (a AgentConfig) EffectiveAllowedTools() (flag, format, encoding string) {
 	flag, format = strings.TrimSpace(a.AllowedToolsFlag), strings.TrimSpace(a.AllowedToolFormat)
+	encoding = strings.TrimSpace(a.AllowedToolsEncoding)
 	if flag == "none" {
-		return "", ""
+		return "", "", ""
 	}
-	if filepath.Base(strings.TrimSpace(a.Binary)) == "claude" {
+	switch filepath.Base(strings.TrimSpace(a.Binary)) {
+	case "claude":
 		if flag == "" {
 			flag = "--allowedTools"
 		}
 		if format == "" {
 			format = "Bash({cmd}:*)"
 		}
+	case "agy":
+		if flag == "" {
+			flag = "--settings"
+		}
+		if format == "" {
+			format = "command({cmd})"
+		}
+		if encoding == "" {
+			encoding = AllowedToolsEncodingSettingsJSON
+		}
+	}
+	if encoding == "" {
+		encoding = AllowedToolsEncodingArgs
 	}
 	if flag == "" || !strings.Contains(format, "{cmd}") {
-		return "", ""
+		return "", "", ""
 	}
-	return flag, format
+	return flag, format, encoding
 }
 
 // AgentModelsConfig pairs orchestrator and executor models for an agent.

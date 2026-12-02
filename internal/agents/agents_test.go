@@ -684,18 +684,23 @@ func TestBuildArgsAllowedCommands(t *testing.T) {
 		t.Fatalf("execute args=%v, want %v", args, want)
 	}
 
-	// Read-only never pre-authorizes commands.
-	args, _, _ = claude.BuildArgs(Request{Role: RoleOrchestrator, Mode: ModeReadOnly, AllowedCommands: cmds})
+	// Read-only without commands pre-authorizes nothing; with commands (INSPECT) it does.
+	args, _, _ = claude.BuildArgs(Request{Role: RoleOrchestrator, Mode: ModeReadOnly})
 	for _, a := range args {
 		if a == "--allowedTools" {
-			t.Fatalf("read_only args must not carry --allowedTools: %v", args)
+			t.Fatalf("read_only args without commands must not carry --allowedTools: %v", args)
 		}
+	}
+	args, _, _ = claude.BuildArgs(Request{Role: RoleOrchestrator, Mode: ModeReadOnly, AllowedCommands: []string{"git grep"}})
+	if want := []string{"--model", "opus", "--permission-mode", "plan", "--allowedTools", "Bash(git grep:*)"}; !reflect.DeepEqual(args, want) {
+		t.Fatalf("read_only args=%v, want %v", args, want)
 	}
 
 	// Explicitly disabled, and unknown CLIs without a flag: no rules.
 	for _, ag := range []config.AgentConfig{
 		{Binary: "claude", AllowedToolsFlag: "none"},
-		{Binary: "agy"},
+		{Binary: "agy", AllowedToolsFlag: "none"},
+		{Binary: "codex"},
 	} {
 		ag.Models = config.AgentModelsConfig{Orchestrator: "o", Executor: "e"}
 		r, _ := NewRunner("x", ag)
@@ -705,5 +710,25 @@ func TestBuildArgsAllowedCommands(t *testing.T) {
 				t.Fatalf("%s: unexpected allowed rules %v", ag.Binary, args)
 			}
 		}
+	}
+}
+
+func TestBuildArgsAllowedCommandsAgySettingsJSON(t *testing.T) {
+	agy, err := NewRunner("agy", config.AgentConfig{
+		Binary:    "agy",
+		ModelFlag: "--model",
+		Models:    config.AgentModelsConfig{Orchestrator: "neon", Executor: "hydrogen"},
+		Modes:     config.AgentModesConfig{ReadOnly: []string{"--mode", "plan"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _, err := agy.BuildArgs(Request{Role: RoleOrchestrator, Mode: ModeReadOnly, AllowedCommands: []string{"git grep", "ls", "ls", "bad (x)"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"--model", "neon", "--mode", "plan", "--settings", `{"permissions":{"allow":["command(git grep)","command(ls)"]}}`}
+	if !reflect.DeepEqual(args, want) {
+		t.Fatalf("agy args=%v, want %v", args, want)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,17 @@ func TestFSMInspectProfile(t *testing.T) {
 		}
 		if !strings.Contains(req.Prompt, "# MODE: INSPECT") {
 			return "", fmt.Errorf("expected INSPECT prompt header")
+		}
+		if !reflect.DeepEqual(req.AllowedCommands, inspectReadOnlyCommands) {
+			return "", fmt.Errorf("INSPECT must pre-authorize read-only commands, got %v", req.AllowedCommands)
+		}
+		if !strings.Contains(req.Prompt, "## Allowed shell commands") || !strings.Contains(req.Prompt, "- `git grep`") {
+			return "", fmt.Errorf("INSPECT prompt must list allowed shell commands")
+		}
+		for _, c := range req.AllowedCommands {
+			if c == "find" || c == "sed" || c == "awk" || c == "xargs" || strings.HasPrefix(c, "git checkout") {
+				return "", fmt.Errorf("mutating command %q must not be pre-authorized", c)
+			}
 		}
 		return "## Inspection Report\n`app.go:3` returns `\"v1\"`.", nil
 	}
@@ -74,6 +86,31 @@ func TestFSMInspectProfileBlocksMutation(t *testing.T) {
 	res := <-sess.Done()
 	if res.FinalState != store.StateError || res.Err == nil || !strings.Contains(res.Err.Error(), "read-only violation") {
 		t.Fatalf("expected read-only violation, got state=%s err=%v", res.FinalState, res.Err)
+	}
+}
+
+func TestFSMInspectProfileEmptyReportFails(t *testing.T) {
+	runner := &fakeRunner{}
+	runner.handler = func(idx int, req agents.Request) (string, error) {
+		return "   \n", nil
+	}
+
+	eng, st, _, _ := setupTestEnv(t, runner, &fakeCheckRunner{})
+	sess, err := eng.Start(context.Background(), StartOptions{
+		Prompt:  "@demo audit",
+		Profile: store.ProfileInspect,
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	for range sess.Events() {
+	}
+	res := <-sess.Done()
+	if res.FinalState != store.StateError || res.Err == nil || !strings.Contains(res.Err.Error(), "empty report") {
+		t.Fatalf("expected ERROR on empty inspect report, got state=%s err=%v", res.FinalState, res.Err)
+	}
+	if _, err := st.ReadArtifact(sess.RunID(), "02-report.md"); err == nil {
+		t.Fatalf("02-report.md must not be written when the report is empty")
 	}
 }
 

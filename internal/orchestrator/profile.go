@@ -53,8 +53,19 @@ func buildFastSpec(runID, prompt string, projects []string, pf *config.ProjectsF
 	}
 }
 
+// inspectReadOnlyCommands are the shell command prefixes pre-authorized for the INSPECT
+// profile. Headless agents cannot prompt for permission, so without them agents that search
+// via the shell (agy) get every call denied. Deliberately excluded because they can write or
+// execute: find (-delete/-exec), sed (-i), awk (system), sort/uniq/tree (output files), xargs.
+var inspectReadOnlyCommands = []string{
+	"ls", "cat", "head", "tail", "wc", "grep", "cut", "stat", "file", "pwd",
+	"git grep", "git ls-files", "git log", "git show", "git blame", "git status",
+}
+
 // buildInspectPrompt builds the single-shot read-only prompt for the INSPECT profile.
-func buildInspectPrompt(skillsMD, runID, contextMD string) string {
+// allowedCmds is listed explicitly because some agents (agy) receive allow-rules via
+// --settings and are otherwise unaware which shell commands will be denied.
+func buildInspectPrompt(skillsMD, runID, contextMD string, allowedCmds []string) string {
 	var b strings.Builder
 	if strings.TrimSpace(skillsMD) != "" {
 		b.WriteString(skillsMD)
@@ -62,6 +73,14 @@ func buildInspectPrompt(skillsMD, runID, contextMD string) string {
 	}
 	fmt.Fprintf(&b, "# MODE: INSPECT (Read-Only)\nRun ID: `%s`\n\n", runID)
 	b.WriteString("Answer the user's demand accurately and concisely using direct evidence from the repository (file paths, symbols, line numbers). Do NOT modify any files.\n\n")
+	if len(allowedCmds) > 0 {
+		b.WriteString("## Allowed shell commands (headless, non-interactive)\n")
+		b.WriteString("Only these command prefixes are pre-approved; any other shell command is auto-denied and wastes the turn. Pipes/`&&` are allowed only when every segment is in the list. Prefer your built-in read/search tools when available.\n")
+		for _, c := range allowedCmds {
+			fmt.Fprintf(&b, "- `%s`\n", c)
+		}
+		b.WriteString("Use `git ls-files` / `git grep` instead of `find`; never use `find`, `sed`, `awk`, `xargs` or redirections (`>`).\n\n")
+	}
 	b.WriteString("---\n\n# 01-context.md\n\n")
 	b.WriteString(contextMD)
 	return b.String()
