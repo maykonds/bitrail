@@ -115,6 +115,29 @@ func (s *RunSession) runLoop() {
 		rs.resume = s.resolveResumePoint()
 	}
 
+	// Follow-up runs (M23): delta preflight + triage replace Discovery/Spec; Intent is skipped
+	// (the operator feedback is triaged against the delivered code, not compiled as a demand).
+	if s.meta.IsFollowup() {
+		if rs.profile == store.ProfileInspect {
+			s.finish(store.StateError, nil, fmt.Errorf("profile inspect is not valid for follow-ups"))
+			return
+		}
+		for _, phase := range []func(*runState) *runEnd{
+			s.runFollowupPreflight,
+			s.runTriage,
+			s.runExecuteAndGates,
+			s.runConsolidate,
+			s.runDelivery,
+		} {
+			if end := phase(rs); end != nil {
+				s.finish(end.state, end.delivery, end.err)
+				return
+			}
+		}
+		s.finish(store.StateError, nil, fmt.Errorf("internal: follow-up FSM ended without a terminal state"))
+		return
+	}
+
 	// Stage 1: deterministic Preflight (0 tokens) + Intent Normalization / Policy Resolution.
 	for _, prep := range []func(*runState) *runEnd{s.runPreflight, s.runIntentNormalization} {
 		if end := prep(rs); end != nil {
@@ -1004,8 +1027,9 @@ func (s *RunSession) runConsolidate(rs *runState) *runEnd {
 	}
 	st := s.engine.deps.Store
 
-	useDeterministic := (rs.profile == store.ProfileFast && !rs.promotedFromFast)
-	if !useDeterministic && rs.profile != store.ProfileStrict {
+	// Follow-ups always consolidate in Go: their As-Built links the parent run (ADR-014).
+	useDeterministic := (rs.profile == store.ProfileFast && !rs.promotedFromFast) || s.meta.IsFollowup()
+	if !useDeterministic && rs.profile != store.ProfileStrict && !s.meta.IsFollowup() {
 		switch s.engine.deps.Config.Guardrails.EffectiveConsolidateMode() {
 		case "deterministic":
 			useDeterministic = true
@@ -1121,6 +1145,9 @@ func (s *RunSession) runDelivery(rs *runState) *runEnd {
 	s.emit(Event{Type: EventArtifactWritten, Phase: "delivery", Artifact: "09-delivery.json"})
 	s.emit(Event{Type: EventDeliveryResult, Phase: "delivery", Delivery: deliveryReport})
 	s.cleanupPathDepLinks(deliveryReport)
+	if s.followup != nil {
+		s.removeWorktrees(unusedFollowupProjects(rs.projects, rs.execOrder), rs.workDirs)
+	}
 
 	if strategy == "discard" {
 		return &runEnd{state: store.StateCancelled, delivery: deliveryReport}

@@ -25,6 +25,7 @@ guardrails:
   enforce_diff_scope_guard: true
   check_timeout_seconds: 600
   gate1_parallelism: 0 # 0 = one worker per project (max 4); checks of one project stay sequential
+  max_followups_per_chain: 3 # ajustes pós-entrega (koda followup / tecla f) por demanda original
   max_concurrent_runs: 3 # simultaneous demands in the TUI (max 8; extra ones are queued); forced to 1 without use_git_worktree
   diff_budget:
     max_file_bytes: 16384

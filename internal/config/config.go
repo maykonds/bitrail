@@ -61,6 +61,9 @@ type GuardrailsConfig struct {
 	// FastMaxChangedFiles caps how many non-exempt files a FAST-profile run may modify
 	// before being automatically promoted to STANDARD (Blind Critic). <= 0 means default 5.
 	FastMaxChangedFiles int `yaml:"fast_max_changed_files,omitempty"`
+	// MaxFollowupsPerChain caps post-delivery follow-up runs per original demand (M23).
+	// <= 0 means default 3.
+	MaxFollowupsPerChain int `yaml:"max_followups_per_chain,omitempty"`
 	// ConsolidateMode controls when Phase 7 invokes an LLM:
 	// "auto" (deterministic Go when no architectural triggers), "deterministic" (always Go),
 	// or "always_llm" (legacy default when unset).
@@ -111,6 +114,17 @@ func (g GuardrailsConfig) EffectiveFastMaxChangedFiles() int {
 		return DefaultFastMaxChangedFiles
 	}
 	return g.FastMaxChangedFiles
+}
+
+// DefaultMaxFollowupsPerChain bounds human-triggered follow-ups of one demand (M23).
+const DefaultMaxFollowupsPerChain = 3
+
+// EffectiveMaxFollowupsPerChain returns max_followups_per_chain or its default.
+func (g GuardrailsConfig) EffectiveMaxFollowupsPerChain() int {
+	if g.MaxFollowupsPerChain <= 0 {
+		return DefaultMaxFollowupsPerChain
+	}
+	return g.MaxFollowupsPerChain
 }
 
 // DefaultMaxConcurrentRuns / MaxConcurrentRunsCap bound simultaneous demands (M10).

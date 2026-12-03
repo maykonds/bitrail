@@ -57,6 +57,7 @@ func RenderHelpOverlay(theme panes.Theme, width int) string {
 		"  h / l ou ← / → Rolar horizontalmente no painel direito (ex.: tabelas/código)\n" +
 		"  n              Abrir modal Nova Demanda (com autocomplete @projeto)\n" +
 		"  r              Retomar demanda com erro/interrompida (modal: instruções opcionais ao Executor)\n" +
+		"  f              Ajuste pós-entrega de run DONE (modal: relato do teste → follow-up na mesma branch/PR)\n" +
 		"  c              Na aba Diff & PR: copiar comando de reprodução / saída ou abrir arquivo no $EDITOR\n" +
 		"  Enter          No painel [3], define o agente ativo em config.yaml\n" +
 		"  R              Recarregar demandas, projetos e configuração do disco\n\n" +

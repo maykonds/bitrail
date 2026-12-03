@@ -36,6 +36,7 @@ func DefaultPaletteCommands() []PaletteCommand {
 	return []PaletteCommand{
 		{ID: "new_demand", Category: "FSM", Title: "Nova Demanda (@projeto ...)", Shortcut: "n"},
 		{ID: "resume_demand", Category: "FSM", Title: "Retomar Demanda Selecionada", Shortcut: "r"},
+		{ID: "followup_demand", Category: "FSM", Title: "Ajuste Pós-Entrega (follow-up) da Demanda DONE", Shortcut: "f"},
 		{ID: "cancel_run", Category: "FSM", Title: "Cancelar Run Selecionada", Shortcut: "^C"},
 		{ID: "new_project", Category: "Repos", Title: "Adicionar Projeto em projects.yaml", Shortcut: "a"},
 		{ID: "toggle_sidebar", Category: "View", Title: "Alternar Sidebar (Zoom / Foco)", Shortcut: "b"},

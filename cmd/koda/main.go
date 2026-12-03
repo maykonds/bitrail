@@ -45,6 +45,8 @@ func run(args []string) error {
 		return runHeadless(args[1:])
 	case "resume":
 		return runResume(args[1:])
+	case "followup":
+		return runFollowup(args[1:])
 	case "init-repo":
 		return runInitRepo(args[1:])
 	case "stats":
@@ -60,7 +62,7 @@ func run(args []string) error {
 		if strings.HasPrefix(args[0], "-") {
 			return runTUI(args)
 		}
-		return fmt.Errorf("unknown subcommand %q (available: tui, init, preflight, run, resume, init-repo, stats, bench, intent)", args[0])
+		return fmt.Errorf("unknown subcommand %q (available: tui, init, preflight, run, resume, followup, init-repo, stats, bench, intent)", args[0])
 	}
 }
 
@@ -83,6 +85,10 @@ Usage:
 
   koda resume [--home <dir>] [--agent <name>] [--auto-approve] [--strategy <strategy>] [--instructions <text>] <run_id>
       Resume an interrupted, failed, cancelled, or escalated run from its last saved artifacts and worktree.
+
+  koda followup [--home <dir>] [--agent <name>] [--profile fast|standard|strict] [--attach <file>]... [--auto-approve] [--strategy <strategy>] <run_id> "<o que falhou / o que ajustar>"
+      Post-delivery adjustment of a DONE run: triages only the reported items against the delivered code,
+      executes them on the same branch (the open PR updates) or on a new branch if it was already merged.
 
   koda init-repo [--home <dir>] [--agent <name>] [--force] <project>
       Analyze an existing registered project in read-only mode and generate AGENTS.md + .koda/ baseline.
@@ -309,6 +315,90 @@ func runHeadless(args []string) error {
 	}
 
 	fmt.Printf("KODA Run started: %s (agent=%s, profile=%s, intent=%s)\n", sess.RunID(), agentName, profile, intentMode)
+	return driveHeadlessSession(sess, st, cfg, *autoApprove, *strategyFlag)
+}
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+func runFollowup(args []string) error {
+	fs := flag.NewFlagSet("followup", flag.ContinueOnError)
+	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	agentFlag := fs.String("agent", "", "agent (default: the parent run's agent)")
+	profileFlag := fs.String("profile", "", "fast | standard (default) | strict")
+	autoApprove := fs.Bool("auto-approve", false, "automatically accept approvals at human checkpoints")
+	strategyFlag := fs.String("strategy", "", "delivery strategy override (commit_push_pr, commit_push, commit_only, discard)")
+	var attach multiFlag
+	fs.Var(&attach, "attach", "log/stack trace file copied into 00-feedback.md (repeatable, max 5, last 64 KiB each)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	rest := fs.Args()
+	if len(rest) < 2 {
+		return fmt.Errorf(`usage: koda followup <run_id> "<feedback>"`)
+	}
+	parentID := strings.TrimSpace(rest[0])
+	feedback := strings.TrimSpace(strings.Join(rest[1:], " "))
+
+	homeDir, err := resolveHome(*homeFlag)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
+	if err != nil {
+		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+	}
+	pf, err := config.LoadProjects(filepath.Join(homeDir, "projects.yaml"))
+	if err != nil {
+		return fmt.Errorf("load projects: %w", err)
+	}
+	st := store.New(homeDir)
+
+	agentName := strings.TrimSpace(*agentFlag)
+	if agentName == "" {
+		if parent, err := st.LoadMeta(parentID); err == nil {
+			agentName = strings.TrimSpace(parent.Agent)
+		}
+	}
+	if agentName == "" {
+		agentName = cfg.ActiveAgent
+	}
+	agCfg, ok := cfg.Agents[agentName]
+	if !ok {
+		return fmt.Errorf("agent %q not found in config.yaml", agentName)
+	}
+	runner, err := agents.NewRunner(agentName, agCfg)
+	if err != nil {
+		return err
+	}
+	engine, err := orchestrator.NewEngine(orchestrator.Dependencies{
+		Config:       cfg,
+		ProjectsFile: pf,
+		Store:        st,
+		HomeDir:      homeDir,
+		SkillsDir:    filepath.Join(homeDir, "skills"),
+		Runner:       runner,
+	})
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	sess, err := engine.StartFollowup(ctx, orchestrator.StartFollowupOptions{
+		ParentRunID:   parentID,
+		Feedback:      feedback,
+		Attachments:   attach,
+		AgentOverride: agentName,
+		Profile:       *profileFlag,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("KODA Follow-up started: %s (parent=%s, agent=%s)\n", sess.RunID(), parentID, agentName)
 	return driveHeadlessSession(sess, st, cfg, *autoApprove, *strategyFlag)
 }
 

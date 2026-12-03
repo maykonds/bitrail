@@ -62,6 +62,8 @@ type RunSession struct {
 	resuming  bool
 	// operatorNotes are the ResumeOptions.Instructions of this session ("" = none).
 	operatorNotes string
+	// followup is set for post-delivery adjustment runs (M23); nil for regular demands.
+	followup *followupState
 
 	logMu  sync.Mutex
 	runLog strings.Builder
@@ -443,7 +445,7 @@ func (s *RunSession) prepareWorktrees(execOrder []string) (map[string]string, er
 		}
 
 		wtPath := filepath.Join(baseDir, s.runID, projID)
-		if s.resuming && isExistingGitWorktree(wtPath) {
+		if (s.resuming || s.followup != nil) && isExistingGitWorktree(wtPath) {
 			s.emit(Event{
 				Type:    EventLog,
 				Phase:   "execute",
@@ -465,7 +467,21 @@ func (s *RunSession) prepareWorktrees(execOrder []string) (map[string]string, er
 		if err != nil {
 			return nil, err
 		}
-		err = gitops.CreateWorktree(s.ctx, repoDir, wtPath, projCfg.DefaultBranch)
+		baseRef := projCfg.DefaultBranch
+		if s.followup != nil {
+			fr := s.followup.base.Repo(projID)
+			if fr == nil {
+				unlock()
+				return nil, fmt.Errorf("follow-up: @%s was not delivered by run %s", projID, s.followup.base.ParentRunID)
+			}
+			// Exact SHA: CreateWorktree falls back to HEAD only for unknown refs, so verify first.
+			if _, verr := gitops.RefSHA(s.ctx, repoDir, fr.BaseSHA); verr != nil {
+				unlock()
+				return nil, fmt.Errorf("follow-up base of @%s: %w", projID, verr)
+			}
+			baseRef = fr.BaseSHA
+		}
+		err = gitops.CreateWorktree(s.ctx, repoDir, wtPath, baseRef)
 		unlock()
 		if err != nil {
 			return nil, fmt.Errorf("create worktree for @%s: %w", projID, err)
@@ -977,7 +993,20 @@ func (s *RunSession) deliverRepositories(
 			return nil, err
 		}
 		projBranch := branchName
-		if strategy != "discard" {
+		var expectedTip, existingPR string
+		var fr *contracts.FollowupRepo
+		if s.followup != nil {
+			fr = s.followup.base.Repo(projID)
+		}
+		if fr != nil && fr.Mode == contracts.FollowupUpdateBranch && strategy != "discard" {
+			// Follow-up on an open delivery: same branch, fast-forward only, PR updates in place.
+			projBranch = fr.TargetBranch
+			if fr.LocalBranch {
+				expectedTip = fr.BaseSHA
+			}
+			existingPR = fr.ParentPRURL
+			s.emit(Event{Type: EventLog, Phase: "delivery", Project: projID, Message: fmt.Sprintf("Follow-up: commits on top of %s (%s)", projBranch, short(fr.BaseSHA))})
+		} else if strategy != "discard" {
 			projBranch, err = gitops.UniqueBranchName(s.ctx, repoDir, wtDir, branchName, runSequence(s.runID))
 			if err != nil {
 				unlock()
@@ -1006,6 +1035,8 @@ func (s *RunSession) deliverRepositories(
 			TeaBinary:                cfg.Delivery.PRBinary("tea"),
 			PushFunc:                 s.engine.deps.PushFunc,
 			ScopeExempt:              projCfg.EffectiveScopeExempt(),
+			ExpectedBranchTip:        expectedTip,
+			ExistingPRURL:            existingPR,
 		})
 		unlock()
 		if err != nil {

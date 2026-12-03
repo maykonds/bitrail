@@ -292,6 +292,9 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if a.resumeModal.Open {
 		res, cmd := a.resumeModal.Update(msg)
 		if res != nil {
+			if res.Followup {
+				return a, tea.Batch(cmd, a.launchFollowup(res.RunID, res.Instructions))
+			}
 			return a, tea.Batch(cmd, a.resumeRun(res.RunID, res.Instructions))
 		}
 		return a, cmd
@@ -368,6 +371,8 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return a, a.loadSelectedRunArtifacts()
 		case "r":
 			return a, a.resumeSelectedDemand()
+		case "f":
+			return a, a.followupSelectedDemand()
 		case "enter", "tab", "l":
 			a.focus = FocusRight
 		}
@@ -596,6 +601,57 @@ func (a *App) resumeSelectedDemand() tea.Cmd {
 		return nil
 	}
 	return a.resumeModal.Show(cur.RunID, string(cur.State))
+}
+
+// followupSelectedDemand opens the [f] Ajuste modal for the selected DONE run (M23).
+func (a *App) followupSelectedDemand() tea.Cmd {
+	if !a.canStartSession() {
+		return nil
+	}
+	cur := a.demandsPane.Current()
+	if cur == nil {
+		a.setStatus("Nenhuma demanda selecionada para ajustar.", true)
+		return nil
+	}
+	if cur.State != store.StateDone {
+		a.setStatus(fmt.Sprintf("Ajuste pós-entrega só vale para runs DONE (%s está %s; use [r] Retomar).", cur.RunID, cur.State), true)
+		return nil
+	}
+	return a.resumeModal.ShowFollowup(cur.RunID, string(cur.State))
+}
+
+// launchFollowup starts a follow-up run of parentID with the operator feedback.
+func (a *App) launchFollowup(parentID, feedback string) tea.Cmd {
+	if !a.canStartSession() {
+		return nil
+	}
+	if a.atCapacity() {
+		a.setStatus("Limite de demandas simultâneas atingido: aguarde uma run terminar para iniciar o ajuste.", true)
+		return nil
+	}
+	agentName := ""
+	if cur := a.runMeta(parentID); cur != nil {
+		agentName = strings.TrimSpace(cur.Agent)
+	}
+	if agentName == "" {
+		agentName = strings.TrimSpace(a.opts.Config.ActiveAgent)
+	}
+	engine := a.newEngine(agentName)
+	if engine == nil {
+		return nil
+	}
+	sess, err := engine.StartFollowup(context.Background(), orchestrator.StartFollowupOptions{
+		ParentRunID:   parentID,
+		Feedback:      feedback,
+		AgentOverride: agentName,
+	})
+	if err != nil {
+		a.setStatus(fmt.Sprintf("Ajuste recusado: %v", err), true)
+		return nil
+	}
+	return a.bindSession(sess, agentName, store.StatePreflight,
+		fmt.Sprintf("[KODA] Follow-up %s de %s iniciado (agent=%s)", sess.RunID(), parentID, agentName),
+		fmt.Sprintf("Ajuste %s iniciado...", sess.RunID()), true)
 }
 
 // resumeRun resumes runID with optional operator instructions (confirmed in the resume modal).
@@ -1338,6 +1394,7 @@ var appCommands = []appCommand{
 	{paletteID: "help", keys: []string{"?"}, run: func(a *App) tea.Cmd { a.showHelp = true; return nil }},
 	{paletteID: "new_demand", keys: []string{"n"}, run: (*App).openNewDemand},
 	{paletteID: "resume_demand", run: (*App).resumeSelectedDemand},
+	{paletteID: "followup_demand", run: (*App).followupSelectedDemand},
 	{paletteID: "cancel_run", run: (*App).cancelSelectedRun},
 	{paletteID: "new_project", run: func(a *App) tea.Cmd { return a.projectModal.ShowCreate(a.opts.ProjectsFile) }},
 	{paletteID: "toggle_sidebar", keys: []string{"b"}, run: (*App).toggleSidebar},

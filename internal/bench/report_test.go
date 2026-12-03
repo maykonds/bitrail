@@ -67,3 +67,41 @@ func TestBuildPassiveReportSeparatesProvidersAndComputesRates(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildPassiveReportEscapeRateCountsBugFollowups(t *testing.T) {
+	st := store.New(t.TempDir())
+	deliver := func(prompt string) *store.RunMeta {
+		m, err := st.CreateRun(prompt, []string{"demo"}, "claude", "opus", "sonnet")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.State = store.StateDone
+		_ = st.SaveMeta(m)
+		_ = st.WriteJSONArtifact(m.RunID, "09-delivery.json", contracts.DeliveryReport{SchemaVersion: 1, RunID: m.RunID, Strategy: "commit_only"})
+		return m
+	}
+	followup := func(parent *store.RunMeta, kind string) {
+		fu, err := st.CreateFollowupRun("ajuste", []string{"demo"}, "claude", "opus", "sonnet", store.FollowupLink{ParentRunID: parent.RunID, ChainRootID: parent.RunID, Seq: 1, ParentSlug: "p"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = st.WriteJSONArtifact(fu.RunID, "05-delta-spec.json", contracts.DeltaSpec{SchemaVersion: 1, RunID: fu.RunID, Items: []contracts.DeltaItem{{ID: "F1", Kind: kind}}})
+	}
+	withBug := deliver("@demo a")
+	withAdjust := deliver("@demo b")
+	deliver("@demo c")
+	followup(withBug, contracts.DeltaKindBug)
+	followup(withAdjust, contracts.DeltaKindAdjust)
+
+	rep, err := BuildPassiveReport(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := rep.ByProvider[0]
+	if m.DeliveredRuns != 3 || m.EscapedRuns != 1 || m.EscapeRate < 0.33 || m.EscapeRate > 0.34 {
+		t.Fatalf("escape metrics = delivered %d escaped %d rate %.2f", m.DeliveredRuns, m.EscapedRuns, m.EscapeRate)
+	}
+	if md := FormatMarkdown(rep); !strings.Contains(md, "33% (1/3)") {
+		t.Fatalf("markdown missing escape column:\n%s", md)
+	}
+}

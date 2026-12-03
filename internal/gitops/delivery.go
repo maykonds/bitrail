@@ -56,6 +56,12 @@ type DeliverRequest struct {
 	// ScopeExempt globs (projects.yaml scope_exempt + worktree_links paths): matching changes
 	// are toolchain side effects and are never staged or committed.
 	ScopeExempt []string
+	// ExpectedBranchTip (follow-up update_branch, M23): BranchName must already exist at exactly
+	// this SHA before `checkout -B`, so the reset never drops commits made after the parent run.
+	ExpectedBranchTip string
+	// ExistingPRURL (follow-up update_branch): the branch already has a PR; pushing updates it
+	// and no new PR is created.
+	ExistingPRURL string
 	// PushFunc optionally overrides `git push -u origin <branch>` (for offline/sandboxed unit tests).
 	PushFunc func(ctx context.Context, workDir, branch string) error
 }
@@ -155,6 +161,16 @@ func Deliver(ctx context.Context, req DeliverRequest) (contracts.RepoDelivery, e
 		}
 	}
 
+	if tip := strings.TrimSpace(req.ExpectedBranchTip); tip != "" {
+		cur, err := RefSHA(ctx, req.RepoDir, "refs/heads/"+req.BranchName)
+		if err != nil {
+			return result, fmt.Errorf("follow-up branch %s: %w", req.BranchName, err)
+		}
+		if cur != tip {
+			return result, fmt.Errorf("follow-up branch %s moved since triage (%s, expected %s): update aborted before any commit", req.BranchName, shortSHA(cur), shortSHA(tip))
+		}
+	}
+
 	if _, err := runGit(ctx, workDir, "checkout", "-B", req.BranchName); err != nil {
 		return result, fmt.Errorf("create delivery branch %s: %w", req.BranchName, err)
 	}
@@ -223,7 +239,9 @@ func Deliver(ctx context.Context, req DeliverRequest) (contracts.RepoDelivery, e
 		result.Pushed = true
 	}
 
-	if req.Strategy == "commit_push_pr" && (req.PRProvider == "gh" || req.PRProvider == "tea") {
+	if req.Strategy == "commit_push_pr" && strings.TrimSpace(req.ExistingPRURL) != "" {
+		result.PRURL = strings.TrimSpace(req.ExistingPRURL) // push above updated the open PR
+	} else if req.Strategy == "commit_push_pr" && (req.PRProvider == "gh" || req.PRProvider == "tea") {
 		var prURL string
 		var err error
 		if req.PRProvider == "tea" {
@@ -377,4 +395,11 @@ func lastURL(out string) string {
 		}
 	}
 	return ""
+}
+
+func shortSHA(sha string) string {
+	if len(sha) > 10 {
+		return sha[:10]
+	}
+	return sha
 }

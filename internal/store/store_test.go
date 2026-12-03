@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -148,5 +149,30 @@ func TestReadArtifactTailAndStat(t *testing.T) {
 	}
 	if _, err := s.StatArtifact(meta.RunID, "../x"); err == nil {
 		t.Fatal("stat must validate the artifact name")
+	}
+}
+
+func TestCreateFollowupRunLinksParent(t *testing.T) {
+	st := New(t.TempDir())
+	parent, err := st.CreateRun("@demo corrigir login", []string{"demo"}, "claude", "o", "e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := RunSlug(parent.RunID); got != "corrigir-login" {
+		t.Fatalf("RunSlug(%q) = %q", parent.RunID, got)
+	}
+	fu, err := st.CreateFollowupRun("ainda falha com senha vazia", []string{"demo"}, "claude", "o", "e", FollowupLink{ParentRunID: parent.RunID, ChainRootID: parent.RunID, Seq: 2, ParentSlug: RunSlug(parent.RunID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(fu.RunID, "-corrigir-login-fu2") || !fu.IsFollowup() || fu.ParentRunID != parent.RunID || fu.FollowupSeq != 2 {
+		t.Fatalf("follow-up meta = %+v", fu)
+	}
+	loaded, err := st.LoadMeta(fu.RunID)
+	if err != nil || loaded.ChainRootID != parent.RunID || loaded.Prompt != "ainda falha com senha vazia" {
+		t.Fatalf("persisted meta = %+v (%v)", loaded, err)
+	}
+	if _, err := st.CreateFollowupRun("x", nil, "", "", "", FollowupLink{}); err == nil {
+		t.Fatal("follow-up without parent must fail")
 	}
 }

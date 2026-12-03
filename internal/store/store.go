@@ -52,10 +52,23 @@ type RunMeta struct {
 	Error             string    `json:"error,omitempty"`
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
+	// Kind is "followup" for post-delivery adjustment runs (M23); empty means a regular demand.
+	Kind string `json:"kind,omitempty"`
+	// ParentRunID is the delivered run a follow-up adjusts; ChainRootID is the first run of the
+	// chain (the original demand) and FollowupSeq the 1-based position in that chain.
+	ParentRunID string `json:"parent_run_id,omitempty"`
+	ChainRootID string `json:"chain_root_id,omitempty"`
+	FollowupSeq int    `json:"followup_seq,omitempty"`
 	// Usage accumulates token/cost telemetry per phase (discovery, spec, execute, critic,
 	// consolidate, compaction, repair). Optional: absent in meta.json from older runs.
 	Usage map[string]PhaseUsage `json:"usage,omitempty"`
 }
+
+// RunKindFollowup marks a post-delivery adjustment run (RunMeta.Kind).
+const RunKindFollowup = "followup"
+
+// IsFollowup reports whether the run is a post-delivery adjustment (M23).
+func (m *RunMeta) IsFollowup() bool { return m != nil && m.Kind == RunKindFollowup }
 
 // Execution profile identifiers persisted in RunMeta.Profile.
 const (
@@ -260,6 +273,53 @@ func Slugify(prompt string) string {
 // CreateRun allocates a new sequential run ID (YYYY-MM-DD_NN-<slug>), creates its directory,
 // and writes meta.json atomically.
 func (s *Store) CreateRun(prompt string, projects []string, agent, orchModel, execModel string) (*RunMeta, error) {
+	return s.createRun(prompt, Slugify(prompt), projects, agent, orchModel, execModel, nil)
+}
+
+// FollowupLink identifies the parent of a follow-up run (M23).
+type FollowupLink struct {
+	ParentRunID string
+	ChainRootID string
+	Seq         int
+	// ParentSlug is the slug part of the parent run id; the follow-up id becomes
+	// YYYY-MM-DD_NN-<parent-slug>-fu<seq>.
+	ParentSlug string
+}
+
+// CreateFollowupRun allocates a follow-up run linked to its delivered parent. The prompt is
+// the operator feedback; the parent run directory is never touched.
+func (s *Store) CreateFollowupRun(feedback string, projects []string, agent, orchModel, execModel string, link FollowupLink) (*RunMeta, error) {
+	if strings.TrimSpace(link.ParentRunID) == "" || link.Seq < 1 {
+		return nil, fmt.Errorf("follow-up requires parent run id and seq >= 1")
+	}
+	base := strings.TrimSpace(link.ParentSlug)
+	if base == "" {
+		base = "demand"
+	}
+	const maxBase = 34
+	if len(base) > maxBase {
+		base = strings.TrimRight(base[:maxBase], "-")
+	}
+	slug := fmt.Sprintf("%s-fu%d", base, link.Seq)
+	return s.createRun(feedback, slug, projects, agent, orchModel, execModel, &link)
+}
+
+// RunSlug returns the slug part of a run id (YYYY-MM-DD_NN-<slug>).
+func RunSlug(runID string) string {
+	if i := strings.Index(runID, "-"); i >= 0 {
+		rest := runID[i+1:]
+		// Skip the remaining date parts and the _NN sequence.
+		if j := strings.Index(rest, "_"); j >= 0 {
+			rest = rest[j+1:]
+			if k := strings.Index(rest, "-"); k >= 0 {
+				return rest[k+1:]
+			}
+		}
+	}
+	return runID
+}
+
+func (s *Store) createRun(prompt, slug string, projects []string, agent, orchModel, execModel string, link *FollowupLink) (*RunMeta, error) {
 	if err := os.MkdirAll(s.RunsDir(), 0o755); err != nil {
 		return nil, fmt.Errorf("create runs dir: %w", err)
 	}
@@ -276,7 +336,6 @@ func (s *Store) CreateRun(prompt string, projects []string, agent, orchModel, ex
 
 	// Concurrent runs: the run dir is claimed with an exclusive Mkdir, so two runs never
 	// share an ID (another process may have taken the sequence → try the next one).
-	slug := Slugify(prompt)
 	var runID string
 	for attempt := 0; ; attempt++ {
 		runID = fmt.Sprintf("%s_%02d-%s", datePrefix, nextSeq+attempt, slug)
@@ -303,6 +362,12 @@ func (s *Store) CreateRun(prompt string, projects []string, agent, orchModel, ex
 		Projects:          projCopy,
 		CreatedAt:         now,
 		UpdatedAt:         now,
+	}
+	if link != nil {
+		meta.Kind = RunKindFollowup
+		meta.ParentRunID = link.ParentRunID
+		meta.ChainRootID = link.ChainRootID
+		meta.FollowupSeq = link.Seq
 	}
 
 	if err := s.SaveMeta(meta); err != nil {

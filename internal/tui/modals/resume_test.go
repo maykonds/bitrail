@@ -28,3 +28,23 @@ func TestResumeModalQuickEnterAndCtrlS(t *testing.T) {
 		t.Fatal("Esc must cancel")
 	}
 }
+
+func TestResumeModalFollowupRequiresFeedback(t *testing.T) {
+	m := NewResumeModal()
+	m.ShowFollowup("run1", "DONE")
+	if res, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); res != nil || !m.Open {
+		t.Fatal("Enter on empty follow-up box must not submit")
+	}
+	if res, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS}); res != nil || !m.Open {
+		t.Fatal("Ctrl+S without feedback must not start a follow-up")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("login retorna 500")})
+	res, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if res == nil || !res.Followup || res.Instructions != "login retorna 500" || m.Open {
+		t.Fatalf("Ctrl+S must submit the follow-up feedback, got %+v", res)
+	}
+	m.Show("run1", "ERROR")
+	if m.Followup {
+		t.Fatal("Show must reset the follow-up variant")
+	}
+}

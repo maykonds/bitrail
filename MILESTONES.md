@@ -153,25 +153,26 @@
 - **Pacotes:** `internal/store`, `internal/contracts`, `internal/orchestrator`, `internal/gitops`, `internal/bench`, `internal/tui`, `cmd/koda`, `templates/skills/phases/triage.md`.
 - **Princípio:** ajuste = run filha nova (`kind: followup`, `parent_run_id`); a run pai `DONE` nunca é reaberta nem alterada (ADR-002). Todo follow-up é iniciado por humano (compatível com ADR-004).
 - **Entregas:**
-  - [ ] `RunMeta`: `kind` (`demand|followup`, ausente = `demand`), `parent_run_id`, `chain_root_id`, `followup_seq`; `Store.CreateFollowupRun(parentID, feedback)` com id `<data>_NN-<slug-pai>-fu<seq>`.
-  - [ ] `ResolveFollowupBase` (Go, 0 tokens) -> `00-followup.json` por repo `{project, base_sha, target_branch, mode, pr_url}`:
-    - pai `CANCELLED`/`discard` ou sem `09-delivery.json` -> recusa;
-    - branch entregue ainda não mergeada -> `mode: update_branch`, `base_sha` = tip; se `pushed`, `git fetch` e exigir remoto == local (divergiu -> erro antes de qualquer worktree);
-    - branch já mergeada na default (`merge-base --is-ancestor`) -> `mode: new_branch` a partir da default (`<type>/koda-<slug>-fu<seq>` + PR novo).
-  - [ ] `00-feedback.md`: texto do operador + anexos opcionais (logs/stacktrace copiados, teto `guardrails.followup_attach_max_bytes`).
-  - [ ] `PREFLIGHT_DELTA` (0 tokens) -> `01-context.md`: spec do pai compactada (objective, constraints, change_plan, done_when), As-Built do pai, `git diff --stat default...tip`, feedback e checks. Sem árvore nem `key_files`.
-  - [ ] Fase `TRIAGE` (1 chamada read-only, schema nativo) -> Contrato G `05-delta-spec.json`: `items[] {id, kind: bug|adjust|new_scope, project, summary, root_cause_hypothesis, files[] {path, action, intent}, verify[], evidence}`, `questions` (<= 3), `out_of_scope[]`. Go: itens `new_scope` nunca executam (listados como sugestão de nova demanda); zero itens executáveis -> `DONE` sem execução.
-  - [ ] `AWAITING_FOLLOWUP_APPROVAL` (aprovar / revisar 1x / cancelar); perfil `fast` aprova sozinho se todos os itens forem `bug|adjust` e <= `fast_max_changed_files`.
-  - [ ] Conversão determinística delta-spec -> `contracts.Spec` sintética para reutilizar `runExecuteAndGates` sem fork: ChangePlan = arquivos dos itens; escopo permitido = itens ∪ ChangePlan do pai; `execution_order` só com projetos afetados; `done_when` = itens.
-  - [ ] Worktree detached em `base_sha` só para projetos afetados; Gate 1 só desses projetos; Blind Critic recebe diff incremental (`base_sha..worktree`) + itens como checklist. FIX_PASS/ESCALATED inalterados.
-  - [ ] Consolidate determinístico: anexa `## Follow-up <seq> (<run_id>)` ao As-Built do pai (itens, arquivos, verificações), sem LLM.
-  - [ ] Delivery `update_branch`: `checkout -B` só se `base_sha` for ancestral (fast-forward verificado), `push` sem force, sem PR novo, sem sufixo `-<seq>` do ADR-012; comentário opcional no PR (`delivery.followup_pr_comment`, `gh pr comment` / `tea comment`), 0 tokens, sob o lock `repo:<dir>`.
-  - [ ] Pré-entrega: decisão `request_changes` em `AWAITING_DELIVERY_APPROVAL` executa TRIAGE -> EXECUTE -> GATES na própria run sobre o worktree atual (`07-feedback-<n>.md`).
-  - [ ] `guardrails.max_followups_per_chain` (padrão 3, conta também `request_changes`) + `execution_budgets` somados na cadeia.
-  - [ ] TUI: tecla `f` "Ajuste" em run `DONE` abre modal de feedback; lista agrupa filhas sob o pai (`↳ fu1`); Resumo mostra pai e PR. CLI: `koda followup <run_id> "texto" [--attach <arq>]... [--profile fast|standard]`.
-  - [ ] `koda bench report`: `Escape Rate` = runs entregues com >= 1 follow-up `bug` / runs entregues, por provedor.
-  - [ ] ADR-014 (Follow-up como run filha imutável).
-- **Aceite:** testes de FSM com repo + remoto bare: `update_branch`, `new_branch` pós-merge, recusa de `discard`, remoto divergente sem nenhum commit criado, `new_scope` não executado, `request_changes` pré-entrega, limite da cadeia; artefatos da run pai byte-idênticos após o follow-up; `go vet`, `go test -race`, `go build` verdes.
+  - [x] `RunMeta`: `kind`, `parent_run_id`, `chain_root_id`, `followup_seq`; `Store.CreateFollowupRun` com id `<data>_NN-<slug-raiz>-fu<seq>`.
+  - [x] `ResolveFollowupBase` (Go, 0 tokens) -> `00-followup.json` por repo, calculado ANTES de alocar a run (recusa não deixa run órfã):
+    - pai não `DONE`, `discard` ou sem `09-delivery.json` -> recusa;
+    - branch não mergeada -> `update_branch` no tip; se `pushed`, `git fetch` e remoto == local (divergiu -> erro); branch em uso em outro worktree -> erro;
+    - branch já mergeada -> `new_branch` a partir da default (`<type>/koda-<slug>-fu<seq>` + PR novo).
+  - [x] `00-feedback.md`: relato + anexos `--attach` (máx. 5, cauda de 64 KiB cada; constante, não guardrail).
+  - [x] Preflight delta (0 tokens) -> `01-context.md`: spec do pai compacta, estado entregue por repo, `diff --stat` dos commits do pai, checks e relato. Worktrees de todos os repos entregues já no código ENTREGUE para a triagem ler.
+  - [x] Fase `TRIAGE` (1 chamada read-only, schema nativo, guarda anti-mutação) -> Contrato G `05-delta-spec.json` (`questions` <= 3; sem `out_of_scope` separado: `new_scope` é um `kind`). `new_scope` nunca executa (vira `non_goals`); zero itens executáveis -> `DONE` sem execução e worktrees removidos.
+  - [x] Aprovação reutiliza `AWAITING_SPEC_APPROVAL` (aprovar / revisar / cancelar, sem estado novo na TUI); perfil `fast` aprova sozinho sem perguntas e <= `fast_max_changed_files`.
+  - [x] `DeltaSpec.ToSpec` (Go): ChangePlan = arquivos dos itens (merge por caminho), verificação = `verify` dos itens ∪ do pai, `done_when` = itens, evidência/causa em `risks`. Escopo permitido = só arquivos dos itens (mais restrito que o planejado; extensões continuam via Blind Critic).
+  - [x] Worktree detached em `base_sha`; Gate 1 só dos projetos afetados; diff do Critic é naturalmente incremental (mudanças não commitadas sobre o tip). Worktrees de repos fora do plano são removidos após a entrega.
+  - [x] Consolidate sempre determinístico: As-Built próprio `.koda/specs/<run_id_fu>.md` + linha no INDEX (o vínculo com o pai fica no objetivo da spec sintética; não reescreve o As-Built do pai).
+  - [x] Delivery `update_branch`: mesma branch sem sufixo `-<seq>`, `ExpectedBranchTip` aborta antes de commitar se a branch mudou, `push` sem force, PR existente reaproveitado.
+  - [ ] Comentário automático no PR (`gh pr comment` / `tea comment`) — adiado.
+  - [ ] Pré-entrega: `request_changes` em `AWAITING_DELIVERY_APPROVAL` — adiado (hoje: aprovar a entrega e abrir follow-up, ou `discard` + nova demanda).
+  - [x] `guardrails.max_followups_per_chain` (padrão 3) + `execution_budgets` por run.
+  - [x] TUI: tecla `f` / paleta "Ajuste Pós-Entrega" em run `DONE` abre modal com relato obrigatório; Resumo mostra "Ajuste #N de: <pai>"; slug `-fuN` identifica a filha na lista (sem agrupamento visual). CLI: `koda followup <run_id> "texto" [--attach <arq>]... [--profile fast|standard|strict]`.
+  - [x] `koda bench report`: coluna `Escape` (runs entregues com follow-up contendo item `bug` / runs entregues), por provedor.
+  - [x] ADR-014 (e cabeçalho do ADR-013 multi-forge).
+- **Aceite:** [x] testes de FSM: `update_branch` (fase única de triagem, worktree no tip, run pai byte-idêntica, sem worktrees órfãos), `new_branch` pós-merge, branch movida -> aborta sem commit, só `new_scope` -> sem execução, recusas (feedback vazio, `inspect`, não-`DONE`, branch em uso, limite da cadeia sem alocar run, `discard`), remoto bare com push real + divergência remota; `go vet`, `go test -race`, `go build` verdes.
 
 ## M24 — Mapa de Impacto e Memória por Área
 - **Pacotes:** `internal/preflight`, `internal/config`, `internal/contracts`, `internal/orchestrator`, `internal/tui`, `cmd/koda`, `templates/skills/phases/map-area.md`.

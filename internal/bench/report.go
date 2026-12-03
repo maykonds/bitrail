@@ -32,6 +32,11 @@ type ProviderMetrics struct {
 	HumanResumesPerRun        float64 `json:"human_resumes_per_run"`
 	FreshTokensPerAcceptedRun float64 `json:"fresh_tokens_per_accepted_run"`
 	AvgAcceptedDurationSecs   float64 `json:"avg_accepted_duration_secs"`
+	// DeliveredRuns are accepted runs with a 09-delivery.json; EscapedRuns are those that
+	// later needed a follow-up with at least one `bug` item (M23). EscapeRate = Escaped/Delivered.
+	DeliveredRuns int     `json:"delivered_runs"`
+	EscapedRuns   int     `json:"escaped_runs"`
+	EscapeRate    float64 `json:"escape_rate"`
 }
 
 // Report is the offline passive benchmark output over ~/.koda/runs/ (0 tokens).
@@ -59,8 +64,11 @@ func BuildPassiveReport(st *store.Store) (*Report, error) {
 		return m
 	}
 
+	escaped := escapedParents(st, runs)
 	for _, r := range runs {
 		resumes := countResumes(st, r.RunID)
+		delivered := deliveredCode(st, r)
+		hasEscape := escaped[r.RunID]
 		accepted := isAcceptedRun(st, r)
 		usedFixPass := hasFixPass(st, r.RunID)
 		firstPass := accepted && !usedFixPass && resumes == 0
@@ -89,6 +97,12 @@ func BuildPassiveReport(st *store.Store) (*Report, error) {
 					}
 					if usedFixPass {
 						m.FixPassRuns++
+					}
+					if delivered {
+						m.DeliveredRuns++
+						if hasEscape {
+							m.EscapedRuns++
+						}
 					}
 				}
 				m.TotalCalls += e.Usage.Calls
@@ -120,6 +134,12 @@ func BuildPassiveReport(st *store.Store) (*Report, error) {
 		if usedFixPass {
 			m.FixPassRuns++
 		}
+		if delivered {
+			m.DeliveredRuns++
+			if hasEscape {
+				m.EscapedRuns++
+			}
+		}
 		tot := r.TotalUsage()
 		m.TotalCalls += tot.Calls
 		m.TotalFreshTokens += tot.FreshTokens()
@@ -147,6 +167,9 @@ func BuildPassiveReport(st *store.Store) (*Report, error) {
 			m.FixPassRate = float64(m.FixPassRuns) / float64(m.TotalRuns)
 			m.HumanResumesPerRun = float64(m.HumanResumes) / float64(m.TotalRuns)
 		}
+		if m.DeliveredRuns > 0 {
+			m.EscapeRate = float64(m.EscapedRuns) / float64(m.DeliveredRuns)
+		}
 		if m.TotalCalls > 0 {
 			m.InvalidContractRate = float64(m.RepairCalls) / float64(m.TotalCalls)
 		}
@@ -166,15 +189,50 @@ func FormatMarkdown(rep *Report) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "# KODA Passive Benchmark Report (%d run(s), 0 tokens)\n\n", rep.TotalRuns)
-	b.WriteString("| Provider | Runs (Acc) | First-Pass | Fix-Pass | Invalid JSON | Resumes/Run | Fresh Tok/Acc | Cache Read | Cost USD |\n")
-	b.WriteString("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n")
+	b.WriteString("| Provider | Runs (Acc) | First-Pass | Fix-Pass | Escape | Invalid JSON | Resumes/Run | Fresh Tok/Acc | Cache Read | Cost USD |\n")
+	b.WriteString("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n")
 	for _, m := range rep.ByProvider {
-		fmt.Fprintf(&b, "| %s | %d (%d) | %.0f%% | %.0f%% | %.1f%% | %.2f | %.0f | %d | $%.4f |\n",
+		fmt.Fprintf(&b, "| %s | %d (%d) | %.0f%% | %.0f%% | %.0f%% (%d/%d) | %.1f%% | %.2f | %.0f | %d | $%.4f |\n",
 			m.Provider, m.TotalRuns, m.AcceptedRuns,
-			m.FirstPassSuccessRate*100, m.FixPassRate*100, m.InvalidContractRate*100,
+			m.FirstPassSuccessRate*100, m.FixPassRate*100, m.EscapeRate*100, m.EscapedRuns, m.DeliveredRuns, m.InvalidContractRate*100,
 			m.HumanResumesPerRun, m.FreshTokensPerAcceptedRun, m.TotalCacheReadTokens, m.TotalCostUSD)
 	}
 	return b.String()
+}
+
+// deliveredCode reports whether an accepted run actually delivered code (09-delivery.json present).
+func deliveredCode(st *store.Store, meta store.RunMeta) bool {
+	if !isAcceptedRun(st, meta) {
+		return false
+	}
+	_, err := st.ReadArtifact(meta.RunID, "09-delivery.json")
+	return err == nil
+}
+
+// escapedParents maps run ids whose delivery needed a follow-up with at least one `bug`
+// item (05-delta-spec.json). The defect is attributed to the run that delivered it.
+func escapedParents(st *store.Store, runs []store.RunMeta) map[string]bool {
+	out := make(map[string]bool)
+	for _, r := range runs {
+		if !r.IsFollowup() || r.ParentRunID == "" {
+			continue
+		}
+		raw, err := st.ReadArtifact(r.RunID, "05-delta-spec.json")
+		if err != nil {
+			continue
+		}
+		var d contracts.DeltaSpec
+		if json.Unmarshal(raw, &d) != nil {
+			continue
+		}
+		for _, it := range d.Items {
+			if it.Kind == contracts.DeltaKindBug {
+				out[r.ParentRunID] = true
+				break
+			}
+		}
+	}
+	return out
 }
 
 func countResumes(st *store.Store, runID string) int {

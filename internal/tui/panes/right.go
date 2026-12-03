@@ -1085,6 +1085,10 @@ func (p *RightPane) renderSummaryContent(wrapW int) string {
 		StyleOnBG(ColorMuted, bg, false).Render("   Repos: ") + StyleOnBG(ColorAccent, bg, true).Render(formatProjectTags(meta.Projects))
 	ctxLines = append(ctxLines, alignOnBG(metaRow1, "", cardInnerW, bg))
 
+	if meta.IsFollowup() {
+		fuLine := fmt.Sprintf("Ajuste #%d de: %s", meta.FollowupSeq, meta.ParentRunID)
+		ctxLines = append(ctxLines, renderWrappedLinesOnBG(fuLine, cardInnerW, ColorWarn, bg, false))
+	}
 	agentInfo := fmt.Sprintf("Agente: %s (%s → %s)", meta.Agent, meta.OrchestratorModel, meta.ExecutorModel)
 	ctxLines = append(ctxLines, renderWrappedLinesOnBG(agentInfo, cardInnerW, ColorSubtext, bg, false))
 	if usageLine := FormatUsageLine(meta.TotalUsage()); usageLine != "" {

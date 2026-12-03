@@ -89,6 +89,9 @@ Each demand creates an isolated **run** identified by `YYYY-MM-DD_NN-<slug>`:
     koda resume <run_id>
     koda resume --instructions "focus on pkg/auth/token.go" <run_id>
     ```
+- **Post-Delivery Follow-ups:** When testing a `DONE` delivery reveals a defect or needs a small adjustment, report it and KODA triages **only those items** against the delivered code (no new Discovery/Spec), commits on the same branch (the open PR updates) or on a new branch if it was already merged:
+  - In the TUI: select the `DONE` run and press `f`.
+  - In the CLI: `koda followup <run_id> "login returns 500 when the password is empty" --attach crash.log`
 
 ### Execution Flow (8-Phase FSM)
 
@@ -173,6 +176,10 @@ koda run [--home <dir>] [--agent <name>] [--profile inspect|fast|standard|strict
 # Resume an interrupted, failed, cancelled, or escalated run
 koda resume [--home <dir>] [--agent <name>] [--auto-approve] \
   [--strategy <strategy>] [--instructions <text>] <run_id>
+
+# Post-delivery adjustment of a DONE run (same branch/PR, or new branch if merged)
+koda followup [--home <dir>] [--agent <name>] [--profile fast|standard|strict] \
+  [--attach <file>]... [--auto-approve] [--strategy <strategy>] <run_id> "<what failed / what to adjust>"
 
 # Offline telemetry and passive benchmark metrics (0 tokens)
 koda stats [--home <dir>] [run_id]

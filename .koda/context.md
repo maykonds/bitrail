@@ -19,6 +19,7 @@ Construir o **KODA**, binário Go único (`Go 1.22+`) com TUI estilo `lazygit`/`
 ## Workspace Local (`~/.koda/`)
 - `config.yaml`, `projects.yaml`, `skills/`, `repo-koda/PR_TEMPLATE.md`, `worktrees/<run_id>/<project>`, `runs/YYYY-MM-DD_NN-<slug>/`.
 - Artefatos por run: `meta.json`, `01-context.md`, `02-discovery.md`, `03-questions.json`, `04-answers.json`, `05-spec.json`, `05-spec.md`, `06-execution.log`, `06-gate1.json`, `07-review.json`, `07-scope-extensions.json` (opcional), `08-consolidation.json`, `09-delivery.json`.
+- Artefatos extras de follow-up (M23): `00-feedback.md` (relato + anexos), `00-followup.json` (base por repo), `05-delta-spec.json` (Contrato G).
 
 ## Fluxo FSM (Fases 1–8)
 1. `PREFLIGHT` (Go, 0 tokens) -> `01-context.md`
@@ -29,6 +30,9 @@ Construir o **KODA**, binário Go único (`Go 1.22+`) com TUI estilo `lazygit`/`
 6. `GATE 1` (Go checks + Diff Scope Guard -> `06-gate1.json`) + `GATE 2` (Blind Critic -> `07-review.json`); falha -> máx 1 `FIX_PASS` -> `ESCALATED`
 7. `CONSOLIDATE` (Orquestrador: Spec As-Built + `.koda/` + Budget Guard máx 1 compactação) -> `08-consolidation.json`
 8. `AWAITING_DELIVERY_APPROVAL` -> `DELIVERY` (Go, 0 tokens) -> `09-delivery.json` -> `DONE`
+
+## Fluxo de Follow-up (M23, `koda followup` / tecla `f`)
+`DONE` (pai) -> `StartFollowup` (`ResolveFollowupBase`, Go) -> `PREFLIGHT` delta (`01-context.md` com spec compacta do pai + relato) -> `TRIAGE` (read-only, `05-delta-spec.json` -> `05-spec.json` sintética) -> `AWAITING_SPEC_APPROVAL` -> `EXECUTE`/`GATE1`/`CRITIC` -> `CONSOLIDATE` (Go) -> `DELIVERY` (mesma branch ou branch nova). Código em `internal/orchestrator/followup.go`.
 
 ## CLIs Suportados (Orquestrador / Executor)
 - `claude`: `opus` / `sonnet`
