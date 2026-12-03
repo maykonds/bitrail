@@ -2,9 +2,7 @@ package orchestrator
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
-	"time"
 
 	"koda/internal/preflight"
 )
@@ -17,18 +15,7 @@ const (
 
 // impactOptions returns the preflight impact options from guardrails.impact (nil = disabled).
 func (s *RunSession) impactOptions() *preflight.ImpactOptions {
-	ic := s.engine.deps.Config.Guardrails.Impact
-	if ic.Disabled {
-		return nil
-	}
-	opts := &preflight.ImpactOptions{HistoryCommits: ic.HistoryCommits}
-	if ic.TimeoutMS > 0 {
-		opts.Timeout = time.Duration(ic.TimeoutMS) * time.Millisecond
-	}
-	if s.engine.deps.HomeDir != "" {
-		opts.CacheDir = filepath.Join(s.engine.deps.HomeDir, "cache", "impact")
-	}
-	return opts
+	return preflight.ImpactOptionsFromConfig(s.engine.deps.Config.Guardrails.Impact, s.engine.deps.HomeDir)
 }
 
 // writeImpactArtifacts persists 01-impact.json / 01-impact.md (best-effort: the map is

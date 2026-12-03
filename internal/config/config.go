@@ -474,6 +474,9 @@ type InitResult struct {
 	HomeDir string
 	Created []string
 	Skipped []string
+	// Updated lists koda-owned skills rewritten by `koda init --upgrade` (the previous
+	// content is kept next to each one as <file>.bak).
+	Updated []string
 }
 
 var projectIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -719,6 +722,18 @@ func (p *ProjectsFile) Validate() error {
 // InitHome initializes a KODA workspace directory (~/.koda) using the embedded templates.
 // Existing files are preserved unless force is true.
 func InitHome(homeDir string, force bool) (*InitResult, error) {
+	return initHome(homeDir, force, false)
+}
+
+// UpgradeHome is InitHome plus a refresh of the koda-owned skills (skills/phases, skills/intent):
+// each one that differs from the embedded template is rewritten and its previous content kept
+// as <file>.bak. config.yaml, projects.yaml and operator skills (global, stacks, projects)
+// are never touched.
+func UpgradeHome(homeDir string) (*InitResult, error) {
+	return initHome(homeDir, false, true)
+}
+
+func initHome(homeDir string, force, upgrade bool) (*InitResult, error) {
 	if strings.TrimSpace(homeDir) == "" {
 		return nil, fmt.Errorf("homeDir is required")
 	}
@@ -747,6 +762,9 @@ func InitHome(homeDir string, force bool) (*InitResult, error) {
 	res := &InitResult{HomeDir: expanded}
 
 	err = fs.WalkDir(templates.FS, ".", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr == nil && !d.IsDir() && upgrade && !force && isBuiltinSkillTemplate(path) {
+			return upgradeBuiltinSkill(expanded, path, res)
+		}
 		if walkErr != nil {
 			return walkErr
 		}
@@ -810,4 +828,42 @@ func deepCopyYAML(in, out any) error {
 		return err
 	}
 	return yaml.Unmarshal(raw, out)
+}
+
+// isBuiltinSkillTemplate reports whether an embedded template path is a koda-owned skill.
+func isBuiltinSkillTemplate(path string) bool {
+	return strings.HasPrefix(path, "skills/phases/") || strings.HasPrefix(path, "skills/intent/")
+}
+
+// upgradeBuiltinSkill writes the embedded template path into homeDir when missing or different,
+// backing up a different existing file as <file>.bak first.
+func upgradeBuiltinSkill(homeDir, path string, res *InitResult) error {
+	data, err := templates.FS.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read embedded template %s: %w", path, err)
+	}
+	dest := filepath.Join(homeDir, filepath.FromSlash(path))
+	current, err := os.ReadFile(dest)
+	switch {
+	case err == nil && string(current) == string(data):
+		res.Skipped = append(res.Skipped, path)
+		return nil
+	case err == nil:
+		if err := store.WriteFileAtomic(dest+".bak", current, 0o644); err != nil {
+			return fmt.Errorf("backup %s: %w", dest, err)
+		}
+		if err := store.WriteFileAtomic(dest, data, 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", dest, err)
+		}
+		res.Updated = append(res.Updated, path)
+		return nil
+	case os.IsNotExist(err):
+		if err := store.WriteFileAtomic(dest, data, 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", dest, err)
+		}
+		res.Created = append(res.Created, path)
+		return nil
+	default:
+		return fmt.Errorf("read %s: %w", dest, err)
+	}
 }

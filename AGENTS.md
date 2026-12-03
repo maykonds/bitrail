@@ -7,7 +7,8 @@ TUI orquestradora em Go (Bubble Tea) que coordena agentes CLI locais (`claude`, 
 - `go test -race ./...` — suíte de testes com race detector (obrigatória)
 - `go build ./cmd/koda` — compila o binário único `koda`
 - `koda init` — inicializa `~/.koda/` com templates padrão
-- `koda preflight "@projeto texto"` — executa pre-flight determinístico (< 500 ms, 0 tokens)
+- `koda preflight [--impact] "@projeto texto"` — executa pre-flight determinístico (< 500 ms, 0 tokens; `--impact` adiciona o mapa de impacto, fora do orçamento de 500 ms)
+- `koda init --upgrade` — atualiza as skills do koda (`phases/`, `intent/`) no home, com `.bak` das alteradas
 
 ## Memória Arquitetural (`.koda/`)
 Leia antes de alterar qualquer pacote:

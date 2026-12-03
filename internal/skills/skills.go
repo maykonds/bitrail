@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"koda/templates"
 )
 
 // ComposeOptions controls which layers are assembled by the 4-layer skill composer.
@@ -109,6 +111,12 @@ func (c *Composer) Compose(opts ComposeOptions) (ComposedSkills, error) {
 		}
 		fullPath := filepath.Join(c.skillsDir, filepath.FromSlash(cleanRel))
 		data, err := os.ReadFile(fullPath)
+		if os.IsNotExist(err) {
+			// Homes initialized by an older koda lack newer built-in skills: use the embedded copy.
+			if embedded, ok := EmbeddedBuiltin(cleanRel); ok {
+				data, err = embedded, nil
+			}
+		}
 		if err != nil {
 			if os.IsNotExist(err) && !required {
 				return nil
@@ -224,4 +232,28 @@ func (c *Composer) ComposeExplicit(relPaths ...string) (ComposedSkills, error) {
 		})
 	}
 	return result, nil
+}
+
+// BuiltinDirs are the skill folders koda owns (shipped as embedded templates and refreshed by
+// `koda init --upgrade`); global/, stacks/ and projects/ belong to the operator.
+var BuiltinDirs = []string{"phases/", "intent/"}
+
+// IsBuiltin reports whether relPath (slash-separated, relative to the skills dir) is a
+// koda-owned skill.
+func IsBuiltin(relPath string) bool {
+	for _, d := range BuiltinDirs {
+		if strings.HasPrefix(relPath, d) {
+			return true
+		}
+	}
+	return false
+}
+
+// EmbeddedBuiltin returns the embedded template of a koda-owned skill (phases/, intent/).
+func EmbeddedBuiltin(relPath string) ([]byte, bool) {
+	if !IsBuiltin(relPath) {
+		return nil, false
+	}
+	data, err := templates.FS.ReadFile("skills/" + relPath)
+	return data, err == nil
 }

@@ -89,3 +89,17 @@ func TestPhaseSchemaHintShippedTemplates(t *testing.T) {
 		}
 	}
 }
+
+func TestComposeFallsBackToEmbeddedBuiltinSkills(t *testing.T) {
+	dir := t.TempDir() // an old home: no phases/triage.md, no stacks/x.md
+	got, err := New(dir).Compose(ComposeOptions{Phase: "triage", PhaseOnly: true})
+	if err != nil || len(got.Entries) != 1 || !strings.Contains(got.Entries[0].Content, "Triage") {
+		t.Fatalf("embedded phase fallback: %+v %v", got, err)
+	}
+	if _, err := New(dir).Compose(ComposeOptions{Phase: "does-not-exist", PhaseOnly: true}); err == nil {
+		t.Fatal("unknown phase must still fail")
+	}
+	if IsBuiltin("stacks/go.md") || IsBuiltin("global/base.md") || !IsBuiltin("intent/intent-compiler.md") {
+		t.Fatal("only phases/ and intent/ are koda-owned")
+	}
+}

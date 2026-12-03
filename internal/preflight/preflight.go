@@ -49,7 +49,7 @@ type Request struct {
 	MaxTreeEntries  int
 	MaxKeyFileBytes int
 	// Impact enables the deterministic impact map (M24) and per-area memory loading; nil keeps
-	// the plain preflight (used by `koda preflight`, which must stay < 500 ms).
+	// the plain preflight (`koda preflight` without --impact, which must stay < 500 ms).
 	Impact *ImpactOptions
 	// MaxAreas caps .koda/areas/*.md loaded per project (<= 0 = DefaultMaxAreasPerRun).
 	MaxAreas int

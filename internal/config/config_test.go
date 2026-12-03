@@ -315,3 +315,46 @@ func TestPRProviderGlobalValidationAndClone(t *testing.T) {
 		t.Fatalf("Clone lost pr_provider: %q", got)
 	}
 }
+
+func TestUpgradeHomeRefreshesOnlyBuiltinSkills(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".koda")
+	if _, err := InitHome(home, false); err != nil {
+		t.Fatal(err)
+	}
+	stale := filepath.Join(home, "skills", "phases", "consolidate.md")
+	cfgPath := filepath.Join(home, "config.yaml")
+	base := filepath.Join(home, "skills", "global", "base.md")
+	triage := filepath.Join(home, "skills", "phases", "triage.md")
+	for p, content := range map[string]string{stale: "old consolidate\n", cfgPath: "active_agent: mine\n", base: "my rules\n"} {
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.Remove(triage)
+
+	res, err := UpgradeHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(res.Updated, ",") != "skills/phases/consolidate.md" {
+		t.Fatalf("updated = %v", res.Updated)
+	}
+	if bak, _ := os.ReadFile(stale + ".bak"); string(bak) != "old consolidate\n" {
+		t.Fatalf("backup = %q", bak)
+	}
+	if now, _ := os.ReadFile(stale); string(now) == "old consolidate\n" {
+		t.Fatal("stale built-in skill not refreshed")
+	}
+	if _, err := os.Stat(triage); err != nil {
+		t.Fatalf("missing built-in skill not created: %v", err)
+	}
+	for p, want := range map[string]string{cfgPath: "active_agent: mine\n", base: "my rules\n"} {
+		if got, _ := os.ReadFile(p); string(got) != want {
+			t.Fatalf("%s overwritten: %q", p, got)
+		}
+	}
+	again, _ := UpgradeHome(home)
+	if len(again.Updated) != 0 || len(again.Created) != 0 {
+		t.Fatalf("second upgrade must be a no-op: %+v", again)
+	}
+}

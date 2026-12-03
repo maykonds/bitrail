@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -56,7 +57,8 @@ type Request struct {
 	Env       []string
 	// AllowedCommands are shell command prefixes pre-authorized in either mode (rendered via
 	// the agent's allowed_tools_flag/format/encoding). ModeReadOnly callers must pass only
-	// non-mutating commands. Ignored when the agent has no allow-rule mechanism.
+	// non-mutating commands; when they pass none, ReadOnlyCommands is used. Ignored when the
+	// agent has no allow-rule mechanism.
 	AllowedCommands []string
 	// MaxBudgetUSD optionally bounds spend for a single invocation on CLIs that support it
 	// natively (e.g. claude --max-budget-usd). <= 0 means unset.
@@ -142,4 +144,39 @@ type AgentRunner interface {
 	CheckBinary() (string, error)
 	BuildArgs(req Request) (args []string, model string, err error)
 	Run(ctx context.Context, req Request) (<-chan StreamEvent, <-chan Result)
+}
+
+// ReadOnlyCommands are the shell command prefixes pre-authorized for read-only calls that do
+// not pass their own AllowedCommands (on CLIs that search via the shell). Headless agents cannot prompt for permission, so
+// without them agents that search via the shell (agy) get every call denied and the phase
+// returns empty output. Deliberately excluded because they can write or execute: find
+// (-delete/-exec), sed (-i), awk (system), sort/uniq/tree (output files), xargs.
+var ReadOnlyCommands = []string{
+	"ls", "cat", "head", "tail", "wc", "grep", "cut", "stat", "file", "pwd",
+	"git grep", "git ls-files", "git log", "git show", "git blame", "git status",
+}
+
+// effectiveAllowedCommands returns req.AllowedCommands, or ReadOnlyCommands for a read-only
+// request that passes none on a CLI that searches via the shell (caps.SingleCommandShell;
+// claude's plan mode has native read/search tools and keeps its args unchanged). The bool
+// reports whether the default list was injected.
+func effectiveAllowedCommands(req Request, caps Capabilities) ([]string, bool) {
+	if len(req.AllowedCommands) > 0 || !caps.SingleCommandShell || (req.Mode != "" && req.Mode != ModeReadOnly) {
+		return req.AllowedCommands, false
+	}
+	return ReadOnlyCommands, true
+}
+
+// singleCommandShellHint tells agents whose CLI denies chained shell commands in headless mode
+// (agy flags pipes/`;`/`&&` as unsafe and auto-denies them) how to use the pre-approved list.
+func singleCommandShellHint(cmds []string) string {
+	var b strings.Builder
+	b.WriteString("\n\n---\n\n## Shell (headless, read-only)\n")
+	b.WriteString("Run ONE simple command per shell call: no pipes, `;`, `&&`, redirections or subshells " +
+		"(chained commands are auto-denied and the turn is wasted). Pre-approved prefixes:")
+	for _, c := range cmds {
+		b.WriteString(" `" + c + "`")
+	}
+	b.WriteString(". Prefer `git grep` / `git ls-files` over `find`; prefer built-in read/search tools when available.\n")
+	return b.String()
 }

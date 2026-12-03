@@ -103,7 +103,8 @@ func (r *CLIRunner) BuildArgs(req Request) ([]string, string, error) {
 
 	// Pre-authorized commands apply in both modes; read-only callers pass only
 	// non-mutating commands (e.g. INSPECT) and most pass none.
-	args = append(args, r.allowedToolArgs(req.AllowedCommands)...)
+	allowed, _ := effectiveAllowedCommands(req, caps)
+	args = append(args, r.allowedToolArgs(allowed)...)
 
 	if req.MaxBudgetUSD > 0 && caps.SupportsMaxBudgetUSD {
 		args = append(args, "--max-budget-usd", fmt.Sprintf("%.4f", req.MaxBudgetUSD))
@@ -209,7 +210,13 @@ func (r *CLIRunner) Run(ctx context.Context, req Request) (<-chan StreamEvent, <
 			cmd.Dir = req.WorkDir
 		}
 		cmd.Env = append(SanitizeEnv(os.Environ()), req.Env...)
-		cmd.Stdin = strings.NewReader(req.Prompt)
+		prompt := req.Prompt
+		if allowed, injected := effectiveAllowedCommands(req, caps); injected {
+			if flag, _, _ := r.cfg.EffectiveAllowedTools(); flag != "" {
+				prompt += singleCommandShellHint(allowed)
+			}
+		}
+		cmd.Stdin = strings.NewReader(prompt)
 
 		stdoutPipe, err := cmd.StdoutPipe()
 		if err != nil {

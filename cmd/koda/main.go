@@ -148,9 +148,13 @@ func resolveHome(flagHome string) (string, error) {
 func runInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	force := fs.Bool("force", false, "overwrite existing files in KODA home")
+	upgrade := fs.Bool("upgrade", false, "refresh koda-owned skills (skills/phases, skills/intent) to this version, keeping <file>.bak of changed ones; config, projects and your own skills are untouched")
 	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *force && *upgrade {
+		return fmt.Errorf("--force and --upgrade are mutually exclusive")
 	}
 
 	homeDir, err := resolveHome(*homeFlag)
@@ -158,7 +162,12 @@ func runInit(args []string) error {
 		return err
 	}
 
-	res, err := config.InitHome(homeDir, *force)
+	var res *config.InitResult
+	if *upgrade {
+		res, err = config.UpgradeHome(homeDir)
+	} else {
+		res, err = config.InitHome(homeDir, *force)
+	}
 	if err != nil {
 		return err
 	}
@@ -166,12 +175,19 @@ func runInit(args []string) error {
 	fmt.Printf("KODA workspace initialized at %s\n", res.HomeDir)
 	fmt.Printf("  created: %d file(s)\n", len(res.Created))
 	fmt.Printf("  skipped: %d file(s)\n", len(res.Skipped))
+	if *upgrade {
+		fmt.Printf("  updated: %d skill(s)\n", len(res.Updated))
+		for _, u := range res.Updated {
+			fmt.Printf("    %s (previous: %s.bak)\n", u, u)
+		}
+	}
 	return nil
 }
 
 func runPreflight(args []string) error {
 	fs := flag.NewFlagSet("preflight", flag.ContinueOnError)
 	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	impact := fs.Bool("impact", false, "also compute the deterministic impact map and per-area memory, as a run does (0 tokens; exempt from the 500 ms budget)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -213,12 +229,20 @@ func runPreflight(args []string) error {
 		return fmt.Errorf("create run: %w", err)
 	}
 
+	var impactOpts *preflight.ImpactOptions
+	if *impact {
+		if impactOpts = preflight.ImpactOptionsFromConfig(cfg.Guardrails.Impact, homeDir); impactOpts == nil {
+			fmt.Fprintln(os.Stderr, "warning: guardrails.impact.disabled is set; --impact ignored")
+		}
+	}
 	res, err := preflight.Run(context.Background(), preflight.Request{
 		RunID:        meta.RunID,
 		Timestamp:    meta.CreatedAt,
 		Prompt:       prompt,
 		ProjectsFile: pf,
 		SkillsDir:    filepath.Join(homeDir, "skills"),
+		Impact:       impactOpts,
+		MaxAreas:     cfg.Guardrails.Impact.MaxAreasPerRun,
 	})
 	if err != nil {
 		meta.State = store.StateError
@@ -234,8 +258,15 @@ func runPreflight(args []string) error {
 	fmt.Printf("Run ID:   %s\n", meta.RunID)
 	fmt.Printf("Projects: %s\n", strings.Join(res.Projects, ", "))
 	fmt.Printf("Context:  %s\n", contextPath)
+	if res.Impact != nil {
+		_ = st.WriteJSONArtifact(meta.RunID, "01-impact.json", res.Impact)
+		if err := st.WriteArtifact(meta.RunID, "01-impact.md", []byte(res.Impact.Markdown())); err == nil {
+			callers, co, areas := res.Impact.Counts()
+			fmt.Printf("Impact:   %s (%d reference(s), %d co-change, %d area(s))\n", filepath.Join(st.RunDir(meta.RunID), "01-impact.md"), callers, co, areas)
+		}
+	}
 	fmt.Printf("Elapsed:  %d ms\n", res.Duration.Milliseconds())
-	if res.Duration > 500*time.Millisecond {
+	if res.Duration > 500*time.Millisecond && impactOpts == nil {
 		fmt.Fprintf(os.Stderr, "warning: preflight took %s (> 500ms budget)\n", res.Duration)
 	}
 	return nil

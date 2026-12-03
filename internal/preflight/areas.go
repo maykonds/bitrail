@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"koda/internal/config"
 	"koda/internal/contracts"
 	"koda/internal/gitops"
 )
@@ -164,4 +166,20 @@ func FilesMatching(ctx context.Context, repoDir string, globs []string, max int)
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// ImpactOptionsFromConfig maps guardrails.impact to ImpactOptions (nil = disabled). homeDir,
+// when set, hosts the per-HEAD cache under <home>/cache/impact.
+func ImpactOptionsFromConfig(ic config.ImpactConfig, homeDir string) *ImpactOptions {
+	if ic.Disabled {
+		return nil
+	}
+	opts := &ImpactOptions{HistoryCommits: ic.HistoryCommits}
+	if ic.TimeoutMS > 0 {
+		opts.Timeout = time.Duration(ic.TimeoutMS) * time.Millisecond
+	}
+	if homeDir != "" {
+		opts.CacheDir = filepath.Join(homeDir, "cache", "impact")
+	}
+	return opts
 }

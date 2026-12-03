@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"koda/internal/agents"
 	"koda/internal/config"
 	"koda/internal/contracts"
 	"koda/internal/gitops"
@@ -54,13 +55,8 @@ func buildFastSpec(runID, prompt string, projects []string, pf *config.ProjectsF
 }
 
 // inspectReadOnlyCommands are the shell command prefixes pre-authorized for the INSPECT
-// profile. Headless agents cannot prompt for permission, so without them agents that search
-// via the shell (agy) get every call denied. Deliberately excluded because they can write or
-// execute: find (-delete/-exec), sed (-i), awk (system), sort/uniq/tree (output files), xargs.
-var inspectReadOnlyCommands = []string{
-	"ls", "cat", "head", "tail", "wc", "grep", "cut", "stat", "file", "pwd",
-	"git grep", "git ls-files", "git log", "git show", "git blame", "git status",
-}
+// profile (the same default every read-only call gets; listed in the prompt as well).
+var inspectReadOnlyCommands = agents.ReadOnlyCommands
 
 // buildInspectPrompt builds the single-shot read-only prompt for the INSPECT profile.
 // allowedCmds is listed explicitly because some agents (agy) receive allow-rules via
@@ -75,7 +71,7 @@ func buildInspectPrompt(skillsMD, runID, contextMD string, allowedCmds []string)
 	b.WriteString("Answer the user's demand accurately and concisely using direct evidence from the repository (file paths, symbols, line numbers). Do NOT modify any files.\n\n")
 	if len(allowedCmds) > 0 {
 		b.WriteString("## Allowed shell commands (headless, non-interactive)\n")
-		b.WriteString("Only these command prefixes are pre-approved; any other shell command is auto-denied and wastes the turn. Pipes/`&&` are allowed only when every segment is in the list. Prefer your built-in read/search tools when available.\n")
+		b.WriteString("Only these command prefixes are pre-approved; any other shell command is auto-denied and wastes the turn. Run ONE command per shell call: some agents (agy) auto-deny pipes, `;` and `&&` even when every segment is listed. Prefer your built-in read/search tools when available.\n")
 		for _, c := range allowedCmds {
 			fmt.Fprintf(&b, "- `%s`\n", c)
 		}

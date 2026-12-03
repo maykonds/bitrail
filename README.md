@@ -162,11 +162,16 @@ koda tui [--home <dir>]
 # Initialize ~/.koda/ with default config, projects, PR template, and skills
 koda init [--force] [--home <dir>]
 
+# After updating koda: refresh its own skills (skills/phases, skills/intent), keeping <file>.bak
+# of changed ones; config.yaml, projects.yaml and your global/stack/project skills are untouched
+koda init --upgrade [--home <dir>]
+
 # Analyze a registered project (read-only) and generate AGENTS.md + .koda/
 koda init-repo [--home <dir>] [--agent <name>] [--force] <project>
 
-# Run deterministic pre-flight only (< 500 ms, 0 tokens)
-koda preflight [--home <dir>] "<prompt with @project>"
+# Run deterministic pre-flight only (< 500 ms, 0 tokens); --impact adds the impact map
+# and per-area memory exactly as a run computes them (01-impact.md)
+koda preflight [--home <dir>] [--impact] "<prompt with @project>"
 
 # Run the full headless FSM (Phases 1-8)
 koda run [--home <dir>] [--agent <name>] [--profile inspect|fast|standard|strict] \

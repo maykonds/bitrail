@@ -732,3 +732,44 @@ func TestBuildArgsAllowedCommandsAgySettingsJSON(t *testing.T) {
 		t.Fatalf("agy args=%v, want %v", args, want)
 	}
 }
+
+// agy searches via its shell tool and auto-denies unlisted commands in headless mode: read-only
+// calls without explicit commands get ReadOnlyCommands plus the one-command-per-call hint.
+func TestAgyReadOnlyDefaultsToReadOnlyCommands(t *testing.T) {
+	agy, err := NewRunner("agy", config.AgentConfig{
+		Binary:    "agy",
+		ModelFlag: "--model",
+		Models:    config.AgentModelsConfig{Orchestrator: "neon", Executor: "hydrogen"},
+		Modes:     config.AgentModesConfig{ReadOnly: []string{"--mode", "plan"}, Execute: []string{"--mode", "accept-edits"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _, _ := agy.BuildArgs(Request{Role: RoleOrchestrator, Mode: ModeReadOnly})
+	if len(args) < 6 || args[4] != "--settings" || !strings.Contains(args[5], `"command(git grep)"`) || !strings.Contains(args[5], `"command(ls)"`) {
+		t.Fatalf("agy read_only args lack default allow-rules: %v", args)
+	}
+	for _, unsafe := range []string{"command(find)", "command(sed)", "command(xargs)"} {
+		if strings.Contains(args[5], unsafe) {
+			t.Fatalf("%s must not be pre-approved: %s", unsafe, args[5])
+		}
+	}
+	args, _, _ = agy.BuildArgs(Request{Role: RoleExecutor, Mode: ModeExecute})
+	if want := []string{"--model", "hydrogen", "--mode", "accept-edits"}; !reflect.DeepEqual(args, want) {
+		t.Fatalf("agy execute args=%v, want %v", args, want)
+	}
+
+	caps := CapabilitiesForBinary("agy")
+	if got, injected := effectiveAllowedCommands(Request{Mode: ModeReadOnly}, caps); !injected || len(got) != len(ReadOnlyCommands) {
+		t.Fatalf("default not injected: %v %v", got, injected)
+	}
+	if _, injected := effectiveAllowedCommands(Request{Mode: ModeReadOnly, AllowedCommands: []string{"ls"}}, caps); injected {
+		t.Fatal("explicit commands (INSPECT) must not be replaced")
+	}
+	if _, injected := effectiveAllowedCommands(Request{Mode: ModeReadOnly}, CapabilitiesForBinary("claude")); injected {
+		t.Fatal("claude keeps its read-only args unchanged")
+	}
+	if hint := singleCommandShellHint([]string{"git grep"}); !strings.Contains(hint, "ONE simple command") || !strings.Contains(hint, "`git grep`") {
+		t.Fatalf("hint = %q", hint)
+	}
+}

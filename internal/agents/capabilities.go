@@ -16,6 +16,11 @@ type Capabilities struct {
 	SupportsMaxBudgetUSD         bool
 	SupportsNoSessionPersistence bool
 	NoSessionPersistenceFlag     string
+	// SingleCommandShell: the CLI searches via its shell tool and auto-denies, in headless mode,
+	// both unlisted commands and chained ones (pipes, `;`, `&&`) even when every segment is
+	// allow-listed (agy's tool safety monitor). Read-only calls then get ReadOnlyCommands as
+	// allow-rules and a one-command-per-call hint in the prompt.
+	SingleCommandShell bool
 }
 
 // CapabilitiesForBinary returns the verified capability set for a local agent CLI binary.
@@ -39,6 +44,7 @@ func CapabilitiesForBinary(binary string) Capabilities {
 			SupportsJSONSchema:     true,
 			JSONSchemaFlag:         "--json-schema",
 			JSONSchemaRequiresFile: false,
+			SingleCommandShell:     true,
 		}
 	case "codex":
 		return Capabilities{
