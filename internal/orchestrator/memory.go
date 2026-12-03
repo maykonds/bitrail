@@ -8,6 +8,7 @@ import (
 
 	"koda/internal/config"
 	"koda/internal/contracts"
+	"koda/internal/preflight"
 	"koda/internal/store"
 )
 
@@ -59,6 +60,24 @@ func CheckMemoryBudgets(project, workDir string, budgets config.MemoryBudgetsCon
 				Lines:    lines,
 				MaxLines: c.max,
 			})
+		}
+	}
+
+	// Per-area memory (M24): every .koda/areas/<area>.md has its own cap.
+	areaMax := budgets.EffectiveAreaMDMaxLines()
+	if entries, err := os.ReadDir(filepath.Join(workDir, filepath.FromSlash(contracts.AreasDir))); err == nil {
+		for _, e := range entries {
+			rel := contracts.AreasDir + "/" + e.Name()
+			if e.IsDir() || !contracts.IsAreaFile(rel) {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(workDir, filepath.FromSlash(rel)))
+			if err != nil {
+				continue
+			}
+			if lines := CountLines(string(data)); lines > areaMax {
+				violations = append(violations, BudgetViolation{Project: project, File: rel, Lines: lines, MaxLines: areaMax})
+			}
 		}
 	}
 	return violations
@@ -193,6 +212,17 @@ func applyMemoryUpdate(workDir, runID string, upd contracts.MemoryUpdate) error 
 		newContent = newContent + "\n<!-- source: " + strings.TrimSpace(runID) + " -->"
 	}
 
+	if contracts.IsAreaFile(upd.File) {
+		updated, ok := applyAreaUpdate(existing, upd, newContent)
+		if !ok {
+			return nil
+		}
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+			return err
+		}
+		return store.WriteFileAtomic(fullPath, []byte(strings.TrimRight(updated, "\n")+"\n"), 0o644)
+	}
+
 	var updated string
 	switch upd.Action {
 	case "upsert_section":
@@ -285,4 +315,59 @@ func appendBlock(doc, block string) string {
 		return block + "\n"
 	}
 	return trimmed + "\n\n" + block + "\n"
+}
+
+// applyAreaUpdate updates an area memory file (M24). A missing area is created only when the
+// update carries `paths` globs (an area without globs would never load); the frontmatter of
+// an existing area is preserved verbatim.
+func applyAreaUpdate(existing string, upd contracts.MemoryUpdate, content string) (string, bool) {
+	if strings.TrimSpace(existing) == "" {
+		if len(upd.Paths) == 0 {
+			return "", false
+		}
+		existing = preflight.RenderArea(upd.Paths, "# Área: "+contracts.AreaName(upd.File)+"\n\n"+contracts.LandmineHeading)
+	}
+	switch upd.Action {
+	case "append_landmine":
+		return appendToSection(existing, contracts.LandmineHeading, content), true
+	case "upsert_section":
+		return upsertMarkdownSection(existing, upd.SectionOrID, content), true
+	}
+	return "", false
+}
+
+// appendToSection appends item at the end of section heading (created at the end when absent).
+func appendToSection(doc, heading, item string) string {
+	lines := strings.Split(strings.TrimRight(doc, "\n"), "\n")
+	start := -1
+	for i, l := range lines {
+		if strings.EqualFold(strings.TrimSpace(l), heading) {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return appendBlock(doc, heading+"\n"+item)
+	}
+	end := len(lines)
+	for i := start + 1; i < len(lines); i++ {
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "## ") {
+			end = i
+			break
+		}
+	}
+	// Insert after the last non-blank line of the section.
+	at := end
+	for at > start+1 && strings.TrimSpace(lines[at-1]) == "" {
+		at--
+	}
+	out := append([]string{}, lines[:at]...)
+	out = append(out, strings.Split(item, "\n")...)
+	if at < len(lines) {
+		if end < len(lines) && at == end {
+			out = append(out, "")
+		}
+		out = append(out, lines[at:]...)
+	}
+	return strings.Join(out, "\n") + "\n"
 }

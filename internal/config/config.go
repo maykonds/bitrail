@@ -61,6 +61,8 @@ type GuardrailsConfig struct {
 	// FastMaxChangedFiles caps how many non-exempt files a FAST-profile run may modify
 	// before being automatically promoted to STANDARD (Blind Critic). <= 0 means default 5.
 	FastMaxChangedFiles int `yaml:"fast_max_changed_files,omitempty"`
+	// Impact configures the deterministic impact map and per-area memory (M24).
+	Impact ImpactConfig `yaml:"impact,omitempty"`
 	// MaxFollowupsPerChain caps post-delivery follow-up runs per original demand (M23).
 	// <= 0 means default 3.
 	MaxFollowupsPerChain int `yaml:"max_followups_per_chain,omitempty"`
@@ -114,6 +116,15 @@ func (g GuardrailsConfig) EffectiveFastMaxChangedFiles() int {
 		return DefaultFastMaxChangedFiles
 	}
 	return g.FastMaxChangedFiles
+}
+
+// ImpactConfig tunes the deterministic impact map (01-impact.md, M24). Zero values = defaults.
+type ImpactConfig struct {
+	// Disabled turns off the impact map and per-area memory loading.
+	Disabled       bool `yaml:"disabled,omitempty"`
+	TimeoutMS      int  `yaml:"timeout_ms,omitempty"`        // default 1500 per project
+	HistoryCommits int  `yaml:"history_commits,omitempty"`   // default 500
+	MaxAreasPerRun int  `yaml:"max_areas_per_run,omitempty"` // default 3 per project
 }
 
 // DefaultMaxFollowupsPerChain bounds human-triggered follow-ups of one demand (M23).
@@ -230,6 +241,19 @@ type MemoryBudgetsConfig struct {
 	ContextMDMaxLines   int `yaml:"context_md_max_lines"`
 	RulesMDMaxLines     int `yaml:"rules_md_max_lines"`
 	DecisionsMDMaxLines int `yaml:"decisions_md_max_lines"`
+	// AreaMDMaxLines caps each .koda/areas/<area>.md (M24); <= 0 means default 120.
+	AreaMDMaxLines int `yaml:"area_md_max_lines,omitempty"`
+}
+
+// DefaultAreaMDMaxLines is the per-area memory budget (M24).
+const DefaultAreaMDMaxLines = 120
+
+// EffectiveAreaMDMaxLines returns area_md_max_lines or its default.
+func (m MemoryBudgetsConfig) EffectiveAreaMDMaxLines() int {
+	if m.AreaMDMaxLines <= 0 {
+		return DefaultAreaMDMaxLines
+	}
+	return m.AreaMDMaxLines
 }
 
 // DeliveryConfig defines deterministic Git/PR delivery behavior.

@@ -8,7 +8,7 @@ Construir o **KODA**, binário Go único (`Go 1.22+`) com TUI estilo `lazygit`/`
 - `internal/config`: load, validação e save atômico de `~/.koda/config.yaml` (incluindo `delivery.pr_provider`, `gitea_hosts`, `gh_binary`, `tea_binary`) e `~/.koda/projects.yaml` (incluindo `pr_provider` por projeto) + `InitHome`.
 - `internal/contracts`: structs Go dos Contratos A–F + `InitRepoReport` + `CompactionReport`, extrator de marcadores KODA JSON, validação de invariantes e renderização de `05-spec.md`.
 - `internal/skills`: compositor de 4 camadas (`global -> stack -> project -> phase`).
-- `internal/preflight`: parser `@([a-zA-Z0-9_-]+)`, coleta determinística (`git status`, branch, `.koda/`, `key_files`, árvore enxuta) -> `01-context.md` (< 500 ms, 0 tokens).
+- `internal/preflight`: mapa de impacto (`impact.go`, M24) e memória por área (`areas.go`: `.koda/areas/*.md` com `paths:`); parser `@([a-zA-Z0-9_-]+)`, coleta determinística (`git status`, branch, `.koda/`, `key_files`, árvore enxuta) -> `01-context.md` (< 500 ms, 0 tokens).
 - `internal/store`: gestão de `~/.koda/runs/YYYY-MM-DD_NN-<slug>/`, `meta.json`, escrita atômica (`tmp + rename`) e listagem ordenada.
 - `internal/agents`: interface `AgentRunner`, adapters (`claude`, `agy`, `codex`), isolamento de process group (`proc_unix.go` `Setpgid: true` / `proc_windows.go` Job Object), streaming `stream-json` e `RunJSON[T]` com reparo curto (máx. 2).
 - `internal/gitops`: `git worktree`, symlinks de path deps externas no run dir (`pathdeps.go`), diff, Diff Scope Guard, resolução de PR provider (`prprovider.go`: `gh`/`tea`/`auto` por host de `origin` + `gitea_hosts` + `exec.LookPath`), branches `<commit_type>/koda-<slug>`, commits atômicos (código + `docs(koda)`), `git push` e abertura de PR (`gh`/`tea`) via `text/template` (0 tokens).
@@ -19,6 +19,7 @@ Construir o **KODA**, binário Go único (`Go 1.22+`) com TUI estilo `lazygit`/`
 ## Workspace Local (`~/.koda/`)
 - `config.yaml`, `projects.yaml`, `skills/`, `repo-koda/PR_TEMPLATE.md`, `worktrees/<run_id>/<project>`, `runs/YYYY-MM-DD_NN-<slug>/`.
 - Artefatos por run: `meta.json`, `01-context.md`, `02-discovery.md`, `03-questions.json`, `04-answers.json`, `05-spec.json`, `05-spec.md`, `06-execution.log`, `06-gate1.json`, `07-review.json`, `07-scope-extensions.json` (opcional), `08-consolidation.json`, `09-delivery.json`.
+- `01-impact.json` / `01-impact.md` (M24, quando `guardrails.impact` ativo); cache em `~/.koda/cache/impact/<proj>/<head>-<n>.json`.
 - Artefatos extras de follow-up (M23): `00-feedback.md` (relato + anexos), `00-followup.json` (base por repo), `05-delta-spec.json` (Contrato G).
 
 ## Fluxo FSM (Fases 1–8)

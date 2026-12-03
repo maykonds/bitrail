@@ -13,6 +13,7 @@ import (
 	"koda/internal/config"
 	"koda/internal/contracts"
 	"koda/internal/gitops"
+	"koda/internal/preflight"
 	"koda/internal/skills"
 	"koda/internal/store"
 	"koda/templates"
@@ -704,4 +705,51 @@ func buildTriagePrompt(skillMD, runID, parentRunID, contextMD string, workDirs m
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+// followupLandmines turns `bug` items of the triage into deterministic area landmines (M24):
+// only areas that already exist and whose globs match the item's files are touched — no area
+// is invented. Each item yields at most one landmine.
+func (s *RunSession) followupLandmines(rs *runState) []contracts.MemoryUpdate {
+	raw, err := s.engine.deps.Store.ReadArtifact(s.runID, deltaSpecArtifact)
+	if err != nil {
+		return nil
+	}
+	var delta contracts.DeltaSpec
+	if json.Unmarshal(raw, &delta) != nil {
+		return nil
+	}
+	var out []contracts.MemoryUpdate
+	for _, it := range delta.Items {
+		if it.Kind != contracts.DeltaKindBug || strings.TrimSpace(it.RootCauseHypothesis) == "" {
+			continue
+		}
+		workDir := rs.workDirs[it.Project]
+		if workDir == "" {
+			continue
+		}
+		files := make([]string, 0, len(it.Files))
+		for _, f := range it.Files {
+			files = append(files, f.Path)
+		}
+		areas := preflight.AreasForFiles(workDir, files, 1)
+		if len(areas) == 0 {
+			continue
+		}
+		verify := "revisar " + strings.Join(files, ", ")
+		if len(it.Verify) > 0 {
+			verify = "`" + strings.Join(it.Verify, "`, `") + "`"
+		}
+		content := fmt.Sprintf("- **Gatilho:** %s → **Efeito:** %s (causa: %s) → **Verificar:** %s",
+			"`"+strings.Join(files, "`, `")+"`", it.Summary, it.RootCauseHypothesis, verify)
+		out = append(out, contracts.MemoryUpdate{
+			Project:     it.Project,
+			File:        contracts.AreaFile(areas[0]),
+			Action:      "append_landmine",
+			SectionOrID: contracts.LandmineHeading,
+			Content:     content,
+			Reason:      fmt.Sprintf("defeito escapado da run %s (follow-up %s, item %s)", s.followup.base.ParentRunID, s.runID, it.ID),
+		})
+	}
+	return out
 }

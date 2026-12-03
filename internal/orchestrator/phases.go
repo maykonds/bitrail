@@ -423,9 +423,14 @@ func (s *RunSession) runPreflight(rs *runState) *runEnd {
 			Prompt:       s.meta.Prompt,
 			ProjectsFile: s.engine.deps.ProjectsFile,
 			SkillsDir:    s.engine.deps.SkillsDir,
+			Impact:       s.impactOptions(),
+			MaxAreas:     s.engine.deps.Config.Guardrails.Impact.MaxAreasPerRun,
 		})
 		if err != nil {
 			return endWith(s.errorOrCancelledState(err), fmt.Errorf("preflight: %w", err))
+		}
+		if pfRes.Impact != nil {
+			s.writeImpactArtifacts(pfRes.Impact)
 		}
 		if err := st.WriteArtifact(s.runID, "01-context.md", []byte(pfRes.ContextMarkdown)); err != nil {
 			return endWith(store.StateError, fmt.Errorf("write 01-context.md: %w", err))
@@ -977,7 +982,8 @@ func (s *RunSession) runBlindCritic(rs *runState, pass int) (*contracts.ReviewRe
 		return nil, endWith(store.StateError, fmt.Errorf("compose critic skills: %w", err))
 	}
 
-	criticPrompt := buildBlindCriticPrompt(criticSkills.Render(), pass, rs.specMD, consolidatedDiff, rs.gate1)
+	// ADR-015: the Critic stays blind to the Executor, not to the codebase history.
+	criticPrompt := buildBlindCriticPrompt(criticSkills.Render(), pass, rs.specMD, consolidatedDiff, rs.gate1, s.criticImpactChecklist(rs))
 	if end := s.checkPreInvocationBudget("critic", len(criticPrompt)); end != nil {
 		return nil, end
 	}
@@ -1044,6 +1050,9 @@ func (s *RunSession) runConsolidate(rs *runState) *runEnd {
 	if useDeterministic {
 		s.transition(store.StateConsolidate, "Consolidating As-Built spec deterministically (Go, 0 tokens)")
 		consolidation := buildDeterministicConsolidation(s.runID, rs.spec, rs.gate1, rs.changedByProj)
+		if s.followup != nil {
+			consolidation.MemoryUpdates = append(consolidation.MemoryUpdates, s.followupLandmines(rs)...)
+		}
 		rs.consolidation = consolidation
 		if err := st.WriteJSONArtifact(s.runID, "08-consolidation.json", consolidation); err != nil {
 			return endWith(store.StateError, fmt.Errorf("write 08-consolidation.json: %w", err))
