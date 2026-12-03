@@ -48,6 +48,11 @@ type Request struct {
 	MaxTreeDepth    int
 	MaxTreeEntries  int
 	MaxKeyFileBytes int
+	// Impact enables the deterministic impact map (M24) and per-area memory loading; nil keeps
+	// the plain preflight (used by `koda preflight`, which must stay < 500 ms).
+	Impact *ImpactOptions
+	// MaxAreas caps .koda/areas/*.md loaded per project (<= 0 = DefaultMaxAreasPerRun).
+	MaxAreas int
 }
 
 // Result contains the rendered 01-context.md (Contract A), its traceable manifest, and metadata.
@@ -56,7 +61,9 @@ type Result struct {
 	Projects        []string
 	ContextMarkdown string
 	Manifest        *ContextManifest
-	Duration        time.Duration
+	// Impact is the map rendered into 01-context.md (nil when Request.Impact is nil).
+	Impact   *ImpactReport
+	Duration time.Duration
 }
 
 // ParseProjectMentions extracts unique @project IDs in order of appearance.
@@ -168,12 +175,44 @@ func Run(ctx context.Context, req Request) (*Result, error) {
 		b.WriteString("_Nenhuma skill global ou de stack encontrada._\n\n")
 	}
 
+	// Impact map + per-area memory (M24): computed before the project sections so matched
+	// areas load next to the project's .koda/ memory.
+	var impact *ImpactReport
+	areasByProject := make(map[string][]AreaMatch, len(resolved))
+	if req.Impact != nil {
+		impact = &ImpactReport{SchemaVersion: 1, RunID: req.RunID}
+		for _, rp := range resolved {
+			pi := ComputeImpact(ctx, ImpactInput{Project: rp.ID, RepoDir: rp.ExpandedPath, Stack: rp.Config.Stack, Prompt: req.Prompt}, *req.Impact)
+			areas, warns := LoadAreas(rp.ExpandedPath)
+			for _, w := range warns {
+				pi.Notes = append(pi.Notes, "área ignorada: "+w)
+			}
+			matches := MatchAreas(areas, pi.RelevantFiles(), req.MaxAreas)
+			for _, m := range matches {
+				pi.Areas = append(pi.Areas, m.Area.Name)
+			}
+			areasByProject[rp.ID] = matches
+			impact.Projects = append(impact.Projects, pi)
+		}
+	}
+
 	// Section 3: # CONTEXTO POR PROJETO
 	b.WriteString("# CONTEXTO POR PROJETO\n\n")
 	for _, rp := range resolved {
-		if err := writeProjectContext(ctx, &b, manifest, rp, composer, maxDepth, maxEntries, maxKeyBytes); err != nil {
+		if err := writeProjectContext(ctx, &b, manifest, rp, composer, maxDepth, maxEntries, maxKeyBytes, areasByProject[rp.ID]); err != nil {
 			return nil, fmt.Errorf("collect context for @%s: %w", rp.ID, err)
 		}
+	}
+
+	// Section 4: # MAPA DE IMPACTO
+	if impact != nil {
+		md := impact.Markdown()
+		b.WriteString(md + "\n")
+		timedOut := false
+		for _, p := range impact.Projects {
+			timedOut = timedOut || p.TimedOut
+		}
+		manifest.add("01-impact.md", "", "impact", md, "deterministic impact map (git grep / git log)", "high", timedOut)
 	}
 
 	rendered := b.String()
@@ -184,6 +223,7 @@ func Run(ctx context.Context, req Request) (*Result, error) {
 		Projects:        mentions,
 		ContextMarkdown: rendered,
 		Manifest:        manifest,
+		Impact:          impact,
 		Duration:        time.Since(start),
 	}, nil
 }
@@ -211,6 +251,7 @@ func writeProjectContext(
 	maxDepth int,
 	maxEntries int,
 	maxKeyBytes int,
+	areas []AreaMatch,
 ) error {
 	fmt.Fprintf(b, "## `@%s`", rp.ID)
 	if rp.Config.DisplayName != "" {
@@ -259,6 +300,15 @@ func writeProjectContext(
 		}
 		fmt.Fprintf(b, "#### `%s`\n%s\n\n", rel, strings.TrimSpace(string(data)))
 		manifest.add(rel, rp.ID, "memory", string(data), "living architectural memory", "high", false)
+	}
+
+	// Per-area memory (M24): only areas whose globs match the demand's impact seeds.
+	if len(areas) > 0 {
+		b.WriteString("### Memória por Área (`.koda/areas/`)\n\n")
+		for _, m := range areas {
+			fmt.Fprintf(b, "#### `%s` _(casou `%s` via `%s`)_\n%s\n\n", m.Area.RelPath, m.MatchedFile, m.Glob, m.Area.Body)
+			manifest.add(m.Area.RelPath, rp.ID, "memory", m.Area.Body, "area memory matched by "+m.MatchedFile, "high", false)
+		}
 	}
 
 	// Project-level skills (Layer 3).

@@ -177,6 +177,9 @@ koda run [--home <dir>] [--agent <name>] [--profile inspect|fast|standard|strict
 koda resume [--home <dir>] [--agent <name>] [--auto-approve] \
   [--strategy <strategy>] [--instructions <text>] <run_id>
 
+# Document one area of a (legacy) repository into .koda/areas/<area>.md (loaded only when a demand touches it)
+koda map [--home <dir>] [--agent <name>] [--paths <glob>]... [--hint <text>] [--force] @<project> <area>
+
 # Post-delivery adjustment of a DONE run (same branch/PR, or new branch if merged)
 koda followup [--home <dir>] [--agent <name>] [--profile fast|standard|strict] \
   [--attach <file>]... [--auto-approve] [--strategy <strategy>] <run_id> "<what failed / what to adjust>"

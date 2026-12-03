@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"koda/internal/contracts"
+	"koda/internal/preflight"
 	"koda/internal/store"
 )
 
@@ -71,6 +72,7 @@ type RunArtifacts struct {
 	Consolidation *contracts.ConsolidationReport
 	Delivery      *contracts.DeliveryReport
 	Worktrees     map[string]string
+	Impact        *preflight.ImpactReport // 01-impact.json (M24)
 }
 
 // QuestionDraft stores the interactive form state for one clarifying question.
@@ -1093,6 +1095,18 @@ func (p *RightPane) renderSummaryContent(wrapW int) string {
 	ctxLines = append(ctxLines, renderWrappedLinesOnBG(agentInfo, cardInnerW, ColorSubtext, bg, false))
 	if usageLine := FormatUsageLine(meta.TotalUsage()); usageLine != "" {
 		ctxLines = append(ctxLines, renderWrappedLinesOnBG(usageLine, cardInnerW, ColorSubtext, bg, false))
+	}
+	if imp := p.Artifacts.Impact; imp != nil {
+		callers, co, _ := imp.Counts()
+		var areas []string
+		for _, pr := range imp.Projects {
+			areas = append(areas, pr.Areas...)
+		}
+		impLine := fmt.Sprintf("Impacto: %d ref · %d co-change", callers, co)
+		if len(areas) > 0 {
+			impLine += " · áreas: " + strings.Join(areas, ", ")
+		}
+		ctxLines = append(ctxLines, renderWrappedLinesOnBG(impLine, cardInnerW, ColorSubtext, bg, false))
 	}
 	if p.Artifacts.Spec != nil {
 		specLine := fmt.Sprintf("Spec:   %s (%s · %s)", p.Artifacts.Spec.Title, p.Artifacts.Spec.CommitType, p.Artifacts.Spec.BranchSlug)

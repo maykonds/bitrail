@@ -146,6 +146,9 @@ type MemoryUpdate struct {
 	Supersedes  *string `json:"supersedes"`
 	Content     string  `json:"content"`
 	Reason      string  `json:"reason"`
+	// Paths (area files only, M24): globs written to the frontmatter when the area file is
+	// created by append_landmine/upsert_section. Ignored for existing areas.
+	Paths []string `json:"paths,omitempty"`
 }
 
 // Validate enforces Contract E invariants.
@@ -159,6 +162,14 @@ func (c *ConsolidationReport) Validate() error {
 	for i, u := range c.MemoryUpdates {
 		if strings.TrimSpace(u.Project) == "" {
 			return fmt.Errorf("memory_updates[%d]: project is required", i)
+		}
+		if IsAreaFile(u.File) {
+			switch u.Action {
+			case "upsert_section", "append_landmine", "noop":
+			default:
+				return fmt.Errorf("memory_updates[%d]: invalid action %q for area file %q", i, u.Action, u.File)
+			}
+			continue
 		}
 		switch u.File {
 		case ".koda/rules.md", ".koda/context.md", ".koda/decisions.md":

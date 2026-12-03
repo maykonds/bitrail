@@ -47,6 +47,8 @@ func run(args []string) error {
 		return runResume(args[1:])
 	case "followup":
 		return runFollowup(args[1:])
+	case "map":
+		return runMapArea(args[1:])
 	case "init-repo":
 		return runInitRepo(args[1:])
 	case "stats":
@@ -62,7 +64,7 @@ func run(args []string) error {
 		if strings.HasPrefix(args[0], "-") {
 			return runTUI(args)
 		}
-		return fmt.Errorf("unknown subcommand %q (available: tui, init, preflight, run, resume, followup, init-repo, stats, bench, intent)", args[0])
+		return fmt.Errorf("unknown subcommand %q (available: tui, init, preflight, run, resume, followup, map, init-repo, stats, bench, intent)", args[0])
 	}
 }
 
@@ -89,6 +91,10 @@ Usage:
   koda followup [--home <dir>] [--agent <name>] [--profile fast|standard|strict] [--attach <file>]... [--auto-approve] [--strategy <strategy>] <run_id> "<o que falhou / o que ajustar>"
       Post-delivery adjustment of a DONE run: triages only the reported items against the delivered code,
       executes them on the same branch (the open PR updates) or on a new branch if it was already merged.
+
+  koda map [--home <dir>] [--agent <name>] [--paths <glob>]... [--hint <text>] [--force] @<project> <area>
+      Document one area of a (legacy) repository into .koda/areas/<area>.md (1 read-only call). Areas load
+      automatically in future demands whose impact map touches their globs.
 
   koda init-repo [--home <dir>] [--agent <name>] [--force] <project>
       Analyze an existing registered project in read-only mode and generate AGENTS.md + .koda/ baseline.
@@ -400,6 +406,67 @@ func runFollowup(args []string) error {
 	}
 	fmt.Printf("KODA Follow-up started: %s (parent=%s, agent=%s)\n", sess.RunID(), parentID, agentName)
 	return driveHeadlessSession(sess, st, cfg, *autoApprove, *strategyFlag)
+}
+
+func runMapArea(args []string) error {
+	fs := flag.NewFlagSet("map", flag.ContinueOnError)
+	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	agentFlag := fs.String("agent", "", "override active_agent from config.yaml")
+	hint := fs.String("hint", "", "what the area is, in your words (required without --paths)")
+	force := fs.Bool("force", false, "rewrite an existing area (the current version is sent to preserve valid landmines)")
+	var paths multiFlag
+	fs.Var(&paths, "paths", "glob delimiting the area, relative to the project (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	rest := fs.Args()
+	if len(rest) != 2 {
+		return fmt.Errorf("usage: koda map [--paths <glob>]... [--hint <text>] @<project> <area>")
+	}
+
+	homeDir, err := resolveHome(*homeFlag)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
+	if err != nil {
+		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+	}
+	pf, err := config.LoadProjects(filepath.Join(homeDir, "projects.yaml"))
+	if err != nil {
+		return fmt.Errorf("load projects: %w", err)
+	}
+	agentName := strings.TrimSpace(*agentFlag)
+	if agentName == "" {
+		agentName = cfg.ActiveAgent
+	}
+	agCfg, ok := cfg.Agents[agentName]
+	if !ok {
+		return fmt.Errorf("agent %q not found in config.yaml", agentName)
+	}
+	runner, err := agents.NewRunner(agentName, agCfg)
+	if err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	res, err := orchestrator.MapArea(ctx, orchestrator.Dependencies{
+		Config:       cfg,
+		ProjectsFile: pf,
+		HomeDir:      homeDir,
+		SkillsDir:    filepath.Join(homeDir, "skills"),
+		Runner:       runner,
+	}, orchestrator.MapAreaOptions{ProjectID: rest[0], Area: rest[1], Paths: paths, Hint: *hint, Force: *force})
+	if err != nil {
+		return err
+	}
+	if res.Skipped {
+		fmt.Printf("%s already exists in @%s (use --force to rewrite it)\n", res.File, res.ProjectID)
+		return nil
+	}
+	fmt.Printf("Wrote %s in @%s (%d lines, paths: %s)\nReview and commit it with the project's code.\n", res.File, res.ProjectID, res.Lines, strings.Join(res.Paths, ", "))
+	return nil
 }
 
 func runResume(args []string) error {

@@ -198,7 +198,7 @@ func formatDefect(d contracts.Defect) string {
 }
 
 // buildBlindCriticPrompt strictly enforces ADR-003: ONLY critic skill, 05-spec.md, git diff, and 06-gate1.json.
-func buildBlindCriticPrompt(criticSkills string, pass int, specMD, consolidatedDiff string, gate1 *contracts.Gate1Report) string {
+func buildBlindCriticPrompt(criticSkills string, pass int, specMD, consolidatedDiff string, gate1 *contracts.Gate1Report, impactChecklist string) string {
 	var b strings.Builder
 	b.WriteString(criticSkills)
 	fmt.Fprintf(&b, "\n\n---\n\n# REVIEW PASS: %d\n\n# 05-spec.md\n\n", pass)
@@ -212,6 +212,11 @@ func buildBlindCriticPrompt(criticSkills string, pass int, specMD, consolidatedD
 			b.Write(gJSON)
 			b.WriteString("\n```\n")
 		}
+	}
+	if c := strings.TrimSpace(impactChecklist); c != "" {
+		b.WriteString("\n---\n\n")
+		b.WriteString(c)
+		b.WriteByte('\n')
 	}
 	fmt.Fprintf(&b, "\nReturn ONLY the Contract D JSON (07-review.json, with \"pass\": %d) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n", pass)
 	return b.String()

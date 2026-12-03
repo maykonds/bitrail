@@ -175,21 +175,22 @@
 - **Aceite:** [x] testes de FSM: `update_branch` (fase única de triagem, worktree no tip, run pai byte-idêntica, sem worktrees órfãos), `new_branch` pós-merge, branch movida -> aborta sem commit, só `new_scope` -> sem execução, recusas (feedback vazio, `inspect`, não-`DONE`, branch em uso, limite da cadeia sem alocar run, `discard`), remoto bare com push real + divergência remota; `go vet`, `go test -race`, `go build` verdes.
 
 ## M24 — Mapa de Impacto e Memória por Área
-- **Pacotes:** `internal/preflight`, `internal/config`, `internal/contracts`, `internal/orchestrator`, `internal/tui`, `cmd/koda`, `templates/skills/phases/map-area.md`.
+- **Pacotes:** `internal/preflight`, `internal/config`, `internal/contracts`, `internal/orchestrator`, `internal/tui`, `cmd/koda`, `templates/skills/phases/{map-area,consolidate}.md`.
 - **Entregas:**
-  - [ ] `preflight/impact.go` (0 tokens) -> `01-impact.md` (<= 150 linhas) + `01-impact.json`, registrado no `01-context-manifest.json`. Roda após o preflight com teto próprio (`guardrails.impact.timeout_ms`, padrão 1500), sem afetar o SLA de 500 ms de `koda preflight`; cache por `HEAD` em `~/.koda/cache/impact/<proj>/<sha>.json` (escrita atômica):
-    - **sementes:** caminhos citados na demanda + identificadores encontrados via `git grep -l -w` (teto de sementes e de hits);
-    - **chamadores:** `git grep -n -w <símbolo>` limitado por semente;
-    - **co-change:** `git log --name-only -n <history_commits=500>`, ignorando commits com > 50 arquivos; top-K com suporte >= 3 e confiança >= 0.3;
-    - **hotspots:** mudanças em 90 dias + commits `fix` recentes;
-    - **cobertura:** existência de teste por convenção da stack (`_test.go`, `test/**/*_test.dart`, `tests/**/*Test.php`).
-  - [ ] Memória por área: `.koda/areas/<area>.md` com frontmatter `paths:` (globs) e seção `## Armadilhas` no formato `Gatilho -> Efeito -> Verificar`. O preflight carrega só áreas cujos globs casam com sementes/impacto (`guardrails.max_areas_per_run`, padrão 3); Budget Guard <= 120 linhas por área. Estende ADR-005.
-  - [ ] `koda map @proj <área> [--paths <glob>...]`: 1 chamada read-only que gera/atualiza `.koda/areas/<área>.md`, com o mesmo mecanismo de escrita do `init-repo`.
-  - [ ] Discovery e Spec recebem `01-impact.md`; Critic recebe só "chamadores e co-change dos arquivos alterados", recalculado em Go sobre `ChangedFiles` após a execução.
-  - [ ] Contrato E: `memory_updates[].file` aceita `.koda/areas/<area>.md` com `action: append_landmine`; follow-up `bug` com causa de acoplamento oculto vira proposta de armadilha no Consolidate.
-  - [ ] TUI: Resumo mostra áreas carregadas e contagem de chamadores/co-change.
-  - [ ] ADR-015 (Impacto determinístico + memória por área).
-- **Aceite:** repo git sintético com co-change e chamador ocultos detectados de forma estável; cache invalidado ao mudar `HEAD`; área não casada nunca entra no contexto; `koda preflight` < 500 ms.
+  - [x] `preflight/impact.go` (0 tokens) via `preflight.Request.Impact` (opcional: `koda preflight` da CLI não o usa e mantém o SLA de 500 ms). Teto por projeto `guardrails.impact.timeout_ms` (1500; estouro = mapa parcial, nunca falha a run); cache do `git log` por projeto + `HEAD` em `~/.koda/cache/impact/` (escrita atômica):
+    - **sementes:** caminhos citados (exato, sufixo ou basename com <= 3 candidatos) + identificadores entre crases, camelCase/PascalCase com "corcova" ou snake_case (palavras comuns nunca viram semente); arquivos com hit viram semente se <= 5;
+    - **referências:** `git grep -n -I -w -F` (<= 15 por símbolo, <= 60 no total);
+    - **co-change:** `git log --no-merges --name-only -n 500`, ignora commits com > 50 arquivos; suporte >= 3 e confiança >= 0.3, top 5 por semente;
+    - **hotspots:** mudanças e commits `fix` em 90 dias dos arquivos relevantes;
+    - **cobertura:** teste por convenção (`_test.go` no mesmo dir; `*_test`, `*Test`, `.test`, `.spec`, `test_*` por basename).
+  - [x] `01-impact.json` + `01-impact.md` (<= 150 linhas) e seção `# MAPA DE IMPACTO` dentro do `01-context.md` (registrada no manifest), então Discovery, Spec e resume recebem o mapa sem mudar prompts.
+  - [x] Memória por área: `.koda/areas/<area>.md` com frontmatter YAML `paths:` e `## Armadilhas`; carregadas só se os globs casam com sementes/co-change (`guardrails.impact.max_areas_per_run`, 3 por projeto); arquivos malformados viram nota, nunca erro. Budget Guard: `memory_budgets.area_md_max_lines` (120) e áreas compactáveis.
+  - [x] `koda map [--paths <glob>]... [--hint <texto>] [--force] @proj <área>`: 1 chamada read-only (skill `map-area`, fallback embutido) com arquivos da área + mapa de impacto + versão atual; globs do operador prevalecem; área existente só com `--force`.
+  - [x] Critic recebe `# CHECKLIST DE IMPACTO` recalculado em Go sobre os arquivos alterados: parceiros de co-change NÃO alterados + alterados sem teste (sinal, não defeito). Referências a símbolos alterados (parse de diff) ficaram fora.
+  - [x] Contrato E: `file` aceita `.koda/areas/<area>.md` com `append_landmine`/`upsert_section` (+ `paths` para criar área); schema nativo atualizado. Follow-up `bug` com causa vira armadilha determinística só em área EXISTENTE que case com os arquivos do item.
+  - [x] TUI: Resumo mostra "Impacto: N ref · M co-change · áreas: …".
+  - [x] ADR-015.
+- **Aceite:** [x] repo sintético com co-change e chamador ocultos detectados; cache invalidado ao mudar `HEAD`; timeout gera mapa parcial; prosa sem identificadores não semeia; área não casada nunca entra no contexto; impacto desligado não vaza para prompts; armadilha de follow-up dentro da seção existente; `koda map` respeita globs e `--force`; `go vet`, `go test -race`, `go build` verdes.
 
 ## Checkpoint (M24 -> M25)
 - Rodar >= 3 demandas reais com M24 (incluir 1 projeto ZF1 e 1 Flutter legado) e comparar no `koda bench report` (`First-Pass`, `Escape Rate`, `Fresh Tokens/Accepted Run`) antes de iniciar M25.

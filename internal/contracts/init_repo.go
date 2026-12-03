@@ -72,7 +72,7 @@ func SplitCompactionKey(key string) (project, rel string, ok bool) {
 		}
 	}
 	clean := filepath.ToSlash(filepath.Clean(k))
-	if _, allowed := allowedCompactionFiles[clean]; !allowed {
+	if _, allowed := allowedCompactionFiles[clean]; !allowed && !IsAreaFile(clean) {
 		return "", "", false
 	}
 	return project, clean, true

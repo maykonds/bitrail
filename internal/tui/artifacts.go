@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"koda/internal/contracts"
+	"koda/internal/preflight"
 	"koda/internal/tui/panes"
 )
 
@@ -24,6 +25,7 @@ var runArtifactFiles = []string{
 	"01-context.md", "02-discovery.md", "03-questions.json", "04-answers.json",
 	"05-spec.json", "05-spec.md", "run.log", "06-execution.log",
 	"06-gate1.json", "07-review.json", "08-consolidation.json", "09-delivery.json",
+	"01-impact.json",
 }
 
 type fileStamp struct {
@@ -161,6 +163,8 @@ func applyArtifact(art *panes.RunArtifacts, name string, raw []byte) {
 		art.Consolidation = decodeArtifact[contracts.ConsolidationReport](raw)
 	case "09-delivery.json":
 		art.Delivery = decodeArtifact[contracts.DeliveryReport](raw)
+	case "01-impact.json":
+		art.Impact = decodeArtifact[preflight.ImpactReport](raw)
 	}
 }
 
