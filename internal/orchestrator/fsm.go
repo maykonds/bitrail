@@ -632,10 +632,11 @@ func (s *RunSession) runGate1WithChanges(pass int, spec *contracts.Spec, execOrd
 	}
 
 	type projectGate struct {
-		changed    []gitops.ChangedFile
-		violations []contracts.ScopeViolation
-		checks     []contracts.ProjectCheck
-		err        error
+		changed          []gitops.ChangedFile
+		violations       []contracts.ScopeViolation
+		checks           []contracts.ProjectCheck
+		characterization []contracts.CharacterizationResult
+		err              error
 	}
 	var planned []string
 	for _, projID := range execOrder {
@@ -680,8 +681,10 @@ func (s *RunSession) runGate1WithChanges(pass int, spec *contracts.Spec, execOrd
 			}
 		}
 
-		cmds := gate1Commands(plan, s.engine.deps.ProjectsFile.Projects[projID])
-		if len(cmds) > 0 {
+		projCfg := s.engine.deps.ProjectsFile.Projects[projID]
+		cmds := uniqueStrings(append(append([]string(nil), gate1Commands(plan, projCfg)...), doneWhenCommandsForProject(spec, projID, planned)...))
+		chars := spec.CharacterizationFor(projID)
+		if len(cmds) > 0 || len(chars) > 0 {
 			// Checks of the same project never overlap across concurrent runs (fixed docker
 			// container names, ports, test databases…).
 			unlock, err := s.lockShared("gate1", projID, checksLockKey(projID), fmt.Sprintf("os checks de @%s", projID))
@@ -690,6 +693,14 @@ func (s *RunSession) runGate1WithChanges(pass int, spec *contracts.Spec, execOrd
 				return
 			}
 			defer unlock()
+		}
+		if len(chars) > 0 {
+			charRes, charErr := s.runProjectCharacterizations(projID, workDir, plan, projCfg, chars)
+			if charErr != nil {
+				res.err = charErr
+				return
+			}
+			res.characterization = charRes
 		}
 		for _, cmdStr := range cmds {
 			trimmed := strings.TrimSpace(cmdStr)
@@ -740,6 +751,12 @@ func (s *RunSession) runGate1WithChanges(pass int, spec *contracts.Spec, execOrd
 		for _, c := range res.checks {
 			report.ProjectChecks = append(report.ProjectChecks, c)
 			if c.ExitCode != 0 {
+				report.Passed = false
+			}
+		}
+		for _, ch := range res.characterization {
+			report.Characterization = append(report.Characterization, ch)
+			if !ch.Passed {
 				report.Passed = false
 			}
 		}
@@ -1345,6 +1362,9 @@ func summarizeGate1(g *contracts.Gate1Report) string {
 	status := "PASS"
 	if !g.Passed {
 		status = "FAIL"
+	}
+	if len(g.Characterization) > 0 {
+		return fmt.Sprintf("%s (pass %d, %d checks, %d characterization, %d scope violations)", status, g.Pass, len(g.ProjectChecks), len(g.Characterization), len(g.ScopeViolations))
 	}
 	return fmt.Sprintf("%s (pass %d, %d checks, %d scope violations)", status, g.Pass, len(g.ProjectChecks), len(g.ScopeViolations))
 }

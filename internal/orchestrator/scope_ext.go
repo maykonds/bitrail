@@ -96,15 +96,32 @@ func grantScopeExtensions(review *contracts.ReviewReport, spec *contracts.Spec, 
 	return all, granted, refused
 }
 
-// effectivePlan is the project's ChangePlan plus the scope extensions granted for it.
+// effectivePlan is the project's ChangePlan plus characterization test files and scope extensions.
 func effectivePlan(spec *contracts.Spec, project string, exts []contracts.ScopeExtension) (contracts.ProjectChangePlan, bool) {
 	plan, ok := findChangePlan(spec, project)
 	if !ok {
 		return plan, false
 	}
+	have := make(map[string]bool, len(plan.Files))
+	for _, f := range plan.Files {
+		have[normalizeScopePath(f.Path)] = true
+	}
 	var extra []contracts.FileChange
+	for _, ch := range spec.CharacterizationFor(project) {
+		norm := normalizeScopePath(ch.TestPath)
+		if norm != "" && !have[norm] {
+			have[norm] = true
+			extra = append(extra, contracts.FileChange{
+				Path:   norm,
+				Action: "create",
+				Intent: fmt.Sprintf("characterization test covering %s", strings.Join(ch.Covers, ", ")),
+			})
+		}
+	}
 	for _, e := range exts {
-		if e.Project == project {
+		norm := normalizeScopePath(e.File)
+		if e.Project == project && norm != "" && !have[norm] {
+			have[norm] = true
 			extra = append(extra, contracts.FileChange{
 				Path:   e.File,
 				Action: "modify",
@@ -151,6 +168,12 @@ func dropExtendedViolations(g *contracts.Gate1Report, exts []contracts.ScopeExte
 		passed := true
 		for _, c := range cp.ProjectChecks {
 			if c.ExitCode != 0 {
+				passed = false
+				break
+			}
+		}
+		for _, ch := range cp.Characterization {
+			if !ch.Passed {
 				passed = false
 				break
 			}

@@ -467,18 +467,27 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 			"Respostas enviadas! Gerando Spec...",
 			func() error { return sess.SubmitAnswers(rep) })
 
-	case "spec_approve":
+	case "spec_approve", "spec_approve_oversize":
+		allowOversize := action == "spec_approve_oversize"
 		a.rightPane.SpecApprovalActive = false
+		a.rightPane.LegacyOversize = ""
+		a.rightPane.OversizeWarned = false
 		return a, a.submitCheckpoint(slot, baseCmd, store.StateExecute,
 			"[KODA] Spec aprovada — preparando worktree e executando ChangePlan...",
 			"Spec aprovada! Executando ChangePlan em worktree...",
 			func() error {
-				return sess.SubmitSpecDecision(orchestrator.SpecDecision{Action: "approve", Approved: true})
+				return sess.SubmitSpecDecision(orchestrator.SpecDecision{
+					Action:        "approve",
+					Approved:      true,
+					AllowOversize: allowOversize,
+				})
 			})
 
 	case "spec_revise":
 		fb := strings.TrimSpace(a.rightPane.RevisionInput.Value())
 		a.rightPane.SpecApprovalActive = false
+		a.rightPane.LegacyOversize = ""
+		a.rightPane.OversizeWarned = false
 		return a, a.submitCheckpoint(slot, baseCmd, store.StateSpec,
 			"[KODA] Revisão da Spec solicitada — regenerando Spec...",
 			"Solicitando revisão da Spec com feedback...",
@@ -966,7 +975,7 @@ func (a *App) onAwaitingHuman(runID string, ev orchestrator.Event, ts string) te
 		case store.StateAwaitingAnswers:
 			slot.checkpoint = panes.CheckpointState{QuestionsActive: false}
 		case store.StateAwaitingSpecApproval:
-			slot.checkpoint = panes.CheckpointState{SpecApprovalActive: true}
+			slot.checkpoint = panes.CheckpointState{SpecApprovalActive: true, LegacyOversize: ev.LegacyOversize}
 		case store.StateAwaitingDeliveryApproval:
 			slot.checkpoint = panes.CheckpointState{DeliveryApprovalActive: true, DeliveryIdx: a.defaultDeliveryIdx()}
 		}
@@ -989,8 +998,14 @@ func (a *App) onAwaitingHuman(runID string, ev orchestrator.Event, ts string) te
 		a.setStatus("Aguardando respostas (aba Perguntas). Pressione Ctrl+S para enviar.", false)
 	case store.StateAwaitingSpecApproval:
 		a.rightPane.SpecApprovalActive = true
+		a.rightPane.LegacyOversize = ev.LegacyOversize
+		a.rightPane.OversizeWarned = false
 		a.rightPane.SetTab(panes.TabSpec)
-		a.setStatus("Spec pronta! Pressione [a] Aprovar, [r] Revisar ou [x] Cancelar.", false)
+		if ev.LegacyOversize != "" {
+			a.setStatus("⚠ Spec excede fatia legado! Pressione [r] para dividir em etapas ou [A] para aprovar excedente.", true)
+		} else {
+			a.setStatus("Spec pronta! Pressione [a] Aprovar, [r] Revisar ou [x] Cancelar.", false)
+		}
 	case store.StateAwaitingDeliveryApproval:
 		a.rightPane.DeliveryApprovalActive = true
 		if a.opts.Config != nil {

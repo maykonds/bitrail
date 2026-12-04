@@ -5,14 +5,14 @@ Construir o **KODA**, binário Go único (`Go 1.22+`) com TUI estilo `lazygit`/`
 
 ## Estrutura do Repositório
 - `cmd/koda/main.go`: entrypoint CLI (`(default TUI)`, `tui`, `init`, `preflight`, `run`, `init-repo`).
-- `internal/config`: load, validação e save atômico de `~/.koda/config.yaml` (incluindo `delivery.pr_provider`, `gitea_hosts`, `gh_binary`, `tea_binary`) e `~/.koda/projects.yaml` (incluindo `pr_provider` por projeto) + `InitHome`.
-- `internal/contracts`: structs Go dos Contratos A–F + `InitRepoReport` + `CompactionReport`, extrator de marcadores KODA JSON, validação de invariantes e renderização de `05-spec.md`.
+- `internal/config`: load, validação e save atômico de `~/.koda/config.yaml` (incluindo `delivery.pr_provider`, `gitea_hosts`, `gh_binary`, `tea_binary`, `guardrails.max_discovery_rounds`, `guardrails.legacy.{max_plan_files,max_areas}`) e `~/.koda/projects.yaml` (incluindo `maturity: modern|legacy` e `pr_provider` por projeto) + `InitHome`.
+- `internal/contracts`: structs Go dos Contratos A–G (incluindo Contrato B v2 `impact_map`/`assumptions`, Contrato C `characterization[]`/`done_when` verificável e Contrato D `characterization`) + `InitRepoReport` + `CompactionReport`, extrator de marcadores KODA JSON, validação de invariantes e renderização de `05-spec.md`.
 - `internal/skills`: compositor de 4 camadas (`global -> stack -> project -> phase`).
 - `internal/preflight`: mapa de impacto (`impact.go`, M24) e memória por área (`areas.go`: `.koda/areas/*.md` com `paths:`); parser `@([a-zA-Z0-9_-]+)`, coleta determinística (`git status`, branch, `.koda/`, `key_files`, árvore enxuta) -> `01-context.md` (< 500 ms, 0 tokens).
 - `internal/store`: gestão de `~/.koda/runs/YYYY-MM-DD_NN-<slug>/`, `meta.json`, escrita atômica (`tmp + rename`) e listagem ordenada.
 - `internal/agents`: interface `AgentRunner`, adapters (`claude`, `agy`, `codex`), isolamento de process group (`proc_unix.go` `Setpgid: true` / `proc_windows.go` Job Object), streaming `stream-json` e `RunJSON[T]` com reparo curto (máx. 2).
 - `internal/gitops`: `git worktree`, symlinks de path deps externas no run dir (`pathdeps.go`), diff, Diff Scope Guard, resolução de PR provider (`prprovider.go`: `gh`/`tea`/`auto` por host de `origin` + `gitea_hosts` + `exec.LookPath`), branches `<commit_type>/koda-<slug>`, commits atômicos (código + `docs(koda)`), `git push` e abertura de PR (`gh`/`tea`) via `text/template` (0 tokens).
-- `internal/orchestrator`: FSM determinística (Fases 1–8) com um método por fase em `phases.go` (`runState` + `resolveResumePoint`), prompts em `prompts.go`, FIX_PASS por projeto (`fixpass.go`), circuit breakers (`max_fix_passes: 1`), `InitRepo`, `ApplyConsolidation` e Budget Guard (1 chamada por run, `max_compaction_passes: 1`).
+- `internal/orchestrator`: FSM determinística (Fases 1–8, com até 2 rodadas de Discovery e política legado em `legacy.go`) com um método por fase em `phases.go` (`runState` + `resolveResumePoint`), prompts em `prompts.go`, FIX_PASS por projeto (`fixpass.go`), circuit breakers (`max_fix_passes: 1`), `InitRepo`, `ApplyConsolidation` e Budget Guard (1 chamada por run, `max_compaction_passes: 1`).
 - `internal/tui`: root model Bubble Tea (`app.go`, `keymap.go`, `panes/`, `modals/`) desacoplado do motor via `tea.Cmd` e canais tipados.
 - `templates/`: arquivos embeddados via `//go:embed` para `koda init` (`config.yaml`, `projects.yaml`, `repo-koda/PR_TEMPLATE.md`, `skills/global/base.md`, `skills/phases/*.md` com schemas JSON calibrados).
 

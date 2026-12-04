@@ -13,8 +13,12 @@ guardrails:
   use_git_worktree: true
   worktree_base_dir: "~/.koda/worktrees"
   max_fix_passes: 1
+  max_discovery_rounds: 2 # rodadas de perguntas na Discovery (máx. 2; 2ª rodada só se restarem unknowns)
   max_json_repair_retries: 2
   max_compaction_passes: 1
+  legacy: # limites de fatia para projetos com maturity: legacy (M25)
+    max_plan_files: 8
+    max_areas: 2
   consolidate_mode: "auto" # auto (Go quando sem gatilho arquitetural) | always_llm | deterministic
   use_native_json_schema: true # --json-schema / --output-schema em Spec, Critic e Consolidate (fallback determinístico preservado)
   execution_budgets:

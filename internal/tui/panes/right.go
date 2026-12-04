@@ -75,6 +75,12 @@ type RunArtifacts struct {
 	Impact        *preflight.ImpactReport // 01-impact.json (M24)
 }
 
+// AssumptionDraft stores interactive batch confirmation state for one Discovery assumption (M25).
+type AssumptionDraft struct {
+	Assumption contracts.Assumption
+	Confirmed  bool // default true; Space toggles to false ("premissa falsa")
+}
+
 // QuestionDraft stores the interactive form state for one clarifying question.
 type QuestionDraft struct {
 	Question        contracts.Question
@@ -119,6 +125,9 @@ type RightPane struct {
 	QuestionsActive   bool
 	QuestionIdx       int
 	Drafts            []QuestionDraft
+	Assumptions       []AssumptionDraft
+	AssumptionIdx     int
+	InAssumptions     bool
 	EditingNote       bool
 	pendingSubmitWarn string
 
@@ -126,6 +135,8 @@ type RightPane struct {
 	SpecApprovalActive bool
 	RevisingSpec       bool
 	RevisionInput      textinput.Model
+	LegacyOversize     string
+	OversizeWarned     bool
 
 	// Interactive state for AWAITING_DELIVERY_APPROVAL
 	DeliveryApprovalActive bool
@@ -190,9 +201,14 @@ type CheckpointState struct {
 	QuestionsActive        bool
 	QuestionIdx            int
 	Drafts                 []QuestionDraft
+	Assumptions            []AssumptionDraft
+	AssumptionIdx          int
+	InAssumptions          bool
 	SpecApprovalActive     bool
 	RevisingSpec           bool
 	Revision               string
+	LegacyOversize         string
+	OversizeWarned         bool
 	DeliveryApprovalActive bool
 	DeliveryIdx            int
 }
@@ -208,9 +224,14 @@ func (p *RightPane) SaveCheckpoint() CheckpointState {
 		QuestionsActive:        p.QuestionsActive,
 		QuestionIdx:            p.QuestionIdx,
 		Drafts:                 p.Drafts,
+		Assumptions:            p.Assumptions,
+		AssumptionIdx:          p.AssumptionIdx,
+		InAssumptions:          p.InAssumptions,
 		SpecApprovalActive:     p.SpecApprovalActive,
 		RevisingSpec:           p.RevisingSpec,
 		Revision:               p.RevisionInput.Value(),
+		LegacyOversize:         p.LegacyOversize,
+		OversizeWarned:         p.OversizeWarned,
 		DeliveryApprovalActive: p.DeliveryApprovalActive,
 		DeliveryIdx:            p.DeliveryIdx,
 	}
@@ -222,10 +243,15 @@ func (p *RightPane) RestoreCheckpoint(c CheckpointState) {
 	p.QuestionsActive = c.QuestionsActive
 	p.QuestionIdx = c.QuestionIdx
 	p.Drafts = c.Drafts
+	p.Assumptions = c.Assumptions
+	p.AssumptionIdx = c.AssumptionIdx
+	p.InAssumptions = c.InAssumptions
 	p.EditingNote = false
 	p.pendingSubmitWarn = ""
 	p.SpecApprovalActive = c.SpecApprovalActive
 	p.RevisingSpec = c.RevisingSpec
+	p.LegacyOversize = c.LegacyOversize
+	p.OversizeWarned = c.OversizeWarned
 	p.RevisionInput.SetValue(c.Revision)
 	if c.RevisingSpec {
 		p.RevisionInput.Focus()
@@ -418,17 +444,26 @@ func (p *RightPane) FlushLogs() {
 	}
 }
 
-// InitQuestionsForm initializes interactive drafts from a QuestionsReport.
+// InitQuestionsForm initializes interactive drafts and batch assumption toggles from a QuestionsReport.
 func (p *RightPane) InitQuestionsForm(qr *contracts.QuestionsReport) {
 	p.Drafts = nil
+	p.Assumptions = nil
 	p.QuestionIdx = 0
+	p.AssumptionIdx = 0
+	p.InAssumptions = false
 	p.EditingNote = false
 	p.pendingSubmitWarn = ""
-	if qr == nil || len(qr.Questions) == 0 {
+	if qr == nil || (len(qr.Questions) == 0 && len(qr.Assumptions) == 0) {
 		p.QuestionsActive = false
 		return
 	}
 	p.QuestionsActive = true
+	for _, a := range qr.Assumptions {
+		p.Assumptions = append(p.Assumptions, AssumptionDraft{
+			Assumption: a,
+			Confirmed:  true,
+		})
+	}
 	for _, q := range qr.Questions {
 		ti := textinput.New()
 		styleInputOnBG(&ti)
@@ -463,19 +498,28 @@ func (p *RightPane) InitQuestionsForm(qr *contracts.QuestionsReport) {
 			CustomInput:     ti,
 		})
 	}
-	if len(p.Drafts) > 0 && p.Drafts[0].Question.Type == "free_text" {
+	if len(p.Drafts) == 0 && len(p.Assumptions) > 0 {
+		p.InAssumptions = true
+	} else if len(p.Drafts) > 0 && p.Drafts[0].Question.Type == "free_text" {
 		p.EditingNote = true
 		p.Drafts[0].CustomInput.Focus()
 	}
 }
 
-// BuildAnswersReport constructs a validated Contract B AnswersReport from current drafts.
+// BuildAnswersReport constructs a validated Contract B AnswersReport from current drafts and assumption toggles.
 func (p *RightPane) BuildAnswersReport(runID string) *contracts.AnswersReport {
 	rep := &contracts.AnswersReport{
 		SchemaVersion: 1,
 		RunID:         runID,
 		AnsweredAt:    time.Now().UTC().Format(time.RFC3339),
 		Answers:       make([]contracts.Answer, 0, len(p.Drafts)),
+	}
+	for _, ad := range p.Assumptions {
+		rep.AssumptionDecisions = append(rep.AssumptionDecisions, contracts.AssumptionDecision{
+			AssumptionID: ad.Assumption.ID,
+			Text:         ad.Assumption.Text,
+			Confirmed:    ad.Confirmed,
+		})
 	}
 	for _, d := range p.Drafts {
 		ans := contracts.Answer{
@@ -535,21 +579,40 @@ func (p *RightPane) HandleInput(msg tea.KeyMsg) (bool, tea.Cmd, string) {
 	if p.RevisingSpec {
 		return p.handleRevisionInput(msg)
 	}
-	// 2. Questions interactive form
-	if p.ActiveTab == TabQuestions && p.QuestionsActive && len(p.Drafts) > 0 {
+	// 2. Questions & batch assumptions interactive form
+	if p.ActiveTab == TabQuestions && p.QuestionsActive && (len(p.Drafts) > 0 || len(p.Assumptions) > 0) {
 		if p.EditingNote {
 			return p.handleNoteInput(msg)
 		}
-		if handled, cmd, action := p.handleQuestionsKey(key); handled {
-			return handled, cmd, action
+		if p.InAssumptions && len(p.Assumptions) > 0 {
+			if handled, cmd, action := p.handleAssumptionsKey(key); handled {
+				return handled, cmd, action
+			}
+		} else if len(p.Drafts) > 0 {
+			if handled, cmd, action := p.handleQuestionsKey(key); handled {
+				return handled, cmd, action
+			}
 		}
 	}
 	// 3. Spec approval actions
 	if p.ActiveTab == TabSpec && p.SpecApprovalActive {
 		switch key {
+		case "A":
+			if p.LegacyOversize != "" {
+				return true, nil, "spec_approve_oversize"
+			}
+			return true, nil, "spec_approve"
 		case "a":
+			if p.LegacyOversize != "" {
+				if !p.OversizeWarned {
+					p.OversizeWarned = true
+					return true, nil, ""
+				}
+				return true, nil, "spec_approve_oversize"
+			}
 			return true, nil, "spec_approve"
 		case "r":
+			p.OversizeWarned = false
 			p.RevisingSpec = true
 			p.RevisionInput.SetValue("")
 			p.RevisionInput.Focus()
@@ -685,6 +748,62 @@ func (p *RightPane) handleQuestionsKey(key string) (bool, tea.Cmd, string) {
 	case "e":
 		p.pendingSubmitWarn = ""
 		p.startNote(d)
+	case "p":
+		if len(p.Assumptions) > 0 {
+			p.pendingSubmitWarn = ""
+			p.InAssumptions = true
+		}
+	default:
+		return false, nil, ""
+	}
+	return true, nil, ""
+}
+
+// handleAssumptionsKey handles batch assumption toggling (Space) and navigation in TabQuestions.
+func (p *RightPane) handleAssumptionsKey(key string) (bool, tea.Cmd, string) {
+	switch key {
+	case "ctrl+s":
+		return p.trySubmitAnswers()
+	case "up", "k":
+		p.pendingSubmitWarn = ""
+		p.AssumptionIdx = Clamp(p.AssumptionIdx-1, 0, len(p.Assumptions)-1)
+	case "down", "j":
+		p.pendingSubmitWarn = ""
+		p.AssumptionIdx = Clamp(p.AssumptionIdx+1, 0, len(p.Assumptions)-1)
+	case " ":
+		p.pendingSubmitWarn = ""
+		if p.AssumptionIdx >= 0 && p.AssumptionIdx < len(p.Assumptions) {
+			p.Assumptions[p.AssumptionIdx].Confirmed = !p.Assumptions[p.AssumptionIdx].Confirmed
+		}
+	case "enter":
+		p.pendingSubmitWarn = ""
+		if p.AssumptionIdx < len(p.Assumptions)-1 {
+			p.AssumptionIdx++
+		}
+	case "tab", "right", "l":
+		p.pendingSubmitWarn = ""
+		if len(p.Drafts) > 0 {
+			p.InAssumptions = false
+			p.QuestionIdx = 0
+			p.focusCurrentQuestionIfText()
+		}
+	case "shift+tab", "left", "h":
+		p.pendingSubmitWarn = ""
+		if len(p.Drafts) > 0 {
+			p.InAssumptions = false
+			p.QuestionIdx = len(p.Drafts) - 1
+			p.focusCurrentQuestionIfText()
+		}
+	case "p":
+		if len(p.Drafts) > 0 {
+			p.pendingSubmitWarn = ""
+			p.InAssumptions = false
+			p.focusCurrentQuestionIfText()
+		}
+	case "pgup", "ctrl+u":
+		p.Viewport.HalfPageUp()
+	case "pgdown", "ctrl+d":
+		p.Viewport.HalfPageDown()
 	default:
 		return false, nil, ""
 	}
@@ -777,11 +896,32 @@ func (p *RightPane) trySubmitAnswers() (bool, tea.Cmd, string) {
 
 func (p *RightPane) moveQuestion(delta int) {
 	if len(p.Drafts) == 0 {
+		if len(p.Assumptions) > 0 {
+			p.InAssumptions = true
+		}
 		return
 	}
-	p.QuestionIdx = (p.QuestionIdx + delta + len(p.Drafts)) % len(p.Drafts)
+	next := p.QuestionIdx + delta
+	if len(p.Assumptions) > 0 {
+		if next >= len(p.Drafts) {
+			p.InAssumptions = true
+			p.Viewport.GotoTop()
+			return
+		}
+		if next < 0 {
+			p.InAssumptions = true
+			p.Viewport.GotoTop()
+			return
+		}
+	}
+	p.InAssumptions = false
+	p.QuestionIdx = (next + len(p.Drafts)) % len(p.Drafts)
 	p.Viewport.GotoTop()
-	if p.Drafts[p.QuestionIdx].Question.Type == "free_text" {
+	p.focusCurrentQuestionIfText()
+}
+
+func (p *RightPane) focusCurrentQuestionIfText() {
+	if !p.InAssumptions && p.QuestionIdx >= 0 && p.QuestionIdx < len(p.Drafts) && p.Drafts[p.QuestionIdx].Question.Type == "free_text" {
 		p.EditingNote = true
 		p.Drafts[p.QuestionIdx].CustomInput.Focus()
 	}
@@ -915,7 +1055,14 @@ func (p *RightPane) currentStatus() *statusSpec {
 	switch {
 	case p.ActivityBannerText != "":
 		return &statusSpec{text: p.ActivityBannerText, fg: ColorInfo, bg: ColorInfoSoft, hints: [][2]string{{"Ctrl+C", "cancelar"}}}
-	case p.ActiveTab == TabQuestions && p.QuestionsActive && len(p.Drafts) > 0:
+	case p.ActiveTab == TabQuestions && p.QuestionsActive && (len(p.Drafts) > 0 || len(p.Assumptions) > 0):
+		if p.InAssumptions {
+			hints := [][2]string{{"↑/↓", "Premissa"}, {"Space", "Alternar Falsa/OK"}, {"←/→", "Perguntas"}, {"Ctrl+S", "Enviar"}}
+			if p.pendingSubmitWarn != "" {
+				return &statusSpec{text: "⚠ " + p.pendingSubmitWarn, fg: ColorErr, bg: ColorErrSoft, hints: hints}
+			}
+			return warn(fmt.Sprintf("▸ PREMISSAS EM LOTE (%d) — Space rejeita como premissa falsa", len(p.Assumptions)), hints...)
+		}
 		enterLabel := "Confirmar e Próxima"
 		if p.QuestionIdx >= len(p.Drafts)-1 {
 			enterLabel = "Confirmar"
@@ -933,6 +1080,16 @@ func (p *RightPane) currentStatus() *statusSpec {
 		st := warn("▸ REVISÃO DA SPEC — descreva os ajustes", [2]string{"Enter", "Enviar"}, [2]string{"Esc", "Cancelar"})
 		st.input = PaintBG(p.RevisionInput.View(), ColorBG)
 		return st
+	case p.ActiveTab == TabSpec && p.SpecApprovalActive && p.LegacyOversize != "":
+		if p.OversizeWarned {
+			return &statusSpec{
+				text:  "⚠ EXCEDENTE LEGADO (" + p.LegacyOversize + ") — confirme aprovação explícita",
+				fg:    ColorErr,
+				bg:    ColorErrSoft,
+				hints: [][2]string{{"a/A", "Confirmar Excedente"}, {"r", "Dividir em etapas"}, {"x", "Cancelar"}},
+			}
+		}
+		return warn("⚠ SPEC EXCEDE FATIA LEGADO ("+p.LegacyOversize+")", [2]string{"r", "Dividir em etapas"}, [2]string{"A", "Aprovar Excedente"}, [2]string{"x", "Cancelar"})
 	case p.ActiveTab == TabSpec && p.SpecApprovalActive:
 		return warn("▸ SPEC AGUARDANDO APROVAÇÃO", [2]string{"a", "Aprovar Spec"}, [2]string{"r", "Revisar com feedback"}, [2]string{"x", "Cancelar run"})
 	case p.ActiveTab == TabDiffPR && p.DeliveryApprovalActive:
@@ -1313,27 +1470,34 @@ func (p *RightPane) summaryWorktreesCard(wrapW, cardInnerW int) string {
 }
 
 func (p *RightPane) renderInteractiveQuestions(theme Theme, width int) string {
-	if len(p.Drafts) == 0 {
+	if len(p.Drafts) == 0 && len(p.Assumptions) == 0 {
 		return StyleOnBG(ColorMuted, ColorBG, false).Render("Nenhuma pergunta pendente.")
 	}
-	d := p.Drafts[p.QuestionIdx]
 	bg := ColorCard
 	cardInnerW := maxInt(16, width-2)
 
-	// Stepper pills across all questions
-	steps := make([]string, len(p.Drafts))
+	// Stepper pills across questions + optional batch assumptions pill
+	steps := make([]string, 0, len(p.Drafts)+1)
 	for i, dr := range p.Drafts {
 		id := dr.Question.ID
 		if id == "" {
 			id = fmt.Sprintf("Q%d", i+1)
 		}
 		switch {
-		case i == p.QuestionIdx:
-			steps[i] = theme.StepperCurrent.Render("▸ " + id)
+		case !p.InAssumptions && i == p.QuestionIdx:
+			steps = append(steps, theme.StepperCurrent.Render("▸ "+id))
 		case dr.Confirmed:
-			steps[i] = theme.StepperDone.Render("✓ " + id)
+			steps = append(steps, theme.StepperDone.Render("✓ "+id))
 		default:
-			steps[i] = theme.StepperPending.Render("○ " + id)
+			steps = append(steps, theme.StepperPending.Render("○ "+id))
+		}
+	}
+	if len(p.Assumptions) > 0 {
+		lbl := fmt.Sprintf("Premissas (%d)", len(p.Assumptions))
+		if p.InAssumptions {
+			steps = append(steps, theme.StepperCurrent.Render("▸ "+lbl))
+		} else {
+			steps = append(steps, theme.StepperDone.Render("✓ "+lbl))
 		}
 	}
 	stepperBar := alignOnBG(
@@ -1342,66 +1506,135 @@ func (p *RightPane) renderInteractiveQuestions(theme Theme, width int) string {
 		width, ColorBG,
 	)
 
-	var bodyLines []string
-	bodyLines = append(bodyLines, renderWrappedLinesOnBG(d.Question.Question, cardInnerW, ColorText, bg, true))
-	bodyLines = append(bodyLines, renderWrappedLinesOnBG("Por que importa: "+d.Question.WhyItMatters, cardInnerW, ColorMuted, bg, false))
-	bodyLines = append(bodyLines, StyleOnBG(bg, bg, false).Width(cardInnerW).Render(""))
+	var blocks []string
+	blocks = append(blocks, stepperBar)
 
-	if d.Question.Type == "free_text" {
-		bodyLines = append(bodyLines, StyleOnBG(ColorSubtext, bg, true).Render("Resposta:"))
-		bodyLines = append(bodyLines, PaintBG("  "+d.CustomInput.View(), ColorCard))
-	} else {
-		for idx, opt := range d.Question.Options {
-			isCursor := idx == d.OptionCursor
-			isSelected := d.SelectedOptions[idx]
-			rowBG := bg
-			if isCursor {
-				rowBG = ColorAccentSoft
-			}
-
-			mark := "( )"
-			if d.Question.Type == "multi_choice" {
-				mark = "[ ]"
-			}
-			if isSelected {
-				if d.Question.Type == "multi_choice" {
-					mark = "[x]"
-				} else {
-					mark = "(●)"
-				}
-			}
-
-			bar := StyleOnBG(ColorDim, rowBG, false).Render(" ")
-			if isCursor {
-				bar = StyleOnBG(ColorAccent, rowBG, true).Render("▎")
-			}
-			markFG := ColorMuted
-			if isSelected {
-				markFG = ColorOK
-			}
-			prefix := bar + StyleOnBG(markFG, rowBG, isSelected).Render(" "+mark+" ")
-			wrappedOpt := WrapText(opt, maxInt(12, cardInnerW-7))
-			optLines := strings.Split(wrappedOpt, "\n")
-			for li, ol := range optLines {
-				if li == 0 {
-					bodyLines = append(bodyLines, alignOnBG(prefix+StyleOnBG(ColorText, rowBG, isCursor || isSelected).Render(ol), "", cardInnerW, rowBG))
-				} else {
-					bodyLines = append(bodyLines, alignOnBG(StyleOnBG(ColorText, rowBG, isCursor || isSelected).Render("      "+ol), "", cardInnerW, rowBG))
-				}
-			}
-		}
+	if !p.InAssumptions && len(p.Drafts) > 0 {
+		d := p.Drafts[p.QuestionIdx]
+		var bodyLines []string
+		bodyLines = append(bodyLines, renderWrappedLinesOnBG(d.Question.Question, cardInnerW, ColorText, bg, true))
+		bodyLines = append(bodyLines, renderWrappedLinesOnBG("Por que importa: "+d.Question.WhyItMatters, cardInnerW, ColorMuted, bg, false))
 		bodyLines = append(bodyLines, StyleOnBG(bg, bg, false).Width(cardInnerW).Render(""))
-		bodyLines = append(bodyLines, StyleOnBG(ColorMuted, bg, false).Width(cardInnerW).Render("Nota opcional ([e] editar):"))
-		bodyLines = append(bodyLines, PaintBG("  "+d.CustomInput.View(), ColorCard))
+
+		if d.Question.Type == "free_text" {
+			bodyLines = append(bodyLines, StyleOnBG(ColorSubtext, bg, true).Render("Resposta:"))
+			bodyLines = append(bodyLines, PaintBG("  "+d.CustomInput.View(), ColorCard))
+		} else {
+			for idx, opt := range d.Question.Options {
+				isCursor := idx == d.OptionCursor
+				isSelected := d.SelectedOptions[idx]
+				rowBG := bg
+				if isCursor {
+					rowBG = ColorAccentSoft
+				}
+
+				mark := "( )"
+				if d.Question.Type == "multi_choice" {
+					mark = "[ ]"
+				}
+				if isSelected {
+					if d.Question.Type == "multi_choice" {
+						mark = "[x]"
+					} else {
+						mark = "(●)"
+					}
+				}
+
+				bar := StyleOnBG(ColorDim, rowBG, false).Render(" ")
+				if isCursor {
+					bar = StyleOnBG(ColorAccent, rowBG, true).Render("▎")
+				}
+				markFG := ColorMuted
+				if isSelected {
+					markFG = ColorOK
+				}
+				prefix := bar + StyleOnBG(markFG, rowBG, isSelected).Render(" "+mark+" ")
+				wrappedOpt := WrapText(opt, maxInt(12, cardInnerW-7))
+				optLines := strings.Split(wrappedOpt, "\n")
+				for li, ol := range optLines {
+					if li == 0 {
+						bodyLines = append(bodyLines, alignOnBG(prefix+StyleOnBG(ColorText, rowBG, isCursor || isSelected).Render(ol), "", cardInnerW, rowBG))
+					} else {
+						bodyLines = append(bodyLines, alignOnBG(StyleOnBG(ColorText, rowBG, isCursor || isSelected).Render("      "+ol), "", cardInnerW, rowBG))
+					}
+				}
+			}
+			bodyLines = append(bodyLines, StyleOnBG(bg, bg, false).Width(cardInnerW).Render(""))
+			bodyLines = append(bodyLines, StyleOnBG(ColorMuted, bg, false).Width(cardInnerW).Render("Nota opcional ([e] editar):"))
+			bodyLines = append(bodyLines, PaintBG("  "+d.CustomInput.View(), ColorCard))
+		}
+
+		qHeaderLeft := theme.PillWarn.Render(d.Question.ID) +
+			StyleOnBG(ColorAccent, bg, true).Render("  @"+d.Question.Project) +
+			StyleOnBG(ColorMuted, bg, false).Render(" · "+d.Question.Type)
+		qHeaderRight := StyleOnBG(ColorMuted, bg, false).Render(fmt.Sprintf("Pergunta %d/%d", p.QuestionIdx+1, len(p.Drafts)))
+		blocks = append(blocks, theme.RenderCard(width, qHeaderLeft, qHeaderRight, strings.Join(bodyLines, "\n"), false))
 	}
 
-	qHeaderLeft := theme.PillWarn.Render(d.Question.ID) +
-		StyleOnBG(ColorAccent, bg, true).Render("  @"+d.Question.Project) +
-		StyleOnBG(ColorMuted, bg, false).Render(" · "+d.Question.Type)
-	qHeaderRight := StyleOnBG(ColorMuted, bg, false).Render(fmt.Sprintf("Pergunta %d/%d", p.QuestionIdx+1, len(p.Drafts)))
+	if len(p.Assumptions) > 0 {
+		blocks = append(blocks, p.renderBatchAssumptionsCard(theme, width, p.InAssumptions))
+	}
+	return strings.Join(blocks, "\n\n")
+}
 
-	card := theme.RenderCard(width, qHeaderLeft, qHeaderRight, strings.Join(bodyLines, "\n"), false)
-	return stepperBar + "\n\n" + card
+func (p *RightPane) renderBatchAssumptionsCard(theme Theme, width int, active bool) string {
+	bg := ColorCard
+	cardInnerW := maxInt(16, width-2)
+	var rows []string
+	if active {
+		rows = append(rows, renderWrappedLinesOnBG("Space alterna: [✓] Confirmada vs [✗] Premissa falsa (enviada à Spec como premissa falsa).", cardInnerW, ColorMuted, bg, false))
+		rows = append(rows, StyleOnBG(bg, bg, false).Width(cardInnerW).Render(""))
+	} else {
+		rows = append(rows, renderWrappedLinesOnBG("Pressione [p] ou [Tab] para revisar premissas em lote ([Space] marca premissa falsa).", cardInnerW, ColorMuted, bg, false))
+	}
+
+	rejected := 0
+	for idx, ad := range p.Assumptions {
+		if !ad.Confirmed {
+			rejected++
+		}
+		isCursor := active && idx == p.AssumptionIdx
+		rowBG := bg
+		if isCursor {
+			rowBG = ColorAccentSoft
+		}
+		bar := StyleOnBG(ColorDim, rowBG, false).Render(" ")
+		if isCursor {
+			bar = StyleOnBG(ColorAccent, rowBG, true).Render("▎")
+		}
+		mark := "[✓]"
+		markFG := ColorOK
+		suffix := ""
+		if !ad.Confirmed {
+			mark = "[✗]"
+			markFG = ColorErr
+			suffix = " (PREMISSA FALSA)"
+		}
+		label := fmt.Sprintf("[%s · %s] %s%s", ad.Assumption.ID, ad.Assumption.Confidence, ad.Assumption.Text, suffix)
+		prefix := bar + StyleOnBG(markFG, rowBG, true).Render(" "+mark+" ")
+		wrapped := WrapText(label, maxInt(12, cardInnerW-7))
+		for li, ln := range strings.Split(wrapped, "\n") {
+			if li == 0 {
+				rows = append(rows, alignOnBG(prefix+StyleOnBG(ColorText, rowBG, isCursor || !ad.Confirmed).Render(ln), "", cardInnerW, rowBG))
+			} else {
+				rows = append(rows, alignOnBG(StyleOnBG(ColorText, rowBG, isCursor || !ad.Confirmed).Render("      "+ln), "", cardInnerW, rowBG))
+			}
+		}
+		if active && strings.TrimSpace(ad.Assumption.Evidence) != "" {
+			rows = append(rows, renderWrappedLinesOnBG("      evidência: "+ad.Assumption.Evidence, cardInnerW, ColorMuted, rowBG, false))
+		}
+	}
+	rightLbl := fmt.Sprintf("%d confirmadas", len(p.Assumptions)-rejected)
+	if rejected > 0 {
+		rightLbl = fmt.Sprintf("%d falsas · %d confirmadas", rejected, len(p.Assumptions)-rejected)
+	}
+	return theme.RenderCard(
+		width,
+		StyleOnBG(ColorAccent, bg, true).Render("PREMISSAS EM LOTE"),
+		StyleOnBG(ColorMuted, bg, false).Render(rightLbl),
+		strings.Join(rows, "\n"),
+		rejected > 0,
+	)
 }
 
 func (p *RightPane) renderReadOnlyQuestions(wrapW int) string {
@@ -1454,6 +1687,25 @@ func (p *RightPane) renderReadOnlyQuestions(wrapW int) string {
 			qLines = append(qLines, renderWrappedLinesOnBG(ansText, cardInnerW, ColorOK, ColorOKSoft, true))
 		}
 		blocks = append(blocks, t.RenderCard(wrapW, hLeft, badge, strings.Join(qLines, "\n"), false))
+	}
+
+	if len(qr.Assumptions) > 0 {
+		decMap := make(map[string]bool)
+		if p.Artifacts.Answers != nil {
+			for _, d := range p.Artifacts.Answers.AssumptionDecisions {
+				decMap[d.AssumptionID] = d.Confirmed
+			}
+		}
+		var aLines []string
+		for _, a := range qr.Assumptions {
+			confirmed, ok := decMap[a.ID]
+			if ok && !confirmed {
+				aLines = append(aLines, renderWrappedLinesOnBG(fmt.Sprintf("✗ [%s · %s] %s (PREMISSA FALSA)", a.ID, a.Confidence, a.Text), cardInnerW, ColorErr, bg, true))
+			} else {
+				aLines = append(aLines, renderWrappedLinesOnBG(fmt.Sprintf("✓ [%s · %s] %s", a.ID, a.Confidence, a.Text), cardInnerW, ColorText, bg, false))
+			}
+		}
+		blocks = append(blocks, t.RenderCard(wrapW, StyleOnBG(ColorAccent, bg, true).Render("PREMISSAS DA DISCOVERY"), "", strings.Join(aLines, "\n"), false))
 	}
 
 	return strings.Join(blocks, "\n\n")
@@ -1644,6 +1896,20 @@ func (p *RightPane) gate1DetailCard(w int) string {
 			fmt.Sprintf("%s @%s `%s` -> exit=%d (%dms)", mark, c.Project, c.Command, c.ExitCode, c.DurationMs),
 			iw, fg, bg, false,
 		))
+	}
+	if len(g.Characterization) > 0 {
+		lines = append(lines, StyleOnBG(ColorSubtext, bg, true).Width(iw).Render("Characterization Tests:"))
+		for _, ch := range g.Characterization {
+			mark, fg := "✓", ColorOK
+			if !ch.Passed {
+				mark, fg = "✗", ColorErr
+			}
+			msg := fmt.Sprintf("%s @%s `%s` (base=%d, res=%d)", mark, ch.Project, ch.TestPath, ch.BaseExitCode, ch.ResultExitCode)
+			if ch.Reason != "" {
+				msg += " — " + ch.Reason
+			}
+			lines = append(lines, renderWrappedLinesOnBG(msg, iw, fg, bg, false))
+		}
 	}
 	if !g.Passed {
 		lines = append(lines, StyleOnBG(ColorSubtext, bg, false).Width(iw).Render("[c] copiar comando / saída · abrir arquivo"))
@@ -2005,11 +2271,14 @@ func (o *openLogEntry) render(theme Theme, idx int, entry string, width int) str
 // re-rendered only when the user changed something (not on every frame).
 func (p *RightPane) questionsFingerprint(width int) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d|%d|%d|", width, p.QuestionIdx, len(p.Drafts))
+	fmt.Fprintf(&b, "%d|%d|%d|%t|%d|%d|", width, p.QuestionIdx, len(p.Drafts), p.InAssumptions, p.AssumptionIdx, len(p.Assumptions))
 	for i := range p.Drafts {
 		d := &p.Drafts[i]
 		fmt.Fprintf(&b, "%d,%t,%v,%q,%d,%t,%d;", d.OptionCursor, d.Confirmed, d.SelectedOptions,
 			d.CustomInput.Value(), d.CustomInput.Position(), d.CustomInput.Focused(), d.CustomInput.Width)
+	}
+	for i := range p.Assumptions {
+		fmt.Fprintf(&b, "%s:%t;", p.Assumptions[i].Assumption.ID, p.Assumptions[i].Confirmed)
 	}
 	return b.String()
 }

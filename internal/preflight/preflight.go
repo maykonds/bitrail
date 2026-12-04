@@ -262,6 +262,9 @@ func writeProjectContext(
 	branch, statusShort := collectGitInfo(ctx, rp.ExpandedPath)
 	fmt.Fprintf(b, "- **Path:** `%s`\n", rp.ExpandedPath)
 	fmt.Fprintf(b, "- **Stack:** `%s`\n", rp.Config.Stack)
+	if rp.Config.IsLegacy() {
+		b.WriteString("- **Maturity:** `legacy` _(política legado obrigatória)_\n")
+	}
 	fmt.Fprintf(b, "- **Branch atual:** `%s`\n", branch)
 	if rp.Config.DefaultBranch != "" {
 		fmt.Fprintf(b, "- **Default branch:** `%s`\n", rp.Config.DefaultBranch)

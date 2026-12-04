@@ -89,6 +89,127 @@ func TestQuestionsReportInvariants(t *testing.T) {
 	}
 }
 
+func TestQuestionsReportV2AssumptionsImpactMapAndLowConfidenceForce(t *testing.T) {
+	// 1. Backward-compatible v1 string assumptions unmarshal as high confidence.
+	v1Raw := `<<<KODA_JSON_START>>>
+{
+  "schema_version": 1,
+  "run_id": "2026-12-03_01-v1",
+  "status": "ready_for_spec",
+  "affected_projects": ["api"],
+  "assumptions": ["Legacy cron is disabled"],
+  "questions": []
+}
+<<<KODA_JSON_END>>>`
+	q1, err := ParseJSON(v1Raw, (*QuestionsReport).Validate)
+	if err != nil {
+		t.Fatalf("ParseJSON v1 assumptions: %v", err)
+	}
+	if q1.Status != "ready_for_spec" || len(q1.Assumptions) != 1 || q1.Assumptions[0].ID != "A1" || q1.Assumptions[0].Confidence != ConfidenceHigh {
+		t.Fatalf("unexpected v1 assumption parse: %+v", q1)
+	}
+
+	// 2. Contract B v2: low-confidence assumption without corresponding question forces needs_clarification.
+	v2LowRaw := `<<<KODA_JSON_START>>>
+{
+  "schema_version": 2,
+  "run_id": "2026-12-03_02-v2",
+  "status": "ready_for_spec",
+  "affected_projects": ["legacy-zf1"],
+  "impact_map": {
+    "entry_points": ["PedidoController::fecharAction"],
+    "callers": ["cron/fechamento.php:42"],
+    "data_writes": ["pedidos"],
+    "side_effects": ["fila_nfe"],
+    "contracts_touched": ["Pedido::calcularTotal"],
+    "unknowns": ["se cron roda em paralelo"]
+  },
+  "assumptions": [
+    {"id": "A1", "text": "Tabela pedidos usa UTC", "confidence": "high", "evidence": "config/db.ini"},
+    {"id": "A2", "text": "cron/fechamento.php não chama calcularTotal com desconto negativo", "confidence": "low", "evidence": "sem validação no cron"}
+  ],
+  "questions": []
+}
+<<<KODA_JSON_END>>>`
+	q2, err := ParseJSON(v2LowRaw, (*QuestionsReport).Validate)
+	if err != nil {
+		t.Fatalf("ParseJSON v2 low assumption: %v", err)
+	}
+	if q2.Status != "needs_clarification" {
+		t.Fatalf("expected low assumption without question to force needs_clarification, got %q", q2.Status)
+	}
+	if q2.ImpactMap == nil || len(q2.ImpactMap.RemainingUnknowns()) != 1 {
+		t.Fatalf("expected impact_map unknowns preserved, got %+v", q2.ImpactMap)
+	}
+
+	// 3. FalseAssumptions extracts rejected assumptions from AnswersReport.
+	ans := &AnswersReport{
+		SchemaVersion: 2,
+		RunID:         "2026-12-03_02-v2",
+		AssumptionDecisions: []AssumptionDecision{
+			{AssumptionID: "A1", Confirmed: true},
+			{AssumptionID: "A2", Confirmed: false},
+		},
+	}
+	if err := ans.Validate(); err != nil {
+		t.Fatalf("AnswersReport.Validate: %v", err)
+	}
+	falseList := ans.FalseAssumptions(q2)
+	if len(falseList) != 1 || falseList[0].ID != "A2" || !strings.Contains(falseList[0].Text, "desconto negativo") {
+		t.Fatalf("unexpected FalseAssumptions: %+v", falseList)
+	}
+}
+
+func TestSpecCharacterizationAndVerifiableDoneWhenJSON(t *testing.T) {
+	raw := `<<<KODA_JSON_START>>>
+{
+  "schema_version": 2,
+  "run_id": "2026-12-03_03-spec",
+  "title": "Protect legacy discount",
+  "commit_type": "fix",
+  "branch_slug": "legacy-discount",
+  "objective": "Fix zero division in discount",
+  "execution_order": ["legacy"],
+  "change_plan": [
+    {
+      "project": "legacy",
+      "files": [{"path": "billing/discount.go", "action": "modify", "intent": "guard zero total"}],
+      "verification_commands": ["go test ./..."]
+    }
+  ],
+  "characterization": [
+    {
+      "project": "legacy",
+      "test_path": "billing/discount_char_test.go",
+      "covers": ["billing/discount.go"],
+      "expected_behavior_change": ["TestZeroTotal"]
+    }
+  ],
+  "done_when": [
+    {"criterion": "Zero total returns 0", "verify": "go test -run TestZeroTotal ./...", "project": "legacy"},
+    "Cron log format preserved"
+  ]
+}
+<<<KODA_JSON_END>>>`
+	sp, err := ParseJSON(raw, (*Spec).Validate)
+	if err != nil {
+		t.Fatalf("ParseJSON Spec v2: %v", err)
+	}
+	if len(sp.Characterization) != 1 || sp.Characterization[0].TestPath != "billing/discount_char_test.go" {
+		t.Fatalf("unexpected characterization: %+v", sp.Characterization)
+	}
+	if len(sp.VerifiableDoneWhen()) != 1 || sp.VerifiableDoneWhen()[0].Verify != "go test -run TestZeroTotal ./..." {
+		t.Fatalf("unexpected verifiable done_when: %+v", sp.VerifiableDoneWhen())
+	}
+	if len(sp.ManualDoneWhen()) != 1 || sp.ManualDoneWhen()[0] != "Cron log format preserved" {
+		t.Fatalf("unexpected manual done_when: %+v", sp.ManualDoneWhen())
+	}
+	md := sp.RenderMarkdown()
+	if !strings.Contains(md, "## CHARACTERIZATION TESTS") || !strings.Contains(md, "discount_char_test.go") {
+		t.Fatalf("RenderMarkdown missing characterization section:\n%s", md)
+	}
+}
+
 func TestReviewReportForcesRejectOnBlockerOrMajor(t *testing.T) {
 	// Even if LLM returns verdict="approve", Go MUST force verdict="reject" on blocker/major.
 	raw := `<<<KODA_JSON_START>>>
@@ -160,7 +281,7 @@ func TestSpecValidateAndRenderMarkdown(t *testing.T) {
 				VerificationCommands: []string{"go test ./..."},
 			},
 		},
-		DoneWhen: []string{"Gate 1 exit code 0"},
+		DoneWhen: []DoneWhenItem{{Criterion: "Gate 1 exit code 0"}},
 	}
 
 	if err := spec.Validate(); err != nil {

@@ -18,7 +18,9 @@
 ## Regras de Contratos JSON e Prompts
 - Delimitadores obrigatórios: `<<<KODA_JSON_START>>>` ... `<<<KODA_JSON_END>>>` (fallback: último bloco JSON cercado válido).
 - Todo prompt de fase que exige JSON deve incluir inline o schema exato do Contrato e os valores explícitos de `run_id`/`pass` para evitar retries de reparo.
-- `03-questions.json`: `len(questions) <= 5`; se `status == "ready_for_spec"`, `len(questions) == 0`.
+- `03-questions.json`: `len(questions) <= 5` por rodada (`guardrails.max_discovery_rounds <= 2`, 2ª rodada só com respostas + `unknowns`); premissa `confidence: "low"` sem pergunta correspondente força `status = "needs_clarification"`; premissas rejeitadas em lote (`Space` na TUI) seguem para a Spec como premissas falsas sem contar no teto de perguntas.
+- Política legado (`maturity: legacy`): resolvida em Go em `ResolveEffectivePolicy` (não rebaixável por `--profile fast`, prompt ou `IntentIR`), exige `characterization[]` para arquivos modificados sem teste em `01-impact.json` (validado em `base_sha` e no resultado no Gate 1), devolve Spec uma vez com feedback `"dividir em etapas"` acima de `legacy.max_plan_files` (8) ou `legacy.max_areas` (2) salvo aprovação humana explícita, e reprova como `major` chamadores impactados ignorados no Critic.
+- `done_when` verificável: objetos `{criterion, verify}` rodam no Gate 1; strings manuais viram checklist do Blind Critic.
 - `07-review.json`: Go força `verdict = "reject"` se existir qualquer defeito com `severity` em `{"blocker", "major"}`.
 - Extensão de escopo: só defeitos `blocker`/`major` com `scope_extension` liberam arquivos fora do `CHANGE PLAN` (caminho relativo seguro, nunca `.koda/`/`AGENTS.md`, máx. 8 por run). A liberação é determinística em Go, cumulativa em `07-scope-extensions.json`, registrada em `06-gate1.json.scope_extensions` e válida no FIX_PASS, no Scope Guard, no resume e no PR.
 - Reparo de JSON malformado: reparo determinístico em Go primeiro; depois máx. `max_json_repair_retries: 2`, enviando apenas o trecho a partir do último `START` (ou a cauda) + erro do parser Go + schema da skill de fase.

@@ -143,3 +143,58 @@ func TestRightPaneMultiQuestionEnterAdvancesAndCtrlSGuard(t *testing.T) {
 		t.Fatalf("expected Q2 answer 'D', got %+v", rep.Answers)
 	}
 }
+
+func TestRightPaneBatchAssumptionsSpaceToggleAndOversizeSpecGuard(t *testing.T) {
+	rp := NewRightPane()
+	rp.SetSize(96, 30)
+	qr := &contracts.QuestionsReport{
+		SchemaVersion:    2,
+		RunID:            "run-assump",
+		Status:           "ready_for_spec",
+		AffectedProjects: []string{"legacy"},
+		Assumptions: []contracts.Assumption{
+			{ID: "A1", Text: "Banco usa latin1", Confidence: contracts.ConfidenceMedium, Evidence: "db.ini"},
+			{ID: "A2", Text: "Cron não roda aos domingos", Confidence: contracts.ConfidenceLow, Evidence: "sem crontab no repo"},
+		},
+	}
+	if err := qr.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	rp.InitQuestionsForm(qr)
+	rp.SetTab(TabQuestions)
+	if !rp.QuestionsActive || !rp.InAssumptions {
+		t.Fatalf("expected batch assumptions form active when 0 questions + assumptions exist")
+	}
+
+	// Move down to A2 and toggle with Space -> rejected ("PREMISSA FALSA").
+	rp.HandleInput(tea.KeyMsg{Type: tea.KeyDown})
+	rp.HandleInput(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}})
+	view := rp.View(DefaultTheme(), 96, 30, true)
+	if !strings.Contains(view, "PREMISSA FALSA") {
+		t.Fatalf("expected PREMISSA FALSA badge in view:\n%s", view)
+	}
+
+	// Batch assumptions do not block Ctrl+S (do not count toward question confirmation cap).
+	_, _, action := rp.HandleInput(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if action != "answers" {
+		t.Fatalf("expected immediate Ctrl+S submit for batch assumptions, got %q", action)
+	}
+	ans := rp.BuildAnswersReport("run-assump")
+	falseAssumps := ans.FalseAssumptions(qr)
+	if len(falseAssumps) != 1 || falseAssumps[0].ID != "A2" {
+		t.Fatalf("expected A2 marked as false assumption, got %+v", falseAssumps)
+	}
+
+	// Spec approval with LegacyOversize: first 'a' warns, second 'a' explicitly approves oversize.
+	rp.SetTab(TabSpec)
+	rp.SpecApprovalActive = true
+	rp.LegacyOversize = "10 arquivos no plano (limite legacy.max_plan_files=8)"
+	_, _, act1 := rp.HandleInput(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	if act1 != "" || !rp.OversizeWarned {
+		t.Fatalf("expected first 'a' on oversized legacy spec to warn without approving, got act=%q warned=%v", act1, rp.OversizeWarned)
+	}
+	_, _, act2 := rp.HandleInput(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	if act2 != "spec_approve_oversize" {
+		t.Fatalf("expected second 'a' to return spec_approve_oversize, got %q", act2)
+	}
+}

@@ -51,7 +51,9 @@ type Event struct {
 	Delivery      *contracts.DeliveryReport
 	// Usage carries the accumulated run total on EventUsage (Phase names the phase just billed).
 	Usage *store.PhaseUsage
-	Err   error
+	// LegacyOversize carries the legacy slice-limit warning on EventAwaitingHuman (spec), if any.
+	LegacyOversize string
+	Err            error
 }
 
 // SpecDecision represents the human operator's decision at AWAITING_SPEC_APPROVAL.
@@ -60,6 +62,8 @@ type SpecDecision struct {
 	Action   string
 	Approved bool
 	Feedback string
+	// AllowOversize explicitly authorizes a legacy Spec that exceeds legacy.max_plan_files or legacy.max_areas (M25).
+	AllowOversize bool
 }
 
 func (d SpecDecision) normalizedAction() string {

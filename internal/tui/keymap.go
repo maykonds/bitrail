@@ -67,8 +67,8 @@ func RenderHelpOverlay(theme panes.Theme, width int) string {
 		"  d              Excluir projeto selecionado de projects.yaml\n" +
 		"  Enter          Abrir Nova Demanda preenchida com @projeto\n\n" +
 		"Checkpoints Humanos da FSM:\n" +
-		"  Perguntas      ↑/↓ (opção), Space (marcar), Enter (confirmar e próxima), ←/→ (navegar), e (nota), Ctrl+S (enviar todas)\n" +
-		"  Spec           a (aprovar), r (revisar com feedback), x (cancelar)\n" +
+		"  Perguntas      ↑/↓ (opção), Space (marcar / alternar premissa falsa), Enter (confirmar), ←/→/p (navegar), e (nota), Ctrl+S (enviar)\n" +
+		"  Spec           a (aprovar), A (aprovar excedente legado), r (revisar com feedback), x (cancelar)\n" +
 		"  Delivery       ↑/↓ (estratégia), Enter (executar Git/PR determinístico)\n\n" +
 		"Segurança:\n" +
 		"  Ctrl+C         cancela a run selecionada (kill -pgid); sem run selecionada ativa: 2x cancela todas e sai\n" +

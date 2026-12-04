@@ -11,12 +11,17 @@ import (
 	"koda/internal/preflight"
 )
 
-func buildDiscoveryPrompt(skillsMD, runID, contextMD, intentProjection string) string {
+func buildDiscoveryPrompt(skillsMD, runID, contextMD, intentProjection string, legacyProjects ...string) string {
 	var b strings.Builder
 	b.WriteString(skillsMD)
 	if strings.TrimSpace(intentProjection) != "" {
 		b.WriteString("\n\n---\n\n")
 		b.WriteString(strings.TrimSpace(intentProjection))
+	}
+	if len(legacyProjects) > 0 {
+		b.WriteString("\n\n---\n\n# POLÍTICA LEGADO ATIVA (`maturity: legacy`: @" + strings.Join(legacyProjects, ", @") + ")\n")
+		b.WriteString("- Preencha obrigatoriamente `impact_map` (`entry_points`, `callers`, `data_writes`, `side_effects`, `contracts_touched`, `unknowns`) no Contrato B v2.\n")
+		b.WriteString("- Declare premissas em `assumptions[]` como objetos `{\"id\": \"A1\", \"text\": \"...\", \"confidence\": \"high|medium|low\", \"evidence\": \"...\"}`. Qualquer premissa `low` sem pergunta correspondente pausa automaticamente para confirmação humana.\n")
 	}
 	fmt.Fprintf(&b, "\n\n---\n\n# RUN ID: `%s`\n\n# 01-context.md\n\n", runID)
 	b.WriteString(contextMD)
@@ -24,12 +29,64 @@ func buildDiscoveryPrompt(skillsMD, runID, contextMD, intentProjection string) s
 	return b.String()
 }
 
-func buildSpecPrompt(skillsMD, runID, contextMD, intentProjection, discoveryMD string, questions *contracts.QuestionsReport, answers *contracts.AnswersReport, feedback string) string {
+// buildDiscoveryRound2Prompt builds the bounded Round 2 Discovery prompt (M25): it receives
+// ONLY Round 1 answers (including rejected assumptions) and the remaining unknowns — never
+// re-sending 01-context.md.
+func buildDiscoveryRound2Prompt(skillsMD, runID string, round1Questions *contracts.QuestionsReport, round1Answers *contracts.AnswersReport, unknowns []string, legacyProjects []string) string {
+	var b strings.Builder
+	b.WriteString(skillsMD)
+	fmt.Fprintf(&b, "\n\n---\n\n# DISCOVERY ROUND 2/2 — RUN ID: `%s`\n", runID)
+	b.WriteString("Esta é a 2ª e última rodada de Discovery. Você recebe APENAS as respostas da 1ª rodada e os `unknowns` restantes. Resolva o que for legível no código e formule no máximo 5 perguntas apenas se ainda restar ambiguidade bloqueante; caso contrário retorne `status: \"ready_for_spec\"` com `questions: []`.\n")
+	b.WriteString("Use IDs novos para perguntas e premissas desta rodada, com prefixo `R2-`. Preserve as decisões humanas da rodada anterior.\n")
+	if len(legacyProjects) > 0 {
+		fmt.Fprintf(&b, "- Política legado ativa para: @%s.\n", strings.Join(legacyProjects, ", @"))
+	}
+
+	b.WriteString("\n## Unknowns Restantes da Rodada 1\n")
+	for _, u := range unknowns {
+		fmt.Fprintf(&b, "- %s\n", u)
+	}
+
+	if falseAssump := round1Answers.FalseAssumptions(round1Questions); len(falseAssump) > 0 {
+		b.WriteString("\n## Premissas Falsas (rejeitadas pelo humano na Rodada 1)\n")
+		for _, a := range falseAssump {
+			fmt.Fprintf(&b, "- [%s] %s — PREMISSA FALSA\n", a.ID, a.Text)
+		}
+	}
+
+	if round1Answers != nil {
+		if aJSON, err := json.MarshalIndent(round1Answers, "", "  "); err == nil {
+			b.WriteString("\n## Respostas da Rodada 1 (`04-answers.json`)\n```json\n")
+			b.Write(aJSON)
+			b.WriteString("\n```\n")
+		}
+	}
+	fmt.Fprintf(&b, "\nRespond with concise Round 2 discovery notes in Markdown followed by the Contract B JSON (with \"run_id\": %q, <= 5 questions) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n", runID)
+	return b.String()
+}
+
+type legacySpecHint struct {
+	LegacyProjects []string
+	MaxPlanFiles   int
+	MaxAreas       int
+	UncoveredHints []string
+}
+
+func buildSpecPrompt(skillsMD, runID, contextMD, intentProjection, discoveryMD string, questions *contracts.QuestionsReport, answers *contracts.AnswersReport, feedback string, legacy ...legacySpecHint) string {
 	var b strings.Builder
 	b.WriteString(skillsMD)
 	if strings.TrimSpace(intentProjection) != "" {
 		b.WriteString("\n\n---\n\n")
 		b.WriteString(strings.TrimSpace(intentProjection))
+	}
+	if len(legacy) > 0 && len(legacy[0].LegacyProjects) > 0 {
+		lh := legacy[0]
+		fmt.Fprintf(&b, "\n\n---\n\n# POLÍTICA LEGADO ATIVA (`maturity: legacy`: @%s)\n", strings.Join(lh.LegacyProjects, ", @"))
+		fmt.Fprintf(&b, "- **Fatias:** mantenha o plano em até `%d` arquivos de produção (`legacy.max_plan_files`) e até `%d` áreas (`legacy.max_areas`). Se a demanda for maior, divida em etapas e deixe as seguintes em `non_goals`.\n", lh.MaxPlanFiles, lh.MaxAreas)
+		b.WriteString("- **Testes de caracterização obrigatórios (`characterization[]`):** para TODO arquivo modificado (`action: \"modify\"`) em projeto `legacy` que não possua teste convencional (`01-impact.json`), declare uma entrada em `characterization: [{\"project\": \"...\", \"test_path\": \"...\", \"covers\": [\"...\"], \"expected_behavior_change\": []}]` e inclua `test_path` no `change_plan`.\n")
+		if len(lh.UncoveredHints) > 0 {
+			b.WriteString("- Arquivos sem teste detectados no Mapa de Impacto (`01-impact.json`): " + strings.Join(lh.UncoveredHints, ", ") + "\n")
+		}
 	}
 	fmt.Fprintf(&b, "\n\n---\n\n# RUN ID: `%s`\n\n# 01-context.md\n\n", runID)
 	if strings.TrimSpace(discoveryMD) != "" {
@@ -52,6 +109,12 @@ func buildSpecPrompt(skillsMD, runID, contextMD, intentProjection, discoveryMD s
 			b.Write(aJSON)
 			b.WriteString("\n```\n")
 		}
+		if falseAssump := answers.FalseAssumptions(questions); len(falseAssump) > 0 {
+			b.WriteString("\n\n---\n\n# PREMISSAS FALSAS (rejeitadas pelo operador — NÃO assumir como verdadeiras)\n")
+			for _, a := range falseAssump {
+				fmt.Fprintf(&b, "- **Premissa falsa [%s]:** %s\n", a.ID, a.Text)
+			}
+		}
 	}
 	if strings.TrimSpace(feedback) != "" {
 		b.WriteString("\n\n---\n\n# HUMAN REVISION FEEDBACK\n\n")
@@ -65,8 +128,6 @@ func buildSpecPrompt(skillsMD, runID, contextMD, intentProjection, discoveryMD s
 // maxMinorDefectBytes bounds how much of the fix prompt minor Critic defects may use.
 const maxMinorDefectBytes = 2048
 
-// buildExecutePrompt builds the executor prompt. fix is nil on a normal pass; on a FIX_PASS
-// it carries ONLY this project's failures (never the full 06-gate1.json / 07-review.json).
 // resumeBrief is the RESUME-mode context of the first pass of a resumed run.
 type resumeBrief struct {
 	dirty bool             // the worktree already has changes from the interrupted attempt
@@ -76,7 +137,7 @@ type resumeBrief struct {
 // buildExecutePrompt builds the executor prompt. operatorNotes are the human's resume
 // instructions ("" = none) and apply to every pass of the resumed session. verifyCmds are
 // the Gate 1 commands, pre-authorized for the Executor so it can verify its own work.
-func buildExecutePrompt(skillsMD, specMD string, plan contracts.ProjectChangePlan, fix *projectFailures, rb *resumeBrief, operatorNotes string, verifyCmds []string) string {
+func buildExecutePrompt(skillsMD, specMD string, plan contracts.ProjectChangePlan, fix *projectFailures, rb *resumeBrief, operatorNotes string, verifyCmds []string, chars ...contracts.CharacterizationSpec) string {
 	var b strings.Builder
 	b.WriteString(skillsMD)
 	b.WriteString("\n\n---\n\n# 05-spec.md\n\n")
@@ -84,6 +145,17 @@ func buildExecutePrompt(skillsMD, specMD string, plan contracts.ProjectChangePla
 	fmt.Fprintf(&b, "\n\n---\n\n# TARGET PROJECT: `@%s`\n\nAllowed files in ChangePlan:\n", plan.Project)
 	for _, f := range plan.Files {
 		fmt.Fprintf(&b, "- `%s` `%s` — %s\n", f.Action, f.Path, f.Intent)
+	}
+	if len(chars) > 0 && fix == nil {
+		b.WriteString("\n## CHARACTERIZATION TESTS (WRITE FIRST — M25)\n")
+		b.WriteString("Write these characterization test file(s) FIRST to capture existing behavior BEFORE modifying production code. Gate 1 copies ONLY each `test_path` onto a clean worktree at `base_sha` and runs the test command: both `base_sha` and your final worktree MUST pass (except tests explicitly listed in `expected_behavior_change`).\n")
+		for _, ch := range chars {
+			fmt.Fprintf(&b, "- `%s` (covers: `%s`)", ch.TestPath, strings.Join(ch.Covers, "`, `"))
+			if len(ch.ExpectedBehaviorChange) > 0 {
+				fmt.Fprintf(&b, " — expected_behavior_change: `%s`", strings.Join(ch.ExpectedBehaviorChange, "`, `"))
+			}
+			b.WriteByte('\n')
+		}
 	}
 	if rb != nil && fix == nil {
 		if rb.dirty {
@@ -136,6 +208,18 @@ func writeFixFailures(b *strings.Builder, fix *projectFailures) {
 		b.WriteString("\n## Failed Gate 1 checks\n")
 		for _, c := range fix.Checks {
 			fmt.Fprintf(b, "\n### `%s` (exit %d)\n```text\n%s\n```\n", c.Command, c.ExitCode, strings.TrimSpace(c.OutputTail))
+		}
+	}
+	if len(fix.Characterization) > 0 {
+		b.WriteString("\n## Failed Characterization tests (must pass on base_sha AND on result, except expected_behavior_change)\n")
+		for _, ch := range fix.Characterization {
+			fmt.Fprintf(b, "\n### `%s` (`%s`) — %s (base_exit=%d, result_exit=%d)\n", ch.TestPath, ch.Command, ch.Reason, ch.BaseExitCode, ch.ResultExitCode)
+			if strings.TrimSpace(ch.BaseOutputTail) != "" {
+				fmt.Fprintf(b, "base_sha output:\n```text\n%s\n```\n", strings.TrimSpace(ch.BaseOutputTail))
+			}
+			if strings.TrimSpace(ch.ResultOutputTail) != "" {
+				fmt.Fprintf(b, "result output:\n```text\n%s\n```\n", strings.TrimSpace(ch.ResultOutputTail))
+			}
 		}
 	}
 	if len(fix.Scope) > 0 {
@@ -197,8 +281,9 @@ func formatDefect(d contracts.Defect) string {
 	return line + "\n"
 }
 
-// buildBlindCriticPrompt strictly enforces ADR-003: ONLY critic skill, 05-spec.md, git diff, and 06-gate1.json.
-func buildBlindCriticPrompt(criticSkills string, pass int, specMD, consolidatedDiff string, gate1 *contracts.Gate1Report, impactChecklist string) string {
+// buildBlindCriticPrompt strictly enforces ADR-003: ONLY critic skill, 05-spec.md, git diff,
+// 06-gate1.json, deterministic codebase impact checklist, and Spec's manual done_when checklist.
+func buildBlindCriticPrompt(criticSkills string, pass int, specMD, consolidatedDiff string, gate1 *contracts.Gate1Report, impactChecklist string, manualDoneWhen ...string) string {
 	var b strings.Builder
 	b.WriteString(criticSkills)
 	fmt.Fprintf(&b, "\n\n---\n\n# REVIEW PASS: %d\n\n# 05-spec.md\n\n", pass)
@@ -211,6 +296,13 @@ func buildBlindCriticPrompt(criticSkills string, pass int, specMD, consolidatedD
 			b.WriteString("\n---\n\n# 06-gate1.json\n```json\n")
 			b.Write(gJSON)
 			b.WriteString("\n```\n")
+		}
+	}
+	if len(manualDoneWhen) > 0 {
+		b.WriteString("\n---\n\n# MANUAL DONE_WHEN CHECKLIST (critérios manuais sem comando no Gate 1)\n")
+		b.WriteString("Verifique cada critério manual abaixo contra o diff real; reprove (`major`) se qualquer um tiver sido violado ou omitido:\n")
+		for _, crit := range manualDoneWhen {
+			fmt.Fprintf(&b, "- [ ] %s\n", crit)
 		}
 	}
 	if c := strings.TrimSpace(impactChecklist); c != "" {
@@ -285,6 +377,16 @@ func compactGate1ForPrompt(g *contracts.Gate1Report) *contracts.Gate1Report {
 				c.OutputTail = ""
 			}
 			cp.ProjectChecks[i] = c
+		}
+	}
+	if len(g.Characterization) > 0 {
+		cp.Characterization = make([]contracts.CharacterizationResult, len(g.Characterization))
+		for i, ch := range g.Characterization {
+			if ch.Passed {
+				ch.BaseOutputTail = ""
+				ch.ResultOutputTail = ""
+			}
+			cp.Characterization[i] = ch
 		}
 	}
 	return &cp

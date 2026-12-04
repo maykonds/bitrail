@@ -31,6 +31,8 @@ projects:
 
   example-api:
     display_name: "Example API (PHP / Go)"
+    # Maturidade: modern (padrão) | legacy (ativa política legado não rebaixável: testes de caracterização, fatias e Critic de chamadores).
+    # maturity: "legacy"
     path: "/home/dev/workspace/example-api"
     stack: "php"
     default_branch: "main"

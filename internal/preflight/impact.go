@@ -221,6 +221,44 @@ func ComputeImpact(parent context.Context, in ImpactInput, opts ImpactOptions) P
 		return finish()
 	}
 
+	// Also discover external callers of functions/classes declared in seed files when room remains.
+	seenSym := make(map[string]bool, len(symbols))
+	for _, s := range symbols {
+		seenSym[s] = true
+	}
+	for _, sd := range pi.Seeds {
+		if len(pi.Symbols) >= impactMaxSymbols || len(pi.Callers) >= impactMaxCallers || isTestFile(sd.Path) {
+			break
+		}
+		for _, sym := range declaredSymbolsInFile(filepath.Join(in.RepoDir, filepath.FromSlash(sd.Path))) {
+			if seenSym[sym] {
+				continue
+			}
+			seenSym[sym] = true
+			pi.Symbols = append(pi.Symbols, sym)
+			if ctx.Err() != nil {
+				return finish()
+			}
+			callers, truncated, _ := grepSymbol(ctx, in.RepoDir, sym)
+			if truncated {
+				pi.CallersTruncated = true
+			}
+			for _, c := range callers {
+				if c.Path == sd.Path {
+					continue
+				}
+				if len(pi.Callers) >= impactMaxCallers {
+					pi.CallersTruncated = true
+					break
+				}
+				pi.Callers = append(pi.Callers, c)
+			}
+			if len(pi.Symbols) >= impactMaxSymbols {
+				break
+			}
+		}
+	}
+
 	commits, hit, err := loadHistory(ctx, in, pi.Head, opts)
 	if err != nil {
 		pi.Notes = append(pi.Notes, "git log: "+firstLine(err.Error()))
@@ -391,6 +429,158 @@ func (x *fileIndex) testFor(p string) string {
 		}
 	}
 	return ""
+}
+
+// IsTestFile reports whether p follows conventional test-file naming.
+func IsTestFile(p string) bool { return isTestFile(p) }
+
+// UncoveredFiles returns the subset of paths (excluding test files themselves) that have no
+// conventional test file in repoDir (0 tokens, git ls-files lookup).
+func UncoveredFiles(ctx context.Context, repoDir string, paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	files, err := lsFiles(ctx, repoDir)
+	if err != nil {
+		return nil
+	}
+	idx := newFileIndex(files)
+	var out []string
+	seen := make(map[string]bool, len(paths))
+	for _, raw := range paths {
+		p := normalizeRel(raw)
+		if p == "" || seen[p] || isTestFile(p) {
+			continue
+		}
+		seen[p] = true
+		if idx.testFor(p) == "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+var (
+	diffHunkSymRe = regexp.MustCompile(`^@@ [^@]+ @@\s*(?:.*?\b(?:func|function|def|class)\s+(?:\([^)]*\)\s*)?&?([A-Za-z_][A-Za-z0-9_]{2,63})|.*?([A-Za-z_][A-Za-z0-9_]{3,63})\s*\()`)
+	declSymRe     = regexp.MustCompile(`(?m)^\s*(?:(?:export\s+|public\s+|protected\s+|private\s+|static\s+|abstract\s+|final\s+|async\s+)*(?:func|function|def|class)\s+(?:\([^)]*\)\s*)?&?([A-Za-z_][A-Za-z0-9_]{2,63})|(?:public|protected|private|static|Future(?:<[^>]+>)?|Stream(?:<[^>]+>)?|Widget|void|bool|int|double|String)\s+([A-Za-z_][A-Za-z0-9_]{3,63})\s*\()`)
+	skipSymNames  = map[string]bool{
+		"main": true, "init": true, "test": true, "setup": true, "teardown": true,
+		"build": true, "dispose": true, "initState": true, "toString": true,
+		"return": true, "switch": true, "while": true, "catch": true, "super": true,
+	}
+)
+
+func declaredSymbolsInFile(fullPath string) []string {
+	data, err := os.ReadFile(fullPath)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	if len(data) > 128*1024 {
+		data = data[:128*1024]
+	}
+	return extractDeclsFromText(string(data))
+}
+
+func extractDeclsFromText(src string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range declSymRe.FindAllStringSubmatch(src, 32) {
+		sym := m[1]
+		if sym == "" {
+			sym = m[2]
+		}
+		if sym == "" || skipSymNames[sym] || seen[sym] {
+			continue
+		}
+		seen[sym] = true
+		out = append(out, sym)
+		if len(out) >= impactMaxSymbols {
+			break
+		}
+	}
+	return out
+}
+
+// UntouchedCallers inspects `git diff -U0` and changed non-test files in repoDir to extract
+// modified symbols, then runs `git grep` to return references located in files NOT in changed
+// (0 tokens). Used by the Legacy Blind Critic checklist (M25).
+func UntouchedCallers(ctx context.Context, repoDir string, changed []string, timeout time.Duration) []ImpactCaller {
+	if len(changed) == 0 || repoDir == "" {
+		return nil
+	}
+	if timeout <= 0 {
+		timeout = DefaultImpactTimeout
+	}
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	changedSet := make(map[string]bool, len(changed))
+	for _, c := range changed {
+		changedSet[normalizeRel(c)] = true
+	}
+
+	var syms []string
+	seenSym := map[string]bool{}
+	addSym := func(s string) {
+		if s == "" || skipSymNames[s] || seenSym[s] || len(syms) >= impactMaxSymbols {
+			return
+		}
+		seenSym[s] = true
+		syms = append(syms, s)
+	}
+
+	if diffOut, err := gitImpact(cctx, repoDir, "diff", "-U0", "HEAD"); err == nil {
+		for _, line := range strings.Split(diffOut, "\n") {
+			if m := diffHunkSymRe.FindStringSubmatch(line); len(m) >= 3 {
+				if m[1] != "" {
+					addSym(m[1])
+				} else if m[2] != "" {
+					addSym(m[2])
+				}
+				continue
+			}
+			if (strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++")) ||
+				(strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---")) {
+				for _, sym := range extractDeclsFromText(line[1:]) {
+					addSym(sym)
+				}
+			}
+		}
+	}
+	for _, p := range changed {
+		np := normalizeRel(p)
+		if np == "" || isTestFile(np) {
+			continue
+		}
+		for _, sym := range declaredSymbolsInFile(filepath.Join(repoDir, filepath.FromSlash(np))) {
+			addSym(sym)
+		}
+	}
+
+	var out []ImpactCaller
+	seenHit := map[string]bool{}
+	for _, sym := range syms {
+		if cctx.Err() != nil || len(out) >= impactMaxCallers {
+			break
+		}
+		callers, _, _ := grepSymbol(cctx, repoDir, sym)
+		for _, c := range callers {
+			np := normalizeRel(c.Path)
+			if changedSet[np] || isTestFile(np) {
+				continue
+			}
+			key := fmt.Sprintf("%s:%d:%s", np, c.Line, c.Symbol)
+			if seenHit[key] {
+				continue
+			}
+			seenHit[key] = true
+			out = append(out, c)
+			if len(out) >= impactMaxCallers {
+				break
+			}
+		}
+	}
+	return out
 }
 
 func isTestFile(p string) bool {

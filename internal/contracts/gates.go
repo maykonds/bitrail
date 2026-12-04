@@ -15,6 +15,24 @@ type Gate1Report struct {
 	// ScopeExtensions are the out-of-plan files the Diff Scope Guard accepted in this pass
 	// because a Blind Critic defect required them (see 07-scope-extensions.json).
 	ScopeExtensions []ScopeExtension `json:"scope_extensions,omitempty"`
+	// Characterization records base_sha vs result characterization test runs (M25).
+	Characterization []CharacterizationResult `json:"characterization,omitempty"`
+}
+
+// CharacterizationResult records a characterization test executed on base_sha and on the
+// Executor's resulting worktree (M25, persisted in 06-gate1.json.characterization).
+type CharacterizationResult struct {
+	Project                string   `json:"project"`
+	TestPath               string   `json:"test_path"`
+	Command                string   `json:"command"`
+	BaseSHA                string   `json:"base_sha"`
+	BaseExitCode           int      `json:"base_exit_code"`
+	BaseOutputTail         string   `json:"base_output_tail,omitempty"`
+	ResultExitCode         int      `json:"result_exit_code"`
+	ResultOutputTail       string   `json:"result_output_tail,omitempty"`
+	ExpectedBehaviorChange []string `json:"expected_behavior_change,omitempty"`
+	Passed                 bool     `json:"passed"`
+	Reason                 string   `json:"reason,omitempty"`
 }
 
 // ScopeExtension is one file outside the approved ChangePlan unlocked by a Blind Critic

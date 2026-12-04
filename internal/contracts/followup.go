@@ -270,12 +270,13 @@ func (d *DeltaSpec) ToSpec(in FollowupSpecInput) *Spec {
 	byProject := map[string][]*fileAcc{}
 	index := map[string]*fileAcc{}
 	verify := map[string][]string{}
-	var summaries, doneWhen []string
+	var summaries []string
+	var doneWhen []DoneWhenItem
 	for _, it := range items {
 		summaries = append(summaries, fmt.Sprintf("[%s] %s", it.ID, it.Summary))
-		dw := fmt.Sprintf("[%s] %s", it.ID, it.Summary)
+		dw := DoneWhenItem{Criterion: fmt.Sprintf("[%s] %s", it.ID, it.Summary)}
 		if len(it.Verify) > 0 {
-			dw += " — verificar: `" + strings.Join(it.Verify, "`, `") + "`"
+			dw.Criterion += " — verificar: `" + strings.Join(it.Verify, "`, `") + "`"
 		}
 		doneWhen = append(doneWhen, dw)
 		for _, f := range it.Files {

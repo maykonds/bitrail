@@ -393,6 +393,12 @@ func (s *RunSession) runFollowupPreflight(rs *runState) *runEnd {
 		rs.contextMD = md
 	}
 
+	rs.policy = ResolveEffectivePolicy(rs.profile, nil, rs.projects, s.engine.deps.ProjectsFile)
+	rs.profile = rs.policy.EffectiveProfile
+	if rs.policy.LegacyMode {
+		s.emit(Event{Type: EventLog, Phase: "preflight", Message: "Policy Engine: legacy policy active for follow-up (@" + strings.Join(rs.policy.LegacyProjects, ", @") + ")"})
+	}
+
 	paths, _, err := s.resolveProjectMetadata(rs.projects)
 	if err != nil {
 		return endWith(store.StateError, err)

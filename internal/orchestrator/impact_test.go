@@ -99,7 +99,7 @@ func TestImpactDisabledKeepsPlainContext(t *testing.T) {
 		t.Fatal("01-impact.json must not exist when guardrails.impact.disabled")
 	}
 	for _, c := range runner.Calls() {
-		if strings.Contains(c.Req.Prompt, "MAPA DE IMPACTO") || strings.Contains(c.Req.Prompt, "CHECKLIST DE IMPACTO") {
+		if strings.Contains(c.Req.Prompt, "\n# MAPA DE IMPACTO") || strings.Contains(c.Req.Prompt, "\n# CHECKLIST DE IMPACTO") {
 			t.Fatal("impact leaked into prompts while disabled")
 		}
 	}

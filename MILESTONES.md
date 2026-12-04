@@ -198,16 +198,16 @@
 ## M25 — Perfil Legado (`maturity: legacy`)
 - **Pacotes:** `internal/config`, `internal/contracts`, `internal/orchestrator`, `internal/tui`, `templates/skills/phases/{discovery,spec,critic,execute}.md`.
 - **Entregas:**
-  - [ ] `projects.yaml: maturity: modern|legacy` (padrão `modern`); `ResolveEffectivePolicy` aplica a política legado se qualquer projeto da demanda for `legacy`, sem rebaixamento por prompt ou intent.
-  - [ ] Contrato B v2 (retrocompatível): `impact_map {entry_points, callers, data_writes, side_effects, contracts_touched, unknowns}` e `assumptions[] {id, text, confidence: high|medium|low, evidence}` (string antiga aceita). Go: premissa `low` sem pergunta correspondente força `needs_clarification`.
-  - [ ] Confirmação de premissas em lote na aba Perguntas (`space` alterna); premissa rejeitada vai para a Spec como "premissa falsa"; não conta no teto de perguntas.
-  - [ ] Rodadas: `guardrails.max_discovery_rounds` (padrão 2, máx. 2), <= 5 perguntas por rodada; a 2ª rodada recebe só as respostas e os `unknowns` restantes.
-  - [ ] Testes de caracterização: Spec ganha `characterization[] {project, test_path, covers[], expected_behavior_change[]}`, obrigatório quando arquivo alterado não tem teste (`01-impact.json`). Executor escreve os testes primeiro; Gate 1 os roda em worktree temporário em `base_sha` (só os arquivos de teste copiados) e no resultado: ambos devem passar, exceto os declarados em `expected_behavior_change`. Registro em `06-gate1.json.characterization`.
-  - [ ] Critic legado: checklist de chamadores/co-change; chamador impactado não tratado nem justificado = `major`.
-  - [ ] Fatias: Go devolve a Spec com feedback determinístico ("dividir em etapas") se exceder `legacy.max_plan_files` (padrão 8) ou `legacy.max_areas` (padrão 2), salvo aprovação humana explícita do excedente.
-  - [ ] `done_when` verificável (todos os perfis): item `{criterion, verify}` com comando executado pelo Gate 1; string antiga = critério manual, entregue ao Critic como checklist.
-  - [ ] ADR-016 (Política legado resolvida em Go).
-- **Aceite:** fixture legado sintético prova chamador oculto no mapa de impacto, no checklist do Critic e reprovação quando ignorado; teste de caracterização falhando em `base_sha` reprova o Gate 1; política legado não rebaixável; 1 demanda real em ZF1 e 1 em Flutter legado.
+  - [x] `projects.yaml: maturity: modern|legacy` (padrão `modern`); `ResolveEffectivePolicy` aplica a política legado se qualquer projeto da demanda for `legacy`, sem rebaixamento por prompt ou intent.
+  - [x] Contrato B v2 (retrocompatível): `impact_map {entry_points, callers, data_writes, side_effects, contracts_touched, unknowns}` e `assumptions[] {id, text, confidence: high|medium|low, evidence}` (string antiga aceita). Go: premissa `low` sem pergunta correspondente força `needs_clarification`.
+  - [x] Confirmação de premissas em lote na aba Perguntas (`space` alterna); premissa rejeitada vai para a Spec como "premissa falsa"; não conta no teto de perguntas.
+  - [x] Rodadas: `guardrails.max_discovery_rounds` (padrão 2, máx. 2), <= 5 perguntas por rodada; a 2ª rodada recebe só as respostas e os `unknowns` restantes.
+  - [x] Testes de caracterização: Spec ganha `characterization[] {project, test_path, covers[], expected_behavior_change[]}`, obrigatório quando arquivo alterado não tem teste (`01-impact.json`). Executor escreve os testes primeiro; Gate 1 os roda em worktree temporário em `base_sha` (só os arquivos de teste copiados) e no resultado: ambos devem passar, exceto os declarados em `expected_behavior_change`. Registro em `06-gate1.json.characterization`.
+  - [x] Critic legado: checklist de chamadores/co-change; chamador impactado não tratado nem justificado = `major`.
+  - [x] Fatias: Go devolve a Spec com feedback determinístico ("dividir em etapas") se exceder `legacy.max_plan_files` (padrão 8) ou `legacy.max_areas` (padrão 2), salvo aprovação humana explícita do excedente.
+  - [x] `done_when` verificável (todos os perfis): item `{criterion, verify}` com comando executado pelo Gate 1; string antiga = critério manual, entregue ao Critic como checklist.
+  - [x] ADR-017 (Política legado resolvida em Go).
+- **Aceite:** [x] fixture legado sintético prova chamador oculto no mapa de impacto, no checklist do Critic e reprovação quando ignorado; teste de caracterização falhando em `base_sha` reprova o Gate 1; política legado não rebaixável; (dogfooding em campo pendente do operador: 1 demanda real em ZF1 e 1 em Flutter legado).
 
 ## M26 — Hardening de Qualidade dos Agentes
 - **Entregas:**

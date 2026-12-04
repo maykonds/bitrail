@@ -1,27 +1,94 @@
 package contracts
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"path"
 	"strings"
 )
 
 // Spec is Contract C (05-spec.json).
 type Spec struct {
-	SchemaVersion        int                  `json:"schema_version"`
-	RunID                string               `json:"run_id"`
-	Title                string               `json:"title"`
-	CommitType           string               `json:"commit_type"`
-	BranchSlug           string               `json:"branch_slug"`
-	Objective            string               `json:"objective"`
-	NonGoals             []string             `json:"non_goals"`
-	Priorities           []string             `json:"priorities"`
-	Constraints          []string             `json:"constraints"`
-	Targets              []SpecTarget         `json:"targets"`
-	ContractsAndBehavior ContractsAndBehavior `json:"contracts_and_behavior"`
-	ExecutionOrder       []string             `json:"execution_order"`
-	ChangePlan           []ProjectChangePlan  `json:"change_plan"`
-	Risks                []string             `json:"risks"`
-	DoneWhen             []string             `json:"done_when"`
+	SchemaVersion        int                    `json:"schema_version"`
+	RunID                string                 `json:"run_id"`
+	Title                string                 `json:"title"`
+	CommitType           string                 `json:"commit_type"`
+	BranchSlug           string                 `json:"branch_slug"`
+	Objective            string                 `json:"objective"`
+	NonGoals             []string               `json:"non_goals"`
+	Priorities           []string               `json:"priorities"`
+	Constraints          []string               `json:"constraints"`
+	Targets              []SpecTarget           `json:"targets"`
+	ContractsAndBehavior ContractsAndBehavior   `json:"contracts_and_behavior"`
+	ExecutionOrder       []string               `json:"execution_order"`
+	ChangePlan           []ProjectChangePlan    `json:"change_plan"`
+	Characterization     []CharacterizationSpec `json:"characterization,omitempty"`
+	Risks                []string               `json:"risks"`
+	DoneWhen             []DoneWhenItem         `json:"done_when"`
+}
+
+// CharacterizationSpec defines a characterization test locking existing behavior on base_sha (M25).
+type CharacterizationSpec struct {
+	Project                string   `json:"project"`
+	TestPath               string   `json:"test_path"`
+	Covers                 []string `json:"covers"`
+	ExpectedBehaviorChange []string `json:"expected_behavior_change,omitempty"`
+	Command                string   `json:"command,omitempty"`
+}
+
+// DoneWhenItem is a completion criterion in Contract C (05-spec.json).
+// Backward-compatible: legacy JSON strings unmarshal as manual criteria (Verify == ""),
+// while objects {"criterion": "...", "verify": "..."} declare a Gate 1 command (M25).
+type DoneWhenItem struct {
+	Criterion string `json:"criterion"`
+	Verify    string `json:"verify,omitempty"`
+	Project   string `json:"project,omitempty"`
+}
+
+// UnmarshalJSON decodes either a legacy JSON string or a structured {criterion, verify, project} object.
+func (d *DoneWhenItem) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return fmt.Errorf("empty done_when item")
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*d = DoneWhenItem{Criterion: strings.TrimSpace(s)}
+		return nil
+	}
+	type rawDoneWhen DoneWhenItem
+	var raw rawDoneWhen
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return err
+	}
+	*d = DoneWhenItem(raw)
+	return nil
+}
+
+// MarshalJSON preserves legacy string encoding for manual-only items and emits objects when verifiable.
+func (d DoneWhenItem) MarshalJSON() ([]byte, error) {
+	if strings.TrimSpace(d.Verify) == "" && strings.TrimSpace(d.Project) == "" {
+		return json.Marshal(d.Criterion)
+	}
+	type rawDoneWhen DoneWhenItem
+	return json.Marshal(rawDoneWhen(d))
+}
+
+// String renders a concise human-readable line for logs and summaries.
+func (d DoneWhenItem) String() string {
+	c := strings.TrimSpace(d.Criterion)
+	v := strings.TrimSpace(d.Verify)
+	if v == "" {
+		return c
+	}
+	if p := strings.TrimSpace(d.Project); p != "" {
+		return fmt.Sprintf("%s — verify (@%s): `%s`", c, strings.TrimPrefix(p, "@"), v)
+	}
+	return fmt.Sprintf("%s — verify: `%s`", c, v)
 }
 
 // SpecTarget specifies runtime and budgets for a target project.
@@ -51,10 +118,54 @@ type FileChange struct {
 	Intent string `json:"intent"`
 }
 
+// ManualDoneWhen returns the criteria of done_when items without an automated verify command.
+func (s *Spec) ManualDoneWhen() []string {
+	if s == nil {
+		return nil
+	}
+	var out []string
+	for _, d := range s.DoneWhen {
+		if strings.TrimSpace(d.Verify) == "" {
+			if c := strings.TrimSpace(d.Criterion); c != "" {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
+// VerifiableDoneWhen returns done_when items that declare an executable Gate 1 verify command.
+func (s *Spec) VerifiableDoneWhen() []DoneWhenItem {
+	if s == nil {
+		return nil
+	}
+	var out []DoneWhenItem
+	for _, d := range s.DoneWhen {
+		if strings.TrimSpace(d.Verify) != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// CharacterizationFor returns characterization specs targeting project.
+func (s *Spec) CharacterizationFor(project string) []CharacterizationSpec {
+	if s == nil || len(s.Characterization) == 0 {
+		return nil
+	}
+	var out []CharacterizationSpec
+	for _, ch := range s.Characterization {
+		if strings.TrimPrefix(strings.TrimSpace(ch.Project), "@") == project {
+			out = append(out, ch)
+		}
+	}
+	return out
+}
+
 // Validate enforces Contract C invariants.
 func (s *Spec) Validate() error {
-	if s.SchemaVersion != 1 {
-		return fmt.Errorf("schema_version must be 1, got %d", s.SchemaVersion)
+	if s.SchemaVersion != 1 && s.SchemaVersion != 2 {
+		return fmt.Errorf("schema_version must be 1 or 2, got %d", s.SchemaVersion)
 	}
 	if strings.TrimSpace(s.RunID) == "" {
 		return fmt.Errorf("run_id is required")
@@ -63,7 +174,7 @@ func (s *Spec) Validate() error {
 		return fmt.Errorf("title is required")
 	}
 	switch s.CommitType {
-	case "feat", "fix", "refactor", "chore", "perf":
+	case "feat", "fix", "refactor", "chore", "perf", "docs", "test":
 	default:
 		return fmt.Errorf("invalid commit_type %q", s.CommitType)
 	}
@@ -79,10 +190,12 @@ func (s *Spec) Validate() error {
 	if len(s.ChangePlan) == 0 {
 		return fmt.Errorf("change_plan must not be empty")
 	}
+	knownProj := make(map[string]bool, len(s.ChangePlan))
 	for i, cp := range s.ChangePlan {
 		if strings.TrimSpace(cp.Project) == "" {
 			return fmt.Errorf("change_plan[%d]: project is required", i)
 		}
+		knownProj[cp.Project] = true
 		if len(cp.Files) == 0 {
 			return fmt.Errorf("change_plan[%d] (%s): files must not be empty", i, cp.Project)
 		}
@@ -98,6 +211,40 @@ func (s *Spec) Validate() error {
 			if strings.TrimSpace(f.Intent) == "" {
 				return fmt.Errorf("change_plan[%d].files[%d] (%s): intent is required", i, j, f.Path)
 			}
+		}
+	}
+	for i := range s.Characterization {
+		ch := &s.Characterization[i]
+		ch.Project = strings.TrimPrefix(strings.TrimSpace(ch.Project), "@")
+		if ch.Project == "" {
+			return fmt.Errorf("characterization[%d]: project is required", i)
+		}
+		if !knownProj[ch.Project] {
+			return fmt.Errorf("characterization[%d]: unknown project %q (not in change_plan)", i, ch.Project)
+		}
+		if err := validateRelPath(ch.TestPath); err != nil {
+			return fmt.Errorf("characterization[%d].test_path: %w", i, err)
+		}
+		ch.TestPath = path.Clean(strings.ReplaceAll(strings.TrimSpace(ch.TestPath), "\\", "/"))
+		if len(ch.Covers) == 0 {
+			return fmt.Errorf("characterization[%d] (%s): covers must not be empty", i, ch.TestPath)
+		}
+		for j, cov := range ch.Covers {
+			if err := validateRelPath(cov); err != nil {
+				return fmt.Errorf("characterization[%d].covers[%d]: %w", i, j, err)
+			}
+			ch.Covers[j] = path.Clean(strings.ReplaceAll(strings.TrimSpace(cov), "\\", "/"))
+			if ch.Covers[j] == ch.TestPath {
+				return fmt.Errorf("characterization[%d].covers[%d]: a test cannot cover its own test_path", i, j)
+			}
+		}
+	}
+	for i, d := range s.DoneWhen {
+		if strings.TrimSpace(d.Criterion) == "" {
+			return fmt.Errorf("done_when[%d]: criterion is required", i)
+		}
+		if project := strings.TrimPrefix(strings.TrimSpace(d.Project), "@"); strings.TrimSpace(d.Verify) != "" && strings.TrimSpace(d.Project) != "" && !knownProj[project] {
+			return fmt.Errorf("done_when[%d]: unknown project %q (not in change_plan)", i, d.Project)
 		}
 	}
 	return nil
@@ -147,8 +294,26 @@ func (s *Spec) RenderMarkdown() string {
 		b.WriteByte('\n')
 	}
 
+	if len(s.Characterization) > 0 {
+		b.WriteString("## CHARACTERIZATION TESTS\n")
+		for _, ch := range s.Characterization {
+			fmt.Fprintf(&b, "- `@%s` `%s` — covers: `%s`", ch.Project, ch.TestPath, strings.Join(ch.Covers, "`, `"))
+			if len(ch.ExpectedBehaviorChange) > 0 {
+				fmt.Fprintf(&b, " | expected_behavior_change: `%s`", strings.Join(ch.ExpectedBehaviorChange, "`, `"))
+			}
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+	}
+
 	writeListSection(&b, "## RISKS", s.Risks)
-	writeListSection(&b, "## DONE WHEN", s.DoneWhen)
+	if len(s.DoneWhen) > 0 {
+		lines := make([]string, 0, len(s.DoneWhen))
+		for _, d := range s.DoneWhen {
+			lines = append(lines, d.String())
+		}
+		writeListSection(&b, "## DONE WHEN", lines)
+	}
 
 	return b.String()
 }

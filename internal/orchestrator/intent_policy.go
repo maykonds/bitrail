@@ -4,24 +4,27 @@ import (
 	"fmt"
 	"strings"
 
+	"koda/internal/config"
 	"koda/internal/contracts"
 	"koda/internal/store"
 	"koda/templates"
 )
 
 // EffectivePolicy is the deterministic authorization and execution policy computed by Go
-// from the human request, project rules, and advisory IntentIR.
+// from the human request, project rules (including maturity: legacy), and advisory IntentIR.
 // An LLM recommendation in IntentIR can promote rigor upward, but can NEVER widen
-// read-only authorization or downgrade a stricter requested profile.
+// read-only authorization, downgrade a stricter requested profile, or bypass legacy policy.
 type EffectivePolicy struct {
-	RequestedProfile   string `json:"requested_profile"`
-	RecommendedProfile string `json:"recommended_profile,omitempty"`
-	EffectiveProfile   string `json:"effective_profile"`
-	AuthorizedReadOnly bool   `json:"authorized_read_only"`
-	Promoted           bool   `json:"promoted,omitempty"`
-	PromotionReason    string `json:"promotion_reason,omitempty"`
-	DowngradeBlocked   bool   `json:"downgrade_blocked,omitempty"`
-	DowngradeReason    string `json:"downgrade_reason,omitempty"`
+	RequestedProfile   string   `json:"requested_profile"`
+	RecommendedProfile string   `json:"recommended_profile,omitempty"`
+	EffectiveProfile   string   `json:"effective_profile"`
+	AuthorizedReadOnly bool     `json:"authorized_read_only"`
+	LegacyMode         bool     `json:"legacy_mode,omitempty"`
+	LegacyProjects     []string `json:"legacy_projects,omitempty"`
+	Promoted           bool     `json:"promoted,omitempty"`
+	PromotionReason    string   `json:"promotion_reason,omitempty"`
+	DowngradeBlocked   bool     `json:"downgrade_blocked,omitempty"`
+	DowngradeReason    string   `json:"downgrade_reason,omitempty"`
 }
 
 // NormalizeIntentDirect deterministically builds a DIRECT IntentIR (0 LLM tokens),
@@ -54,17 +57,26 @@ func NormalizeIntentDirect(prompt string, projects []string, requestedProfile st
 }
 
 // ResolveEffectivePolicy deterministically reconciles the human-requested profile with
-// IntentIR recommendations and repository scope.
-func ResolveEffectivePolicy(requestedProfile string, ir *contracts.IntentIR, projects []string) EffectivePolicy {
+// IntentIR recommendations, repository scope, and project maturity (M25: maturity: legacy).
+// Legacy policy is resolved exclusively in Go from projects.yaml and can never be downgraded
+// by prompt wording, --profile fast, or IntentIR recommendations.
+func ResolveEffectivePolicy(requestedProfile string, ir *contracts.IntentIR, projects []string, pfs ...*config.ProjectsFile) EffectivePolicy {
 	explicitReq := strings.TrimSpace(requestedProfile) != ""
 	reqProf, err := store.NormalizeProfile(requestedProfile)
 	if err != nil {
 		reqProf = store.ProfileStandard
 	}
 
+	var legacyProjects []string
+	if len(pfs) > 0 && pfs[0] != nil {
+		legacyProjects = pfs[0].LegacyProjects(projects)
+	}
+
 	pol := EffectivePolicy{
 		RequestedProfile: reqProf,
 		EffectiveProfile: reqProf,
+		LegacyMode:       len(legacyProjects) > 0,
+		LegacyProjects:   legacyProjects,
 	}
 
 	var recProf string
@@ -87,11 +99,22 @@ func ResolveEffectivePolicy(requestedProfile string, ir *contracts.IntentIR, pro
 	}
 
 	// If the human did not explicitly force a write profile and IntentIR recommends read-only,
-	// honor the safer read-only recommendation.
+	// honor the safer read-only recommendation (never weakens legacy write protections).
 	if !explicitReq && recReadOnly {
 		pol.EffectiveProfile = store.ProfileInspect
 		pol.AuthorizedReadOnly = true
 		return pol
+	}
+
+	// Hard Invariant 2 (M25): if ANY project in the demand has maturity: legacy, write runs
+	// can NEVER run in FAST mode (which skips Discovery, Spec, Characterization Tests, and Critic).
+	if pol.LegacyMode && pol.EffectiveProfile == store.ProfileFast {
+		pol.EffectiveProfile = store.ProfileStandard
+		pol.Promoted = true
+		reason := fmt.Sprintf("legacy policy (@%s): promoted from fast to standard; legacy safeguards cannot be bypassed", strings.Join(legacyProjects, ", @"))
+		pol.PromotionReason = reason
+		pol.DowngradeBlocked = true
+		pol.DowngradeReason = reason
 	}
 
 	// Multi-project FAST demands are always promoted to STANDARD.

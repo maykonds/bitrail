@@ -23,6 +23,7 @@ type Config struct {
 	PhaseRouting   map[string]string           `yaml:"phase_routing"`
 	PhaseOverrides map[string]PhaseRouteConfig `yaml:"phase_overrides,omitempty"`
 	Guardrails     GuardrailsConfig            `yaml:"guardrails"`
+	Legacy         LegacyConfig                `yaml:"legacy,omitempty"`
 	MemoryBudgets  MemoryBudgetsConfig         `yaml:"memory_budgets"`
 	Delivery       DeliveryConfig              `yaml:"delivery"`
 	Agents         map[string]AgentConfig      `yaml:"agents"`
@@ -76,6 +77,58 @@ type GuardrailsConfig struct {
 	// for JSON-only phases (Spec, Blind Critic, Consolidate), keeping deterministic Go
 	// parsing/validation and delimiter fallback intact.
 	UseNativeJSONSchema bool `yaml:"use_native_json_schema,omitempty"`
+	// MaxDiscoveryRounds bounds clarification rounds in Discovery (M25; default 2, max 2).
+	MaxDiscoveryRounds int `yaml:"max_discovery_rounds,omitempty"`
+	// Legacy configures slice bounds for demands touching maturity: legacy projects (M25).
+	Legacy LegacyConfig `yaml:"legacy,omitempty"`
+}
+
+// LegacyConfig defines slice guardrails for demands touching maturity: legacy projects (M25).
+type LegacyConfig struct {
+	MaxPlanFiles int `yaml:"max_plan_files,omitempty"` // default 8
+	MaxAreas     int `yaml:"max_areas,omitempty"`      // default 2
+}
+
+// Default / cap constants for M25 Discovery rounds and Legacy slice guardrails.
+const (
+	DefaultMaxDiscoveryRounds = 2
+	MaxDiscoveryRoundsCap     = 2
+	DefaultLegacyMaxPlanFiles = 8
+	DefaultLegacyMaxAreas     = 2
+)
+
+// EffectiveMaxDiscoveryRounds returns guardrails.max_discovery_rounds (default 2, capped at 2).
+func (g GuardrailsConfig) EffectiveMaxDiscoveryRounds() int {
+	n := g.MaxDiscoveryRounds
+	if n <= 0 {
+		return DefaultMaxDiscoveryRounds
+	}
+	if n > MaxDiscoveryRoundsCap {
+		return MaxDiscoveryRoundsCap
+	}
+	return n
+}
+
+// EffectiveLegacyLimits returns (maxPlanFiles, maxAreas) honoring guardrails.legacy first,
+// then top-level legacy, then M25 defaults (8 files, 2 areas).
+func (c *Config) EffectiveLegacyLimits() (maxPlanFiles, maxAreas int) {
+	if c != nil {
+		maxPlanFiles = c.Guardrails.Legacy.MaxPlanFiles
+		if maxPlanFiles <= 0 {
+			maxPlanFiles = c.Legacy.MaxPlanFiles
+		}
+		maxAreas = c.Guardrails.Legacy.MaxAreas
+		if maxAreas <= 0 {
+			maxAreas = c.Legacy.MaxAreas
+		}
+	}
+	if maxPlanFiles <= 0 {
+		maxPlanFiles = DefaultLegacyMaxPlanFiles
+	}
+	if maxAreas <= 0 {
+		maxAreas = DefaultLegacyMaxAreas
+	}
+	return maxPlanFiles, maxAreas
 }
 
 // ExecutionBudgetsConfig defines preventive and post-call execution limits per run (0 = unlimited).
@@ -369,9 +422,16 @@ type ProjectsFile struct {
 	Projects      map[string]ProjectConfig `yaml:"projects"`
 }
 
+// Project maturity levels (M25).
+const (
+	MaturityModern = "modern"
+	MaturityLegacy = "legacy"
+)
+
 // ProjectConfig defines a registered @project target.
 type ProjectConfig struct {
 	DisplayName     string            `yaml:"display_name"`
+	Maturity        string            `yaml:"maturity,omitempty"` // modern (default) | legacy
 	PRProvider      string            `yaml:"pr_provider,omitempty"`
 	Path            string            `yaml:"path"`
 	Stack           string            `yaml:"stack"`
@@ -421,6 +481,38 @@ func (p ProjectConfig) EffectiveHighRiskGlobs() []string {
 	for _, g := range p.HighRiskGlobs {
 		if g = strings.TrimSpace(g); g != "" {
 			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// EffectiveMaturity returns "legacy" or "modern" (default when unset).
+func (p ProjectConfig) EffectiveMaturity() string {
+	if strings.EqualFold(strings.TrimSpace(p.Maturity), MaturityLegacy) {
+		return MaturityLegacy
+	}
+	return MaturityModern
+}
+
+// IsLegacy reports whether the project is configured with maturity: legacy (M25).
+func (p ProjectConfig) IsLegacy() bool {
+	return p.EffectiveMaturity() == MaturityLegacy
+}
+
+// LegacyProjects returns the subset of projectIDs (preserving order) that have maturity: legacy.
+func (pf *ProjectsFile) LegacyProjects(projectIDs []string) []string {
+	if pf == nil || len(projectIDs) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool, len(projectIDs))
+	for _, id := range projectIDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if pc, ok := pf.Projects[id]; ok && pc.IsLegacy() {
+			out = append(out, id)
 		}
 	}
 	return out
@@ -599,6 +691,15 @@ func (c *Config) Validate() error {
 	if c.Guardrails.MaxCompactionPasses < 0 || c.Guardrails.MaxCompactionPasses > 1 {
 		return fmt.Errorf("guardrails.max_compaction_passes must be 0 or 1, got %d", c.Guardrails.MaxCompactionPasses)
 	}
+	if c.Guardrails.MaxDiscoveryRounds < 0 || c.Guardrails.MaxDiscoveryRounds > MaxDiscoveryRoundsCap {
+		return fmt.Errorf("guardrails.max_discovery_rounds must be between 0 and %d, got %d", MaxDiscoveryRoundsCap, c.Guardrails.MaxDiscoveryRounds)
+	}
+	if c.Guardrails.Legacy.MaxPlanFiles < 0 || c.Legacy.MaxPlanFiles < 0 {
+		return fmt.Errorf("legacy.max_plan_files must be >= 0")
+	}
+	if c.Guardrails.Legacy.MaxAreas < 0 || c.Legacy.MaxAreas < 0 {
+		return fmt.Errorf("legacy.max_areas must be >= 0")
+	}
 	if c.Guardrails.Gate1Parallelism > MaxGate1Parallelism {
 		return fmt.Errorf("guardrails.gate1_parallelism must be <= %d, got %d", MaxGate1Parallelism, c.Guardrails.Gate1Parallelism)
 	}
@@ -698,6 +799,11 @@ func (p *ProjectsFile) Validate() error {
 		if strings.TrimSpace(proj.Path) == "" {
 			return fmt.Errorf("project %q: path is required", id)
 		}
+		switch strings.ToLower(strings.TrimSpace(proj.Maturity)) {
+		case "", MaturityModern, MaturityLegacy:
+		default:
+			return fmt.Errorf("project %q: maturity invalid: %q (expected modern or legacy)", id, proj.Maturity)
+		}
 		switch proj.PRProvider {
 		case "", "auto", "gh", "tea", "none":
 		default:
@@ -705,13 +811,13 @@ func (p *ProjectsFile) Validate() error {
 		}
 		for rel := range proj.WorktreeLinks {
 			clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(rel)))
-			if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+			if clean == "." || strings.HasPrefix(clean, "/") || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
 				return fmt.Errorf("project %q: worktree_links key %q must be a relative path inside the repo", id, rel)
 			}
 		}
 		for _, rel := range proj.WorktreeDirs {
 			clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(rel)))
-			if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
+			if clean == "." || strings.HasPrefix(clean, "/") || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
 				return fmt.Errorf("project %q: worktree_dirs entry %q must be a relative path inside the repo", id, rel)
 			}
 		}

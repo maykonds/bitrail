@@ -10,13 +10,14 @@ import (
 // projectFailures are the Gate 1 / Blind Critic failures attributed to one project; they
 // drive which projects a FIX_PASS re-executes and what each fix prompt contains.
 type projectFailures struct {
-	Checks  []contracts.ProjectCheck
-	Scope   []contracts.ScopeViolation
-	Defects []contracts.Defect
+	Checks           []contracts.ProjectCheck
+	Characterization []contracts.CharacterizationResult
+	Scope            []contracts.ScopeViolation
+	Defects          []contracts.Defect
 }
 
 func (f *projectFailures) empty() bool {
-	return f == nil || (len(f.Checks) == 0 && len(f.Scope) == 0 && len(f.Defects) == 0)
+	return f == nil || (len(f.Checks) == 0 && len(f.Characterization) == 0 && len(f.Scope) == 0 && len(f.Defects) == 0)
 }
 
 // fixPlan is the outcome of attributing failures to projects.
@@ -69,6 +70,11 @@ func buildFixPlan(gate1 *contracts.Gate1Report, review *contracts.ReviewReport, 
 		for _, c := range gate1.ProjectChecks {
 			if c.ExitCode != 0 {
 				get(c.Project).Checks = append(get(c.Project).Checks, c)
+			}
+		}
+		for _, ch := range gate1.Characterization {
+			if !ch.Passed {
+				get(ch.Project).Characterization = append(get(ch.Project).Characterization, ch)
 			}
 		}
 		for _, v := range gate1.ScopeViolations {

@@ -164,6 +164,7 @@ func (s *RunSession) runLoop() {
 		phases = []func(*runState) *runEnd{
 			s.runDiscovery,
 			s.awaitAnswers,
+			s.runDiscoveryRound2,
 			s.runSpecLoop,
 			s.runExecuteAndGates,
 			s.runConsolidate,
@@ -239,8 +240,11 @@ func (s *RunSession) runIntentNormalization(rs *runState) *runEnd {
 		s.emit(Event{Type: EventArtifactWritten, Phase: "intent", Artifact: "00-intent.json"})
 	}
 
-	rs.policy = ResolveEffectivePolicy(s.meta.Profile, rs.intent, rs.projects)
+	rs.policy = ResolveEffectivePolicy(s.meta.Profile, rs.intent, rs.projects, s.engine.deps.ProjectsFile)
 	rs.profile = rs.policy.EffectiveProfile
+	if rs.policy.LegacyMode {
+		s.emit(Event{Type: EventLog, Phase: "intent", Message: "Policy Engine: legacy policy active for @" + strings.Join(rs.policy.LegacyProjects, ", @")})
+	}
 	if rs.policy.Promoted {
 		s.emit(Event{Type: EventLog, Phase: "intent", Message: "Policy Engine: " + rs.policy.PromotionReason})
 	}
@@ -417,13 +421,15 @@ func (s *RunSession) runPreflight(rs *runState) *runEnd {
 		s.emit(Event{Type: EventLog, Phase: "preflight", Message: "Resuming: reusing existing 01-context.md"})
 	}
 	if rs.contextMD == "" {
+		mentioned := preflight.ParseProjectMentions(s.meta.Prompt)
+		legacy := len(s.engine.deps.ProjectsFile.LegacyProjects(mentioned)) > 0
 		pfRes, err := preflight.Run(s.ctx, preflight.Request{
 			RunID:        s.runID,
 			Timestamp:    s.meta.CreatedAt,
 			Prompt:       s.meta.Prompt,
 			ProjectsFile: s.engine.deps.ProjectsFile,
 			SkillsDir:    s.engine.deps.SkillsDir,
-			Impact:       s.impactOptions(),
+			Impact:       s.impactOptions(legacy),
 			MaxAreas:     s.engine.deps.Config.Guardrails.Impact.MaxAreasPerRun,
 		})
 		if err != nil {
@@ -474,7 +480,7 @@ func (s *RunSession) runDiscovery(rs *runState) *runEnd {
 	if rs.intent != nil && rs.intent.CompilationMode != contracts.IntentModeDirect {
 		discIntent = rs.intent.ProjectForDiscovery()
 	}
-	discPrompt := buildDiscoveryPrompt(discSkills.Render(), s.runID, rs.contextMD, discIntent)
+	discPrompt := buildDiscoveryPrompt(discSkills.Render(), s.runID, rs.contextMD, discIntent, rs.policy.LegacyProjects...)
 	if end := s.checkPreInvocationBudget("discovery", len(discPrompt)); end != nil {
 		return end
 	}
@@ -495,7 +501,12 @@ func (s *RunSession) runDiscovery(rs *runState) *runEnd {
 			Timeout:       rt.timeout,
 			MaxBudgetUSD:  s.remainingCostBudgetUSD(),
 		},
-		func(q *contracts.QuestionsReport) error { return q.Validate() },
+		func(q *contracts.QuestionsReport) error {
+			if rs.policy.LegacyMode && q.ImpactMap == nil {
+				return fmt.Errorf("impact_map is required for legacy discovery")
+			}
+			return q.Validate()
+		},
 		s.jsonOptions("discovery", discSkills),
 	)
 	s.recordUsageRouted("discovery", "", rt, discRes)
@@ -546,6 +557,149 @@ func (s *RunSession) awaitAnswers(rs *runState) *runEnd {
 	return nil
 }
 
+// runDiscoveryRound2 — M25 bounded 2nd Discovery round (guardrails.max_discovery_rounds, max 2).
+// Runs ONLY when Round 1 awaited human answers AND Round 1's impact_map still has unknowns.
+// Sends only Round 1 answers + remaining unknowns (never re-injecting 01-context.md).
+func (s *RunSession) runDiscoveryRound2(rs *runState) *runEnd {
+	st := s.engine.deps.Store
+	if rs.resume != nil {
+		if rs.resume.spec != nil {
+			return nil
+		}
+		if raw, err := st.ReadArtifact(s.runID, questionsRound2Artifact); err == nil {
+			var second contracts.QuestionsReport
+			if err := json.Unmarshal(raw, &second); err != nil {
+				return endWith(store.StateError, fmt.Errorf("read round 2 questions: %w", err))
+			}
+			raw, err := st.ReadArtifact(s.runID, questionsRound1Artifact)
+			if err != nil {
+				return endWith(store.StateError, fmt.Errorf("read round 1 questions: %w", err))
+			}
+			var firstQuestions contracts.QuestionsReport
+			if err := json.Unmarshal(raw, &firstQuestions); err != nil {
+				return endWith(store.StateError, fmt.Errorf("read round 1 questions: %w", err))
+			}
+			raw, err = st.ReadArtifact(s.runID, answersRound1Artifact)
+			if err != nil {
+				return endWith(store.StateError, fmt.Errorf("read round 1 answers: %w", err))
+			}
+			var first contracts.AnswersReport
+			if err := json.Unmarshal(raw, &first); err != nil {
+				return endWith(store.StateError, fmt.Errorf("read round 1 answers: %w", err))
+			}
+			rs.questions, rs.answers = &firstQuestions, &first
+			return s.awaitRound2Answers(rs, &second)
+		}
+	}
+	maxRounds := s.engine.deps.Config.Guardrails.EffectiveMaxDiscoveryRounds()
+	if maxRounds < 2 || rs.questions == nil || rs.answers == nil {
+		return nil
+	}
+	unknowns := rs.questions.ImpactMap.RemainingUnknowns()
+	if len(unknowns) == 0 {
+		return nil
+	}
+
+	if err := st.WriteJSONArtifact(s.runID, questionsRound1Artifact, rs.questions); err != nil {
+		return endWith(store.StateError, fmt.Errorf("archive round 1 questions: %w", err))
+	}
+	if err := st.WriteJSONArtifact(s.runID, answersRound1Artifact, rs.answers); err != nil {
+		return endWith(store.StateError, fmt.Errorf("archive round 1 answers: %w", err))
+	}
+
+	s.transition(store.StateDiscovery, "Running technical discovery (Round 2/2, read-only)")
+	discSkills, err := rs.composer.Compose(skills.ComposeOptions{Phase: "discovery", PhaseOnly: true})
+	if err != nil {
+		return endWith(store.StateError, fmt.Errorf("compose discovery skills (round 2): %w", err))
+	}
+
+	r2Prompt := buildDiscoveryRound2Prompt(discSkills.Render(), s.runID, rs.questions, rs.answers, unknowns, rs.policy.LegacyProjects)
+	if end := s.checkPreInvocationBudget("discovery", len(r2Prompt)); end != nil {
+		return end
+	}
+
+	rt := s.resolvePhaseRoute("discovery", agents.RoleOrchestrator)
+	q2, discRes, err := agents.RunJSON(
+		s.ctx,
+		rt.runner,
+		agents.Request{
+			Prompt:        r2Prompt,
+			Role:          rt.role,
+			Mode:          agents.ModeReadOnly,
+			ModelOverride: rt.modelOverride,
+			Effort:        rt.effort,
+			Ephemeral:     true,
+			WorkDir:       firstValue(rs.projectPaths),
+			AddDirs:       mapValuesSorted(rs.projectPaths),
+			Timeout:       rt.timeout,
+			MaxBudgetUSD:  s.remainingCostBudgetUSD(),
+		},
+		func(q *contracts.QuestionsReport) error { return q.Validate() },
+		s.jsonOptions("discovery", discSkills),
+	)
+	s.recordUsageRouted("discovery", "", rt, discRes)
+	if err != nil {
+		return endWith(s.errorOrCancelledState(err), fmt.Errorf("discovery round 2: %w", err))
+	}
+
+	r2MD := extractMarkdownBeforeJSON(discRes.Output)
+	if strings.TrimSpace(r2MD) != "" {
+		rs.discoveryMD = strings.TrimRight(rs.discoveryMD, "\n") + "\n\n---\n\n## Discovery Round 2\n\n" + r2MD
+		if err := st.WriteArtifact(s.runID, "02-discovery.md", []byte(rs.discoveryMD)); err != nil {
+			return endWith(store.StateError, fmt.Errorf("write 02-discovery.md: %w", err))
+		}
+		s.emit(Event{Type: EventArtifactWritten, Phase: "discovery", Artifact: "02-discovery.md"})
+	}
+	if err := st.WriteJSONArtifact(s.runID, questionsRound2Artifact, q2); err != nil {
+		return endWith(store.StateError, fmt.Errorf("persist round 2 questions: %w", err))
+	}
+	return s.awaitRound2Answers(rs, q2)
+}
+
+func (s *RunSession) awaitRound2Answers(rs *runState, second *contracts.QuestionsReport) *runEnd {
+	st := s.engine.deps.Store
+	rs.questions = mergeQuestionsReports(rs.questions, second)
+	if second.Status == "ready_for_spec" {
+		return s.writeDiscoveryQuestions(rs.questions)
+	}
+
+	var ans2 contracts.AnswersReport
+	if raw, err := st.ReadArtifact(s.runID, answersRound2Artifact); err == nil {
+		if err := json.Unmarshal(raw, &ans2); err != nil {
+			return endWith(store.StateError, fmt.Errorf("read round 2 answers: %w", err))
+		}
+	} else {
+		if end := s.writeDiscoveryQuestions(second); end != nil {
+			return end
+		}
+		s.transition(store.StateAwaitingAnswers, "Waiting for human answers (Round 2/2)")
+		s.emit(Event{Type: EventAwaitingHuman, Phase: "answers", Artifact: "03-questions.json", Message: "Answer Round 2 clarifying questions to proceed to Spec"})
+		select {
+		case submitted := <-s.answersCh:
+			ans2 = *submitted
+		case <-s.ctx.Done():
+			return endWith(store.StateCancelled, s.ctx.Err())
+		}
+		if err := st.WriteJSONArtifact(s.runID, answersRound2Artifact, &ans2); err != nil {
+			return endWith(store.StateError, fmt.Errorf("persist round 2 answers: %w", err))
+		}
+	}
+	rs.answers = mergeAnswersReports(rs.answers, &ans2)
+	if err := st.WriteJSONArtifact(s.runID, "04-answers.json", rs.answers); err != nil {
+		return endWith(store.StateError, fmt.Errorf("write 04-answers.json: %w", err))
+	}
+	s.emit(Event{Type: EventArtifactWritten, Phase: "answers", Artifact: "04-answers.json"})
+	return s.writeDiscoveryQuestions(rs.questions)
+}
+
+func (s *RunSession) writeDiscoveryQuestions(questions *contracts.QuestionsReport) *runEnd {
+	if err := s.engine.deps.Store.WriteJSONArtifact(s.runID, "03-questions.json", questions); err != nil {
+		return endWith(store.StateError, fmt.Errorf("write 03-questions.json: %w", err))
+	}
+	s.emit(Event{Type: EventArtifactWritten, Phase: "discovery", Artifact: "03-questions.json"})
+	return nil
+}
+
 // runSpecLoop — PHASE 4 (Orchestrator, read-only) -> 05-spec.json/.md + AWAITING_SPEC_APPROVAL.
 // Human "revise" decisions regenerate the spec; this loop is human-driven, never autonomous.
 func (s *RunSession) runSpecLoop(rs *runState) *runEnd {
@@ -561,7 +715,9 @@ func (s *RunSession) runSpecLoop(rs *runState) *runEnd {
 	}
 
 	var humanSpecFeedback string
+	sliceBounced := false
 	for {
+		var sliceViolation string
 		if !rs.reuseLoadedSpec {
 			s.transition(store.StateSpec, "Generating canonical specification (read-only)")
 			// 01-context.md (embedded in the prompt) already carries global/stack/project skills.
@@ -574,7 +730,27 @@ func (s *RunSession) runSpecLoop(rs *runState) *runEnd {
 			if rs.intent != nil && rs.intent.CompilationMode != contracts.IntentModeDirect {
 				specIntent = rs.intent.ProjectForSpec()
 			}
-			specPrompt := buildSpecPrompt(specSkills.Render(), s.runID, rs.contextMD, specIntent, rs.discoveryMD, rs.questions, rs.answers, humanSpecFeedback)
+			var legacyHint []legacySpecHint
+			if rs.policy.LegacyMode {
+				maxFiles, maxAreas := s.engine.deps.Config.EffectiveLegacyLimits()
+				var uncovHints []string
+				if imp := s.loadImpactReport(); imp != nil {
+					for _, pi := range imp.Projects {
+						for _, c := range pi.Coverage {
+							if c.Test == "" {
+								uncovHints = append(uncovHints, fmt.Sprintf("`@%s:%s`", pi.Project, c.Path))
+							}
+						}
+					}
+				}
+				legacyHint = []legacySpecHint{{
+					LegacyProjects: rs.policy.LegacyProjects,
+					MaxPlanFiles:   maxFiles,
+					MaxAreas:       maxAreas,
+					UncoveredHints: uncovHints,
+				}}
+			}
+			specPrompt := buildSpecPrompt(specSkills.Render(), s.runID, rs.contextMD, specIntent, rs.discoveryMD, rs.questions, rs.answers, humanSpecFeedback, legacyHint...)
 			if end := s.checkPreInvocationBudget("spec", len(specPrompt)); end != nil {
 				return end
 			}
@@ -596,15 +772,38 @@ func (s *RunSession) runSpecLoop(rs *runState) *runEnd {
 					Timeout:       rt.timeout,
 					MaxBudgetUSD:  s.remainingCostBudgetUSD(),
 				},
-				func(sp *contracts.Spec) error { return sp.Validate() },
+				func(sp *contracts.Spec) error {
+					if err := sp.Validate(); err != nil {
+						return err
+					}
+					if rs.policy.LegacyMode {
+						if err := ValidateLegacyCharacterization(sp, s.uncoveredLegacyFilesForSpec(sp, rs)); err != nil {
+							return err
+						}
+					}
+					return nil
+				},
 				s.jsonOptions("spec", specSkills),
 			)
 			s.recordUsageRouted("spec", "", rt, specRes)
 			if err != nil {
 				return endWith(s.errorOrCancelledState(err), fmt.Errorf("spec: %w", err))
 			}
+
+			// Legacy Slice Guard (M25): deterministically bounce oversized specs once ("dividir em etapas").
+			sliceViolation = s.checkLegacySliceBounds(rs, spec)
+			if sliceViolation != "" && !sliceBounced {
+				sliceBounced = true
+				humanSpecFeedback = legacySliceBounceFeedback(sliceViolation)
+				s.emit(Event{Type: EventLog, Phase: "spec", Message: "Legacy slice guard: " + sliceViolation + " — devolvendo Spec para dividir em etapas (1/1)"})
+				continue
+			}
+
 			rs.spec = spec
 			rs.specMD = spec.RenderMarkdown()
+			if sliceViolation != "" {
+				rs.specMD = fmt.Sprintf("> [!WARNING]\n> **Política Legado — Excedente de Fatia:** %s. Recomenda-se revisar (`r`) para **dividir em etapas**; a execução exige aprovação explícita do excedente.\n\n", sliceViolation) + rs.specMD
+			}
 			if err := st.WriteJSONArtifact(s.runID, "05-spec.json", spec); err != nil {
 				return endWith(store.StateError, fmt.Errorf("write 05-spec.json: %w", err))
 			}
@@ -614,11 +813,17 @@ func (s *RunSession) runSpecLoop(rs *runState) *runEnd {
 				return endWith(store.StateError, fmt.Errorf("write 05-spec.md: %w", err))
 			}
 			s.emit(Event{Type: EventArtifactWritten, Phase: "spec", Artifact: "05-spec.md"})
+		} else {
+			sliceViolation = s.checkLegacySliceBounds(rs, rs.spec)
 		}
 		rs.reuseLoadedSpec = false
 
+		awaitMsg := "Approve, revise, or cancel 05-spec.md"
+		if sliceViolation != "" {
+			awaitMsg = "Legacy slice limit exceeded (" + sliceViolation + ") — explicit oversize approval or revision ('dividir em etapas') required"
+		}
 		s.transition(store.StateAwaitingSpecApproval, "Waiting for human spec approval")
-		s.emit(Event{Type: EventAwaitingHuman, Phase: "spec", Artifact: "05-spec.md", Message: "Approve, revise, or cancel 05-spec.md"})
+		s.emit(Event{Type: EventAwaitingHuman, Phase: "spec", Artifact: "05-spec.md", Message: awaitMsg, LegacyOversize: sliceViolation})
 
 		var dec SpecDecision
 		select {
@@ -629,6 +834,14 @@ func (s *RunSession) runSpecLoop(rs *runState) *runEnd {
 
 		switch dec.normalizedAction() {
 		case "approve":
+			if sliceViolation != "" && !dec.AllowOversize {
+				msg := fmt.Sprintf("legacy slice guard: Spec exceeds limits (%s); explicit human oversize approval (AllowOversize) or splitting into stages required", sliceViolation)
+				s.transition(store.StateEscalated, msg)
+				return endWith(store.StateEscalated, fmt.Errorf("%s", msg))
+			}
+			if sliceViolation != "" {
+				s.emit(Event{Type: EventLog, Phase: "spec", Message: "Legacy slice guard: excedente aprovado explicitamente pelo operador"})
+			}
 			return nil
 		case "revise":
 			humanSpecFeedback = strings.TrimSpace(dec.Feedback)
@@ -885,11 +1098,12 @@ func (s *RunSession) executePass(rs *runState, pass int) *runEnd {
 		if pass > 1 && fix == nil {
 			fix = &projectFailures{} // defensive: a FIX_PASS prompt is always in fix mode
 		}
+		verifyCmds := uniqueStrings(append(append([]string(nil), gate1Commands(plan, projCfg)...), doneWhenCommandsForProject(rs.spec, projID, rs.execOrder)...))
 		var execPrompt string
 		if rs.profile == store.ProfileFast {
-			execPrompt = buildFastExecutePrompt(execSkills.Render(), rs.contextMD, projID, fix, rb, s.operatorNotes, gate1Commands(plan, projCfg), s.engine.deps.Config.Guardrails.EffectiveFastMaxChangedFiles())
+			execPrompt = buildFastExecutePrompt(execSkills.Render(), rs.contextMD, projID, fix, rb, s.operatorNotes, verifyCmds, s.engine.deps.Config.Guardrails.EffectiveFastMaxChangedFiles())
 		} else {
-			execPrompt = buildExecutePrompt(execSkills.Render(), rs.specMD, plan, fix, rb, s.operatorNotes, gate1Commands(plan, projCfg))
+			execPrompt = buildExecutePrompt(execSkills.Render(), rs.specMD, plan, fix, rb, s.operatorNotes, verifyCmds, rs.spec.CharacterizationFor(projID)...)
 		}
 		if s.engine.locks().OtherRunsOn(projID, s.runID) > 0 {
 			execPrompt += concurrentRunsNote
@@ -908,7 +1122,7 @@ func (s *RunSession) executePass(rs *runState, pass int) *runEnd {
 			WorkDir:       workDir,
 			Timeout:       rt.timeout,
 			// Pre-authorized so the Executor can reproduce Gate 1 and verify its own fixes.
-			AllowedCommands: executorAllowedCommands(plan, projCfg),
+			AllowedCommands: uniqueStrings(append(executorAllowedCommands(plan, projCfg), verifyCmds...)),
 			MaxBudgetUSD:    s.remainingCostBudgetUSD(),
 		})
 
@@ -982,8 +1196,8 @@ func (s *RunSession) runBlindCritic(rs *runState, pass int) (*contracts.ReviewRe
 		return nil, endWith(store.StateError, fmt.Errorf("compose critic skills: %w", err))
 	}
 
-	// ADR-015: the Critic stays blind to the Executor, not to the codebase history.
-	criticPrompt := buildBlindCriticPrompt(criticSkills.Render(), pass, rs.specMD, consolidatedDiff, rs.gate1, s.criticImpactChecklist(rs))
+	// ADR-015 / M25: the Critic stays blind to the Executor, not to the codebase history or manual done_when.
+	criticPrompt := buildBlindCriticPrompt(criticSkills.Render(), pass, rs.specMD, consolidatedDiff, rs.gate1, s.criticImpactChecklist(rs), rs.spec.ManualDoneWhen()...)
 	if end := s.checkPreInvocationBudget("critic", len(criticPrompt)); end != nil {
 		return nil, end
 	}

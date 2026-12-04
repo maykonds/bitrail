@@ -679,13 +679,49 @@ func handleHumanCheckpoint(
 				SelectedOptions: []string{line},
 			})
 		}
+		for _, a := range qr.Assumptions {
+			if autoApprove {
+				ans.AssumptionDecisions = append(ans.AssumptionDecisions, contracts.AssumptionDecision{
+					AssumptionID: a.ID,
+					Text:         a.Text,
+					Confirmed:    true,
+				})
+				continue
+			}
+			fmt.Printf("\n[Premissa %s · %s] %s\n", a.ID, a.Confidence, a.Text)
+			if a.Evidence != "" {
+				fmt.Printf("  Evidência: %s\n", a.Evidence)
+			}
+			fmt.Print("  Confirmar premissa? [Y/n]: ")
+			line, _ := reader.ReadString('\n')
+			confirmed := !strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "n")
+			ans.AssumptionDecisions = append(ans.AssumptionDecisions, contracts.AssumptionDecision{
+				AssumptionID: a.ID,
+				Text:         a.Text,
+				Confirmed:    confirmed,
+			})
+		}
 		return sess.SubmitAnswers(ans)
 
 	case store.StateAwaitingSpecApproval:
 		if autoApprove {
-			return sess.SubmitSpecDecision(orchestrator.SpecDecision{Action: "approve", Approved: true})
+			return sess.SubmitSpecDecision(orchestrator.SpecDecision{Action: "approve", Approved: true, AllowOversize: false})
 		}
 		specPath := filepath.Join(st.RunDir(ev.RunID), "05-spec.md")
+		if ev.LegacyOversize != "" {
+			fmt.Printf("\nWARNING: Spec at %s exceeds legacy slice limits (%s).\nExplicitly approve oversize, revise ('dividir em etapas'), or cancel? [A]pprove-oversize / [r]evise / [c]ancel: ", specPath, ev.LegacyOversize)
+			line, _ := reader.ReadString('\n')
+			switch strings.TrimSpace(line) {
+			case "A", "approve-oversize":
+				return sess.SubmitSpecDecision(orchestrator.SpecDecision{Action: "approve", Approved: true, AllowOversize: true})
+			case "r", "R", "revise":
+				fmt.Print("Revision feedback: ")
+				fb, _ := reader.ReadString('\n')
+				return sess.SubmitSpecDecision(orchestrator.SpecDecision{Action: "revise", Feedback: strings.TrimSpace(fb)})
+			default:
+				return sess.SubmitSpecDecision(orchestrator.SpecDecision{Action: "cancel"})
+			}
+		}
 		fmt.Printf("\nSpec ready at %s\nApprove? [a]pprove / [r]evise / [c]ancel: ", specPath)
 		line, _ := reader.ReadString('\n')
 		switch strings.ToLower(strings.TrimSpace(line)) {

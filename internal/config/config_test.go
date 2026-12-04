@@ -358,3 +358,52 @@ func TestUpgradeHomeRefreshesOnlyBuiltinSkills(t *testing.T) {
 		t.Fatalf("second upgrade must be a no-op: %+v", again)
 	}
 }
+
+func TestProjectMaturityAndLegacyGuardrails(t *testing.T) {
+	home := filepath.Join(t.TempDir(), ".koda")
+	if _, err := InitHome(home, false); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(filepath.Join(home, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Guardrails.EffectiveMaxDiscoveryRounds() != 2 {
+		t.Fatalf("expected default max_discovery_rounds=2, got %d", cfg.Guardrails.EffectiveMaxDiscoveryRounds())
+	}
+	maxFiles, maxAreas := cfg.EffectiveLegacyLimits()
+	if maxFiles != 8 || maxAreas != 2 {
+		t.Fatalf("expected default legacy limits (8, 2), got (%d, %d)", maxFiles, maxAreas)
+	}
+
+	badRounds := cfg.Clone()
+	badRounds.Guardrails.MaxDiscoveryRounds = 3
+	if err := badRounds.Validate(); err == nil {
+		t.Fatal("expected max_discovery_rounds > 2 to fail validation")
+	}
+
+	pf := &ProjectsFile{
+		SchemaVersion: 1,
+		Projects: map[string]ProjectConfig{
+			"mod": {Path: "/r1"},
+			"leg": {Path: "/r2", Maturity: "legacy"},
+		},
+	}
+	if err := pf.Validate(); err != nil {
+		t.Fatalf("valid maturity failed: %v", err)
+	}
+	if pf.Projects["mod"].EffectiveMaturity() != MaturityModern || pf.Projects["mod"].IsLegacy() {
+		t.Fatal("default maturity must be modern")
+	}
+	if !pf.Projects["leg"].IsLegacy() {
+		t.Fatal("maturity: legacy must report IsLegacy() == true")
+	}
+	if got := strings.Join(pf.LegacyProjects([]string{"mod", "leg", "leg"}), ","); got != "leg" {
+		t.Fatalf("LegacyProjects = %q, want leg", got)
+	}
+
+	pfBad := &ProjectsFile{SchemaVersion: 1, Projects: map[string]ProjectConfig{"x": {Path: "/r", Maturity: "vintage"}}}
+	if err := pfBad.Validate(); err == nil {
+		t.Fatal("expected invalid maturity to fail validation")
+	}
+}
