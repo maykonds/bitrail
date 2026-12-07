@@ -8,7 +8,7 @@
   - Sem prosa genérica nem boas práticas; conteúdo <= 100 linhas.
   - `paths`: globs relativos ao projeto que delimitam a área (ex.: `app/controllers/Pedido*`, `lib/pedido/**`). Se o operador informou globs, mantenha-os.
   - Ao atualizar uma área existente, preserve armadilhas ainda válidas e remova só as comprovadamente obsoletas.
-- **Saída:** exclusivamente JSON delimitado por `<<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>`:
+- **Saída:** exclusivamente JSON delimitado por `<<<BITRAIL_JSON_START>>>...<<<BITRAIL_JSON_END>>>`:
 
 ```json
 {

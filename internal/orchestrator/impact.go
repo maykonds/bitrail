@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"koda/internal/preflight"
+	"bitrail/internal/preflight"
 )
 
 // Impact map artifacts (M24).

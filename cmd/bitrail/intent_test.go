@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"koda/internal/config"
+	"bitrail/internal/config"
 )
 
 func TestInitHomeInstallsIntentCompilerSkillAndFallbackWorks(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, false); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}

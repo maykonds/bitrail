@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"koda/internal/contracts"
-	"koda/internal/tui/panes"
+	"bitrail/internal/contracts"
+	"bitrail/internal/tui/panes"
 )
 
 func TestBuildFailureItems(t *testing.T) {

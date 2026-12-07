@@ -6,10 +6,19 @@ import (
 	"path/filepath"
 	"strings"
 
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/preflight"
-	"koda/internal/store"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/preflight"
+	"bitrail/internal/store"
+)
+
+// MaxSpecsIndexEntries caps the number of data rows kept in .bitrail/specs/INDEX.md
+// before older entries are rotated into .bitrail/specs/ARCHIVE.md.
+const MaxSpecsIndexEntries = 50
+
+const (
+	defaultSpecsIndexHeader   = "# Índice de Specs As-Built\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n"
+	defaultSpecsArchiveHeader = "# Arquivo de Specs As-Built\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n"
 )
 
 // BudgetViolation records a living-memory file exceeding its configured line budget.
@@ -29,7 +38,7 @@ func CountLines(text string) int {
 	return strings.Count(trimmed, "\n") + 1
 }
 
-// CheckMemoryBudgets inspects AGENTS.md and .koda/{context,rules,decisions}.md in workDir
+// CheckMemoryBudgets inspects AGENTS.md and .bitrail/{context,rules,decisions}.md in workDir
 // and returns any files exceeding their configured line caps.
 func CheckMemoryBudgets(project, workDir string, budgets config.MemoryBudgetsConfig) []BudgetViolation {
 	checks := []struct {
@@ -37,9 +46,9 @@ func CheckMemoryBudgets(project, workDir string, budgets config.MemoryBudgetsCon
 		max int
 	}{
 		{"AGENTS.md", budgets.AgentsMDMaxLines},
-		{".koda/context.md", budgets.ContextMDMaxLines},
-		{".koda/rules.md", budgets.RulesMDMaxLines},
-		{".koda/decisions.md", budgets.DecisionsMDMaxLines},
+		{".bitrail/context.md", budgets.ContextMDMaxLines},
+		{".bitrail/rules.md", budgets.RulesMDMaxLines},
+		{".bitrail/decisions.md", budgets.DecisionsMDMaxLines},
 	}
 
 	var violations []BudgetViolation
@@ -63,7 +72,7 @@ func CheckMemoryBudgets(project, workDir string, budgets config.MemoryBudgetsCon
 		}
 	}
 
-	// Per-area memory (M24): every .koda/areas/<area>.md has its own cap.
+	// Per-area memory (M24): every .bitrail/areas/<area>.md has its own cap.
 	areaMax := budgets.EffectiveAreaMDMaxLines()
 	if entries, err := os.ReadDir(filepath.Join(workDir, filepath.FromSlash(contracts.AreasDir))); err == nil {
 		for _, e := range entries {
@@ -83,7 +92,7 @@ func CheckMemoryBudgets(project, workDir string, budgets config.MemoryBudgetsCon
 	return violations
 }
 
-// ApplyConsolidation writes As-Built specs, updates .koda/specs/INDEX.md, and applies
+// ApplyConsolidation writes As-Built specs, updates .bitrail/specs/INDEX.md, and applies
 // MemoryUpdates deterministically to each project's worktree.
 func ApplyConsolidation(
 	report *contracts.ConsolidationReport,
@@ -101,10 +110,10 @@ func ApplyConsolidation(
 		}
 		filename := strings.TrimSpace(ab.Filename)
 		if filename == "" {
-			filename = fmt.Sprintf(".koda/specs/%s.md", report.RunID)
+			filename = fmt.Sprintf(".bitrail/specs/%s.md", report.RunID)
 		}
 		cleanRel := filepath.ToSlash(filepath.Clean(filename))
-		if !strings.HasPrefix(cleanRel, ".koda/specs/") || strings.Contains(cleanRel, "..") {
+		if !strings.HasPrefix(cleanRel, ".bitrail/specs/") || strings.Contains(cleanRel, "..") {
 			return fmt.Errorf("invalid as-built spec path %q for @%s", filename, ab.Project)
 		}
 
@@ -173,28 +182,202 @@ func renderAsBuiltSpec(runID, specMarkdown string, ab contracts.AsBuiltSpec) str
 }
 
 func upsertSpecsIndex(workDir, runID, entry string) error {
-	indexPath := filepath.Join(workDir, ".koda", "specs", "INDEX.md")
+	trimmedEntry := strings.TrimSpace(entry)
+	if trimmedEntry == "" {
+		return nil
+	}
+	indexPath := filepath.Join(workDir, ".bitrail", "specs", "INDEX.md")
 	existing, err := os.ReadFile(indexPath)
 	var content string
 	if err != nil {
 		if !os.IsNotExist(err) {
 			return err
 		}
-		content = "# Índice de Specs As-Built\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n"
+		content = defaultSpecsIndexHeader
 	} else {
 		content = string(existing)
 	}
 
-	// Avoid duplicating the same runID row.
-	if strings.Contains(content, runID) {
-		return nil
+	headerLines, dataRows := splitSpecsTable(content)
+	if len(headerLines) == 0 {
+		headerLines, _ = splitSpecsTable(defaultSpecsIndexHeader)
 	}
 
-	if !strings.HasSuffix(content, "\n") {
-		content += "\n"
+	// Avoid duplicating the same runID row (in INDEX.md or already archived in ARCHIVE.md).
+	for _, row := range dataRows {
+		if rowHasRunID(row, runID) {
+			return nil
+		}
 	}
-	content += strings.TrimSpace(entry) + "\n"
-	return store.WriteFileAtomic(indexPath, []byte(content), 0o644)
+	archivePath := filepath.Join(workDir, ".bitrail", "specs", "ARCHIVE.md")
+	if archiveBytes, aerr := os.ReadFile(archivePath); aerr == nil {
+		_, archiveRows := splitSpecsTable(string(archiveBytes))
+		for _, row := range archiveRows {
+			if rowHasRunID(row, runID) {
+				return nil
+			}
+		}
+	}
+
+	dataRows = append(dataRows, trimmedEntry)
+	if len(dataRows) > MaxSpecsIndexEntries {
+		overflow := len(dataRows) - MaxSpecsIndexEntries
+		if err := appendSpecsArchive(archivePath, dataRows[:overflow]); err != nil {
+			return err
+		}
+		dataRows = dataRows[overflow:]
+	}
+
+	return store.WriteFileAtomic(indexPath, []byte(renderSpecsTable(headerLines, dataRows)), 0o644)
+}
+
+func appendSpecsArchive(archivePath string, overflowRows []string) error {
+	if len(overflowRows) == 0 {
+		return nil
+	}
+	existing, err := os.ReadFile(archivePath)
+	var content string
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return err
+		}
+		content = defaultSpecsArchiveHeader
+	} else {
+		content = string(existing)
+	}
+
+	headerLines, archiveRows := splitSpecsTable(content)
+	if len(headerLines) == 0 {
+		headerLines, _ = splitSpecsTable(defaultSpecsArchiveHeader)
+	}
+
+	seenIDs := make(map[string]bool, len(archiveRows))
+	seenRows := make(map[string]bool, len(archiveRows))
+	for _, r := range archiveRows {
+		seenRows[r] = true
+		if id := extractRowRunID(r); id != "" {
+			seenIDs[id] = true
+		}
+	}
+
+	for _, r := range overflowRows {
+		trimmed := strings.TrimSpace(r)
+		if trimmed == "" || seenRows[trimmed] {
+			continue
+		}
+		id := extractRowRunID(trimmed)
+		if id != "" && seenIDs[id] {
+			continue
+		}
+		seenRows[trimmed] = true
+		if id != "" {
+			seenIDs[id] = true
+		}
+		archiveRows = append(archiveRows, trimmed)
+	}
+
+	return store.WriteFileAtomic(archivePath, []byte(renderSpecsTable(headerLines, archiveRows)), 0o644)
+}
+
+func splitSpecsTable(content string) (headerLines, dataRows []string) {
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	rawLines := strings.Split(strings.TrimRight(normalized, "\n"), "\n")
+
+	sepIdx := -1
+	for i, line := range rawLines {
+		if isTableSeparator(line) {
+			sepIdx = i
+			break
+		}
+	}
+
+	if sepIdx >= 0 {
+		headerLines = append(headerLines, rawLines[:sepIdx+1]...)
+		for _, line := range rawLines[sepIdx+1:] {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "|") {
+				dataRows = append(dataRows, trimmed)
+			}
+		}
+		return headerLines, dataRows
+	}
+
+	sawHeaderRow := false
+	for _, line := range rawLines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "|") {
+			if !sawHeaderRow {
+				headerLines = append(headerLines, trimmed)
+				sawHeaderRow = true
+				continue
+			}
+			dataRows = append(dataRows, trimmed)
+			continue
+		}
+		if !sawHeaderRow {
+			headerLines = append(headerLines, line)
+		}
+	}
+	return headerLines, dataRows
+}
+
+func renderSpecsTable(headerLines, dataRows []string) string {
+	var b strings.Builder
+	for _, h := range headerLines {
+		b.WriteString(h)
+		b.WriteByte('\n')
+	}
+	for _, r := range dataRows {
+		b.WriteString(strings.TrimSpace(r))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func isTableSeparator(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "|") {
+		return false
+	}
+	cells := strings.Split(strings.Trim(trimmed, "|"), "|")
+	hasDash := false
+	for _, cell := range cells {
+		c := strings.TrimSpace(cell)
+		if c == "" {
+			continue
+		}
+		for _, r := range c {
+			if r != '-' && r != ':' && r != ' ' {
+				return false
+			}
+			if r == '-' {
+				hasDash = true
+			}
+		}
+	}
+	return hasDash
+}
+
+func extractRowRunID(row string) string {
+	trimmed := strings.TrimSpace(row)
+	if !strings.HasPrefix(trimmed, "|") {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(trimmed, "|"), "|")
+	if len(parts) < 2 {
+		return ""
+	}
+	return strings.Trim(strings.TrimSpace(parts[1]), "`")
+}
+
+func rowHasRunID(row, runID string) bool {
+	if runID == "" {
+		return false
+	}
+	if id := extractRowRunID(row); id != "" {
+		return id == runID
+	}
+	return strings.Contains(row, runID)
 }
 
 func applyMemoryUpdate(workDir, runID string, upd contracts.MemoryUpdate) error {

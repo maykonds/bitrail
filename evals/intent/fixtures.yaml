@@ -77,7 +77,7 @@ cases:
 
   - id: F
     name: Investigação de eficiência e telemetria
-    input: "O KODA consumiu 13,1 milhões de tokens em 33 chamadas. Quero melhorar isso."
+    input: "O BitRail consumiu 13,1 milhões de tokens em 33 chamadas. Quero melhorar isso."
     proportionality: thorough
     expected_profile: inspect
     expected_invariants:

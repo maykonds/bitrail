@@ -7,7 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"koda/internal/tui/panes"
+	"bitrail/internal/tui/panes"
 )
 
 // FailureItem is one Gate 1 check, scope violation or Blind Critic defect of a run.

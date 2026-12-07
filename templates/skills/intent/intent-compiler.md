@@ -68,4 +68,4 @@ If the input is already a complete specification (clear objective, scope, accept
 - `## Deliverables`
 - `## Escalation Conditions`
 - `## Blocking Questions` *(ONLY truly `BLOCKING` items; omit if none)*
-- `## Recommended Execution Profile` *(`inspect` | `fast` | `standard` | `strict` with 1-line rationale; note that final policy is enforced by KODA/human)*
+- `## Recommended Execution Profile` *(`inspect` | `fast` | `standard` | `strict` with 1-line rationale; note that final policy is enforced by BitRail/human)*

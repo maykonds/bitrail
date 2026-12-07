@@ -11,15 +11,15 @@ import (
 	"sync"
 	"time"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/gitops"
-	"koda/internal/preflight"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/gitops"
+	"bitrail/internal/preflight"
+	"bitrail/internal/store"
 )
 
-// Engine orchestrates deterministic KODA FSM runs (Phases 1-8).
+// Engine orchestrates deterministic BitRail FSM runs (Phases 1-8).
 // It never imports any TUI package; all communication happens over typed channels and methods.
 type Engine struct {
 	deps Dependencies
@@ -194,6 +194,14 @@ func (e *Engine) Start(parentCtx context.Context, opts StartOptions) (*RunSessio
 		meta.IntentMode = intentMode
 		metaDirty = true
 	}
+	if opts.PlanOnly {
+		meta.PlanOnly = true
+		metaDirty = true
+	}
+	if opts.AllowLegacyFast {
+		meta.AllowLegacyFast = true
+		metaDirty = true
+	}
 	if metaDirty {
 		if err := e.deps.Store.SaveMeta(meta); err != nil {
 			return nil, fmt.Errorf("save run profile/intent_mode: %w", err)
@@ -220,7 +228,7 @@ func (e *Engine) Start(parentCtx context.Context, opts StartOptions) (*RunSessio
 	return sess, nil
 }
 
-// Resume reloads an existing non-DONE run from ~/.koda/runs/<run_id>/ and continues
+// Resume reloads an existing non-DONE run from ~/.bitrail/runs/<run_id>/ and continues
 // from the last valid persisted artifact (reusing existing git worktrees when present).
 func (e *Engine) Resume(parentCtx context.Context, opts ResumeOptions) (*RunSession, error) {
 	runID := strings.TrimSpace(opts.RunID)
@@ -665,7 +673,7 @@ func (s *RunSession) runGate1WithChanges(pass int, spec *contracts.Spec, execOrd
 			res.changed = changed
 			if cfg.Guardrails.EnforceDiffScopeGuard {
 				if fastMode {
-					// FAST mode (Option 2): no pre-planned file list; forbid .koda/ and AGENTS.md edits.
+					// FAST mode (Option 2): no pre-planned file list; forbid .bitrail/ and AGENTS.md edits.
 					for _, ch := range changed {
 						if gitops.IsMemoryFile(ch.Path) {
 							res.violations = append(res.violations, contracts.ScopeViolation{
@@ -805,16 +813,20 @@ func (s *RunSession) runBudgetGuard(consolidateSkills string, execOrder []string
 		return end.err
 	}
 
+	rt := s.resolvePhaseRoute("consolidate", agents.RoleOrchestrator)
 	compacted, res, err := agents.RunJSON(
 		s.ctx,
-		s.engine.deps.Runner,
+		rt.runner,
 		agents.Request{
-			Prompt:       compPrompt,
-			Role:         s.roleForPhase("consolidate", agents.RoleOrchestrator),
-			Mode:         agents.ModeReadOnly,
-			WorkDir:      workDirs[violations[0].Project],
-			Timeout:      s.timeoutForPhase("consolidate"),
-			MaxBudgetUSD: s.remainingCostBudgetUSD(),
+			Prompt:        compPrompt,
+			Role:          rt.role,
+			Mode:          agents.ModeReadOnly,
+			ModelOverride: rt.modelOverride,
+			Effort:        rt.effort,
+			Ephemeral:     true,
+			WorkDir:       workDirs[violations[0].Project],
+			Timeout:       rt.timeout,
+			MaxBudgetUSD:  s.remainingCostBudgetUSD(),
 		},
 		func(c *contracts.CompactionReport) error { return c.Validate() },
 		agents.JSONRunOptions{
@@ -823,7 +835,7 @@ func (s *RunSession) runBudgetGuard(consolidateSkills string, execOrder []string
 			SchemaHint:       compactionSchemaHint,
 		},
 	)
-	s.recordUsage("compaction", res)
+	s.recordUsageRouted("compaction", "", rt, res)
 	if err != nil {
 		return err
 	}
@@ -930,7 +942,7 @@ func (s *RunSession) deliverRepositories(
 
 	var prTemplate string
 	if s.engine.deps.HomeDir != "" {
-		if data, err := os.ReadFile(filepath.Join(s.engine.deps.HomeDir, "repo-koda", "PR_TEMPLATE.md")); err == nil {
+		if data, err := os.ReadFile(filepath.Join(s.engine.deps.HomeDir, "repo-bitrail", "PR_TEMPLATE.md")); err == nil {
 			prTemplate = string(data)
 		}
 	}
@@ -980,11 +992,36 @@ func (s *RunSession) deliverRepositories(
 		plan, _ := effectivePlan(spec, projID, exts)
 		ab := findAsBuiltSpec(consolidation, projID)
 
+		doneWhenLines := make([]string, 0, len(spec.DoneWhen))
+		for _, d := range spec.DoneWhen {
+			if s := strings.TrimSpace(d.String()); s != "" {
+				doneWhenLines = append(doneWhenLines, s)
+			}
+		}
+
+		qaScenarios := make([]string, 0, len(spec.QAScenarios))
+		for _, qa := range spec.QAScenarios {
+			flow := strings.TrimSpace(qa.Flow)
+			exp := strings.TrimSpace(qa.Expected)
+			if flow == "" && exp == "" {
+				continue
+			}
+			line := fmt.Sprintf("%s — %s", flow, exp)
+			if t := strings.TrimSpace(qa.Type); t != "" {
+				line = fmt.Sprintf("[%s] %s", t, line)
+			}
+			qaScenarios = append(qaScenarios, line)
+		}
+
 		prBody, err := gitops.RenderPRBody(prTemplate, gitops.PRTemplateData{
 			RunID:        s.runID,
 			Project:      projID,
 			Objective:    spec.Objective,
 			Files:        plan.Files,
+			DoneWhen:     doneWhenLines,
+			QAScenarios:  qaScenarios,
+			EdgeCases:    spec.ContractsAndBehavior.EdgeCases,
+			Risks:        spec.Risks,
 			Deviations:   ab.DeviationsFromPlan,
 			Gate1Summary: gate1Summary,
 			Gate2Summary: gate2Summary,
@@ -1001,7 +1038,7 @@ func (s *RunSession) deliverRepositories(
 		}
 
 		codeCommitMsg := fmt.Sprintf("%s(%s): %s", spec.CommitType, projID, spec.Title)
-		memCommitMsg := fmt.Sprintf("docs(koda): update memory and as-built spec (%s)", s.runID)
+		memCommitMsg := fmt.Sprintf("docs(bitrail): update memory and as-built spec (%s)", s.runID)
 
 		// Git refs of the original repository are shared by concurrent runs: branch choice,
 		// commits, push, PR and worktree cleanup happen under the repository lock.

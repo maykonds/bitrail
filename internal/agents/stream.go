@@ -137,15 +137,8 @@ func parseStreamLine(line string) (ev StreamEvent, delta string, finalText strin
 		return StreamEvent{Timestamp: now, Type: EventText, Text: line, Raw: line}, line + "\n", "", nil, nil
 	}
 
-	if agyEvent, ok := obj["event"].(string); ok && agyEvent != "" {
-		ev, delta, final := parseAgyStreamEvent(now, line, agyEvent, obj)
-		var usage *Usage
-		if agyEvent == "result" {
-			if res, ok := obj["result"].(map[string]any); ok {
-				usage = parseUsageObject(res["usage"], nil)
-			}
-		}
-		return ev, delta, final, usage, nil
+	if ev, delta, final, usage, mu, ok := (agyDriver{}).ParseStreamObject(now, line, obj); ok {
+		return ev, delta, final, usage, mu
 	}
 
 	evType, hasType := obj["type"].(string)
@@ -154,136 +147,13 @@ func parseStreamLine(line string) (ev StreamEvent, delta string, finalText strin
 		return StreamEvent{Timestamp: now, Type: EventText, Text: line, Raw: line}, line + "\n", "", nil, nil
 	}
 
-	switch evType {
-	case "content_block_delta":
-		if d, ok := obj["delta"].(map[string]any); ok {
-			if txt, ok := d["text"].(string); ok && txt != "" {
-				return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, "", nil, nil
-			}
+	for _, drv := range []Driver{claudeDriver{}, codexDriver{}, genericDriver{}} {
+		if ev, delta, final, usage, mu, ok := drv.ParseStreamObject(now, line, obj); ok {
+			return ev, delta, final, usage, mu
 		}
-
-	case "assistant":
-		// Claude stream-json assistant message: {"type":"assistant","message":{"content":[{"type":"text","text":"..."}]}}
-		if msg, ok := obj["message"].(map[string]any); ok {
-			if txt := extractContentArrayText(msg["content"]); txt != "" {
-				return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, "", nil, nil
-			}
-			if toolName := extractContentArrayToolUse(msg["content"]); toolName != "" {
-				return StreamEvent{Timestamp: now, Type: EventTool, Text: toolName, Raw: line}, "", "", nil, nil
-			}
-		}
-		if txt, ok := obj["text"].(string); ok && txt != "" {
-			return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, "", nil, nil
-		}
-
-	case "result":
-		// Claude / generic final summary event:
-		// {"type":"result","result":"...","num_turns":N,"total_cost_usd":X,"usage":{...},"modelUsage":{...}}
-		usage := parseUsageObject(obj["usage"], obj)
-		mu := parseModelUsageMap(obj["modelUsage"])
-		if res, ok := obj["result"].(string); ok && res != "" {
-			return StreamEvent{Timestamp: now, Type: EventSystem, Text: res, Raw: line}, "", res, usage, mu
-		}
-		if usage != nil || len(mu) > 0 {
-			return StreamEvent{Timestamp: now, Type: EventSystem, Text: "result", Raw: line}, "", "", usage, mu
-		}
-
-	case "turn.completed":
-		// Codex --json: {"type":"turn.completed","usage":{"input_tokens":..,"cached_input_tokens":..,"output_tokens":..}}
-		return StreamEvent{Timestamp: now, Type: EventSystem, Text: evType, Raw: line}, "", "", parseUsageObject(obj["usage"], nil), nil
-
-	case "item.completed", "item.updated":
-		// Codex --json format: {"type":"item.completed","item":{"type":"agent_message","text":"..."}}
-		if item, ok := obj["item"].(map[string]any); ok {
-			itemType, _ := item["type"].(string)
-			if itemType == "agent_message" || itemType == "message" {
-				if txt, ok := item["text"].(string); ok && txt != "" {
-					return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt + "\n", "", nil, nil
-				}
-			}
-			if itemType == "command_execution" || itemType == "tool_call" {
-				return StreamEvent{Timestamp: now, Type: EventTool, Text: itemType, Raw: line}, "", "", nil, nil
-			}
-		}
-
-	case "text", "delta", "message", "output":
-		for _, key := range []string{"text", "delta", "content"} {
-			if txt, ok := obj[key].(string); ok && txt != "" {
-				return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, "", nil, nil
-			}
-		}
-
-	case "tool_use", "tool_call", "tool_result":
-		name, _ := obj["name"].(string)
-		return StreamEvent{Timestamp: now, Type: EventTool, Text: name, Raw: line}, "", "", nil, nil
-
-	case "system", "init", "thread.started", "turn.started":
-		return StreamEvent{Timestamp: now, Type: EventSystem, Text: evType, Raw: line}, "", "", nil, nil
-	}
-
-	// Generic fallback for unknown JSON objects carrying a top-level text/content field.
-	if txt, ok := obj["text"].(string); ok && txt != "" {
-		return StreamEvent{Timestamp: now, Type: EventText, Text: txt, Raw: line}, txt, "", nil, nil
 	}
 
 	return StreamEvent{Timestamp: now, Type: EventRaw, Raw: line}, "", "", nil, nil
-}
-
-func parseAgyStreamEvent(now time.Time, line, agyEvent string, obj map[string]any) (StreamEvent, string, string) {
-	switch agyEvent {
-	case "init":
-		return StreamEvent{Timestamp: now, Type: EventSystem, Text: "init", Raw: line}, "", ""
-
-	case "step_update":
-		if su, ok := obj["step_update"].(map[string]any); ok {
-			if td, ok := su["text_delta"].(string); ok && td != "" {
-				return StreamEvent{Timestamp: now, Type: EventText, Text: td, Raw: line}, td, ""
-			}
-			stepType, _ := su["step_type"].(string)
-			if stepType != "" && stepType != "user_input" && stepType != "agent_response" {
-				label := stepType
-				if toolName, _ := su["tool_name"].(string); toolName != "" {
-					label = toolName
-				}
-				return StreamEvent{Timestamp: now, Type: EventTool, Text: label, Raw: line}, "", ""
-			}
-			return StreamEvent{Timestamp: now, Type: EventSystem, Text: stepType, Raw: line}, "", ""
-		}
-
-	case "result":
-		if res, ok := obj["result"].(map[string]any); ok {
-			if status, _ := res["status"].(string); status == "ERROR" {
-				if errMsg, _ := res["error"].(string); errMsg != "" {
-					return StreamEvent{Timestamp: now, Type: EventStderr, Text: errMsg, Raw: line}, "", ""
-				}
-			}
-			if resp, ok := res["response"].(string); ok && resp != "" {
-				return StreamEvent{Timestamp: now, Type: EventSystem, Text: resp, Raw: line}, "", resp
-			}
-		}
-		return StreamEvent{Timestamp: now, Type: EventSystem, Text: "result", Raw: line}, "", ""
-	}
-	return StreamEvent{Timestamp: now, Type: EventSystem, Text: agyEvent, Raw: line}, "", ""
-}
-
-func extractContentArrayText(raw any) string {
-	arr, ok := raw.([]any)
-	if !ok {
-		return ""
-	}
-	var b strings.Builder
-	for _, elem := range arr {
-		m, ok := elem.(map[string]any)
-		if !ok {
-			continue
-		}
-		if t, _ := m["type"].(string); t == "text" {
-			if txt, ok := m["text"].(string); ok {
-				b.WriteString(txt)
-			}
-		}
-	}
-	return b.String()
 }
 
 // parseUsageObject reads token usage from a CLI "usage" object (claude/codex key names) and,
@@ -330,55 +200,4 @@ func parseUsageObject(raw any, envelope map[string]any) *Usage {
 		return nil
 	}
 	return &u
-}
-
-func extractContentArrayToolUse(raw any) string {
-	arr, ok := raw.([]any)
-	if !ok {
-		return ""
-	}
-	for _, elem := range arr {
-		m, ok := elem.(map[string]any)
-		if !ok {
-			continue
-		}
-		if t, _ := m["type"].(string); t == "tool_use" {
-			if name, _ := m["name"].(string); name != "" {
-				return name
-			}
-		}
-	}
-	return ""
-}
-
-func parseModelUsageMap(raw any) map[string]ModelUsageEntry {
-	m, ok := raw.(map[string]any)
-	if !ok || len(m) == 0 {
-		return nil
-	}
-	out := make(map[string]ModelUsageEntry, len(m))
-	for model, val := range m {
-		entryMap, ok := val.(map[string]any)
-		if !ok {
-			continue
-		}
-		var e ModelUsageEntry
-		if v, ok := entryMap["inputTokens"].(float64); ok {
-			e.InputTokens = int64(v)
-		}
-		if v, ok := entryMap["outputTokens"].(float64); ok {
-			e.OutputTokens = int64(v)
-		}
-		if v, ok := entryMap["cacheReadInputTokens"].(float64); ok {
-			e.CacheReadInputTokens = int64(v)
-		}
-		if v, ok := entryMap["cacheCreationInputTokens"].(float64); ok {
-			e.CacheCreationInputTokens = int64(v)
-		}
-		if v, ok := entryMap["costUSD"].(float64); ok {
-			e.CostUSD = v
-		}
-		out[model] = e
-	}
-	return out
 }

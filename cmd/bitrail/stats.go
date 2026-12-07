@@ -8,12 +8,12 @@ import (
 	"sort"
 	"strings"
 
-	"koda/internal/store"
+	"bitrail/internal/store"
 )
 
 func runStats(args []string) error {
 	fs := flag.NewFlagSet("stats", flag.ContinueOnError)
-	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	homeFlag := fs.String("home", "", "override BitRail home directory (default ~/.bitrail)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -144,7 +144,7 @@ func printAllStats(w io.Writer, st *store.Store) error {
 		byProvider[prov].usage.Add(r.TotalUsage())
 	}
 
-	fmt.Fprintf(w, "KODA Telemetry Summary (%d run(s), grouped by provider):\n", len(runs))
+	fmt.Fprintf(w, "BitRail Telemetry Summary (%d run(s), grouped by provider):\n", len(runs))
 	keys := make([]string, 0, len(byProvider))
 	for k := range byProvider {
 		keys = append(keys, k)

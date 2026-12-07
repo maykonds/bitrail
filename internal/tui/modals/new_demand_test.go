@@ -6,8 +6,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"koda/internal/config"
-	"koda/internal/tui/panes"
+	"bitrail/internal/config"
+	"bitrail/internal/tui/panes"
 )
 
 func TestNewDemandAutocompleteAndAgentOverride(t *testing.T) {

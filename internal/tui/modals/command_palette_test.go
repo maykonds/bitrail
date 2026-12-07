@@ -6,7 +6,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"koda/internal/tui/panes"
+	"bitrail/internal/tui/panes"
 )
 
 func TestCommandPaletteFilterNavigateAndExecute(t *testing.T) {

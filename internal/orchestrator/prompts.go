@@ -7,16 +7,20 @@ import (
 	"path/filepath"
 	"strings"
 
-	"koda/internal/contracts"
-	"koda/internal/preflight"
+	"bitrail/internal/contracts"
+	"bitrail/internal/preflight"
 )
 
-func buildDiscoveryPrompt(skillsMD, runID, contextMD, intentProjection string, legacyProjects ...string) string {
+func buildDiscoveryPrompt(skillsMD, runID, contextMD, intentProjection string, strict bool, legacyProjects ...string) string {
 	var b strings.Builder
 	b.WriteString(skillsMD)
 	if strings.TrimSpace(intentProjection) != "" {
 		b.WriteString("\n\n---\n\n")
 		b.WriteString(strings.TrimSpace(intentProjection))
+	}
+	if strict && len(legacyProjects) == 0 {
+		b.WriteString("\n\n---\n\n# PERFIL STRICT (ARQUITETURAL)\n")
+		b.WriteString("- Preencha obrigatoriamente `impact_map` (`entry_points`, `callers`, `data_writes`, `side_effects`, `contracts_touched`, `unknowns`) no Contrato B v2.\n")
 	}
 	if len(legacyProjects) > 0 {
 		b.WriteString("\n\n---\n\n# POLÍTICA LEGADO ATIVA (`maturity: legacy`: @" + strings.Join(legacyProjects, ", @") + ")\n")
@@ -25,7 +29,7 @@ func buildDiscoveryPrompt(skillsMD, runID, contextMD, intentProjection string, l
 	}
 	fmt.Fprintf(&b, "\n\n---\n\n# RUN ID: `%s`\n\n# 01-context.md\n\n", runID)
 	b.WriteString(contextMD)
-	fmt.Fprintf(&b, "\n\nRespond with concise technical discovery notes in Markdown followed by the Contract B JSON (with \"run_id\": %q) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n", runID)
+	fmt.Fprintf(&b, "\n\nRespond with concise technical discovery notes in Markdown followed by the Contract B JSON (with \"run_id\": %q) wrapped in <<<BITRAIL_JSON_START>>>...<<<BITRAIL_JSON_END>>>.\n", runID)
 	return b.String()
 }
 
@@ -61,7 +65,7 @@ func buildDiscoveryRound2Prompt(skillsMD, runID string, round1Questions *contrac
 			b.WriteString("\n```\n")
 		}
 	}
-	fmt.Fprintf(&b, "\nRespond with concise Round 2 discovery notes in Markdown followed by the Contract B JSON (with \"run_id\": %q, <= 5 questions) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n", runID)
+	fmt.Fprintf(&b, "\nRespond with concise Round 2 discovery notes in Markdown followed by the Contract B JSON (with \"run_id\": %q, <= 5 questions) wrapped in <<<BITRAIL_JSON_START>>>...<<<BITRAIL_JSON_END>>>.\n", runID)
 	return b.String()
 }
 
@@ -72,12 +76,17 @@ type legacySpecHint struct {
 	UncoveredHints []string
 }
 
-func buildSpecPrompt(skillsMD, runID, contextMD, intentProjection, discoveryMD string, questions *contracts.QuestionsReport, answers *contracts.AnswersReport, feedback string, legacy ...legacySpecHint) string {
+func buildSpecPrompt(skillsMD, runID, contextMD, intentProjection, discoveryMD string, questions *contracts.QuestionsReport, answers *contracts.AnswersReport, feedback string, strict bool, legacy ...legacySpecHint) string {
 	var b strings.Builder
 	b.WriteString(skillsMD)
 	if strings.TrimSpace(intentProjection) != "" {
 		b.WriteString("\n\n---\n\n")
 		b.WriteString(strings.TrimSpace(intentProjection))
+	}
+	if strict {
+		b.WriteString("\n\n---\n\n# PERFIL STRICT (ARQUITETURAL)\n")
+		b.WriteString("- `contracts_and_behavior.edge_cases` é obrigatório (declare ao menos 1 edge case concreto).\n")
+		b.WriteString("- Preencha `qa_scenarios` (`[{\"flow\": ..., \"expected\": ..., \"type\": \"automated|manual|device\"}]`) quando aplicável.\n")
 	}
 	if len(legacy) > 0 && len(legacy[0].LegacyProjects) > 0 {
 		lh := legacy[0]
@@ -121,7 +130,7 @@ func buildSpecPrompt(skillsMD, runID, contextMD, intentProjection, discoveryMD s
 		b.WriteString(feedback)
 		b.WriteString("\n")
 	}
-	fmt.Fprintf(&b, "\nReturn ONLY the Contract C JSON (05-spec.json, with \"run_id\": %q) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n", runID)
+	fmt.Fprintf(&b, "\nReturn ONLY the Contract C JSON (05-spec.json, with \"run_id\": %q) wrapped in <<<BITRAIL_JSON_START>>>...<<<BITRAIL_JSON_END>>>.\n", runID)
 	return b.String()
 }
 
@@ -310,7 +319,7 @@ func buildBlindCriticPrompt(criticSkills string, pass int, specMD, consolidatedD
 		b.WriteString(c)
 		b.WriteByte('\n')
 	}
-	fmt.Fprintf(&b, "\nReturn ONLY the Contract D JSON (07-review.json, with \"pass\": %d) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n", pass)
+	fmt.Fprintf(&b, "\nReturn ONLY the Contract D JSON (07-review.json, with \"pass\": %d) wrapped in <<<BITRAIL_JSON_START>>>...<<<BITRAIL_JSON_END>>>.\n", pass)
 	return b.String()
 }
 
@@ -350,16 +359,16 @@ func buildConsolidatePrompt(
 			b.WriteString("\n```\n")
 		}
 	}
-	b.WriteString("\n# CURRENT .koda/ MEMORY FILES\n")
+	b.WriteString("\n# CURRENT .bitrail/ MEMORY FILES\n")
 	for _, projID := range execOrder {
 		workDir := workDirs[projID]
-		for _, rel := range []string{".koda/context.md", ".koda/rules.md", ".koda/decisions.md", ".koda/specs/INDEX.md"} {
+		for _, rel := range []string{".bitrail/context.md", ".bitrail/rules.md", ".bitrail/decisions.md", ".bitrail/specs/INDEX.md"} {
 			if data, err := os.ReadFile(filepath.Join(workDir, filepath.FromSlash(rel))); err == nil {
 				fmt.Fprintf(&b, "\n## @%s — `%s`\n%s\n", projID, rel, strings.TrimSpace(string(data)))
 			}
 		}
 	}
-	b.WriteString("\nReturn ONLY the Contract E JSON (08-consolidation.json) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n")
+	b.WriteString("\nReturn ONLY the Contract E JSON (08-consolidation.json) wrapped in <<<BITRAIL_JSON_START>>>...<<<BITRAIL_JSON_END>>>.\n")
 	return b.String()
 }
 
@@ -407,6 +416,6 @@ func buildCompactionPrompt(consolidateSkills string, workDirs map[string]string,
 			b.WriteString("\n```\n\n")
 		}
 	}
-	b.WriteString("Return ONLY JSON wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>> with schema: {\"schema_version\": 1, \"files\": {\"@<project>/<relpath>\": \"<compacted markdown>\"}}, using exactly the `@<project>/<relpath>` keys listed above.\n")
+	b.WriteString("Return ONLY JSON wrapped in <<<BITRAIL_JSON_START>>>...<<<BITRAIL_JSON_END>>> with schema: {\"schema_version\": 1, \"files\": {\"@<project>/<relpath>\": \"<compacted markdown>\"}}, using exactly the `@<project>/<relpath>` keys listed above.\n")
 	return b.String()
 }

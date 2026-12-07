@@ -9,14 +9,14 @@ import (
 	"sort"
 	"strings"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/gitops"
-	"koda/internal/preflight"
-	"koda/internal/skills"
-	"koda/internal/store"
-	"koda/templates"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/gitops"
+	"bitrail/internal/preflight"
+	"bitrail/internal/skills"
+	"bitrail/internal/store"
+	"bitrail/templates"
 )
 
 // Follow-up artifacts (M23).
@@ -416,7 +416,7 @@ func (s *RunSession) runFollowupPreflight(rs *runState) *runEnd {
 func (s *RunSession) buildFollowupContext(base *contracts.FollowupBase) (string, error) {
 	st := s.engine.deps.Store
 	var b strings.Builder
-	fmt.Fprintf(&b, "# KODA Follow-up Context — `%s`\n\n", s.runID)
+	fmt.Fprintf(&b, "# BitRail Follow-up Context — `%s`\n\n", s.runID)
 	fmt.Fprintf(&b, "- **Run pai:** `%s` (raiz da cadeia: `%s`, follow-up #%d)\n", base.ParentRunID, base.ChainRootID, base.Seq)
 	b.WriteString("- **Regra:** a entrega da run pai já foi feita; trate SOMENTE o feedback abaixo.\n\n")
 

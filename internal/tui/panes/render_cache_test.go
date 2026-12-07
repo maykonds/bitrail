@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"koda/internal/contracts"
+	"bitrail/internal/contracts"
 )
 
 // Regression: View used a different viewport width formula than SetSize, so content was

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"koda/internal/contracts"
+	"bitrail/internal/contracts"
 )
 
 func rejectWith(defects ...contracts.Defect) *contracts.ReviewReport {
@@ -20,7 +20,7 @@ func TestGrantScopeExtensionsRules(t *testing.T) {
 			ScopeExtension: []string{"wiring.go", "./iface/repo.go", "alpha/caller.go", "alpha.go"}},
 		contracts.Defect{ID: "D2", Severity: "minor", Project: "alpha", ScopeExtension: []string{"minor.go"}},
 		contracts.Defect{ID: "D3", Severity: "blocker", Project: "beta",
-			ScopeExtension: []string{"../escape.go", "/abs.go", ".koda/rules.md", "AGENTS.md"}},
+			ScopeExtension: []string{"../escape.go", "/abs.go", ".bitrail/rules.md", "AGENTS.md"}},
 		contracts.Defect{ID: "D4", Severity: "major", ScopeExtension: []string{"x.go"}}, // unattributable
 		contracts.Defect{ID: "D5", Severity: "major", Project: "alpha", File: "a.go"},   // no extension
 	)
@@ -135,7 +135,7 @@ func TestLoadScopeExtensionsSanitizes(t *testing.T) {
 	raw := []byte(`{"schema_version":1,"extensions":[
 		{"project":"alpha","file":"./a.go","defect_id":"D1"},
 		{"project":"alpha","file":"../x.go","defect_id":"D1"},
-		{"project":"alpha","file":".koda/rules.md","defect_id":"D1"},
+		{"project":"alpha","file":".bitrail/rules.md","defect_id":"D1"},
 		{"project":"","file":"b.go","defect_id":"D1"}]}`)
 	got := loadScopeExtensions(raw)
 	if len(got) != 1 || got[0].File != "a.go" {

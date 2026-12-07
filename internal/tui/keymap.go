@@ -1,6 +1,6 @@
 package tui
 
-import "koda/internal/tui/panes"
+import "bitrail/internal/tui/panes"
 
 // KeyHint pairs a shortcut label with a short description for the footer and help overlay.
 type KeyHint struct {
@@ -45,7 +45,7 @@ func RenderHelpOverlay(theme panes.Theme, width int) string {
 	if w < 44 {
 		w = 44
 	}
-	body := theme.PaneTitleFocus.Render("◆ KODA — Atalhos de Teclado") + "\n\n" +
+	body := theme.PaneTitleFocus.Render("◆ BitRail — Atalhos de Teclado") + "\n\n" +
 		"Navegação Global:\n" +
 		"  Ctrl+K         Abrir Command Palette (busca rápida de ações)\n" +
 		"  1 / 2 / 3      Focar [1] Demandas, [2] Projetos (@), [3] Agentes\n" +

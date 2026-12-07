@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"koda/internal/agents"
+	"bitrail/internal/agents"
 )
 
 // phaseRoute holds the resolved runner, role, model override, effort, and timeout for one phase.

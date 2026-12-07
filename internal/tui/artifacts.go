@@ -6,9 +6,9 @@ import (
 	"sync"
 	"time"
 
-	"koda/internal/contracts"
-	"koda/internal/preflight"
-	"koda/internal/tui/panes"
+	"bitrail/internal/contracts"
+	"bitrail/internal/preflight"
+	"bitrail/internal/tui/panes"
 )
 
 // artifactStore is the subset of store.Store the artifact cache needs (fakeable in tests).

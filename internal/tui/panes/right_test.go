@@ -6,8 +6,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 func TestWrapTextWordAndLongToken(t *testing.T) {

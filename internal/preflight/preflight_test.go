@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"koda/internal/config"
+	"bitrail/internal/config"
 )
 
 func TestParseProjectMentions(t *testing.T) {
@@ -22,12 +22,12 @@ func TestParseProjectMentions(t *testing.T) {
 }
 
 func TestPreflightRunDeterministicAndProgressiveDisclosure(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, false); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}
 
-	// Create a fake target repository with .koda/ memory and ignored directories.
+	// Create a fake target repository with .bitrail/ memory and ignored directories.
 	repo := filepath.Join(t.TempDir(), "sample-repo")
 	write := func(rel, content string) {
 		full := filepath.Join(repo, filepath.FromSlash(rel))
@@ -39,11 +39,11 @@ func TestPreflightRunDeterministicAndProgressiveDisclosure(t *testing.T) {
 		}
 	}
 
-	write(".koda/context.md", "Contexto do sample-repo")
-	write(".koda/rules.md", "Regra invariante do sample-repo")
-	write(".koda/decisions.md", "ADR-001: decisão teste")
-	write(".koda/specs/INDEX.md", "| 2026-11-20 | `2026-11-20_01-old` | Old spec | main.go | `2026-11-20_01-old.md` |")
-	write(".koda/specs/2026-11-20_01-old.md", "SECRET_OLD_SPEC_BODY_MUST_NOT_BE_LOADED")
+	write(".bitrail/context.md", "Contexto do sample-repo")
+	write(".bitrail/rules.md", "Regra invariante do sample-repo")
+	write(".bitrail/decisions.md", "ADR-001: decisão teste")
+	write(".bitrail/specs/INDEX.md", "| 2026-11-20 | `2026-11-20_01-old` | Old spec | main.go | `2026-11-20_01-old.md` |")
+	write(".bitrail/specs/2026-11-20_01-old.md", "SECRET_OLD_SPEC_BODY_MUST_NOT_BE_LOADED")
 	write("go.mod", "module sample\n\ngo 1.22\n"+strings.Repeat("x", 200))
 	write("cmd/app/main.go", "package main\n")
 	write("vendor/ignored/lib.go", "package ignored\n")

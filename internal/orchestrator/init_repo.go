@@ -9,15 +9,15 @@ import (
 	"strings"
 	"time"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/preflight"
-	"koda/internal/skills"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/preflight"
+	"bitrail/internal/skills"
+	"bitrail/internal/store"
 )
 
-// InitRepoOptions configures `koda init-repo <project>`.
+// InitRepoOptions configures `bitrail init-repo <project>`.
 type InitRepoOptions struct {
 	ProjectID string
 	Force     bool
@@ -33,7 +33,7 @@ type InitRepoResult struct {
 }
 
 // InitRepo runs the Orchestrator in strict read-only mode to map an existing repository
-// and atomically write its baseline AGENTS.md and .koda/ living memory files.
+// and atomically write its baseline AGENTS.md and .bitrail/ living memory files.
 func InitRepo(ctx context.Context, deps Dependencies, opts InitRepoOptions) (*InitRepoResult, error) {
 	if deps.Config == nil || deps.ProjectsFile == nil || deps.Runner == nil {
 		return nil, fmt.Errorf("config, projects file, and runner are required")
@@ -61,7 +61,7 @@ func InitRepo(ctx context.Context, deps Dependencies, opts InitRepoOptions) (*In
 	pfRes, err := preflight.Run(ctx, preflight.Request{
 		RunID:        "init-repo-" + projID,
 		Timestamp:    time.Now().UTC(),
-		Prompt:       fmt.Sprintf("@%s bootstrap .koda/ architectural memory", projID),
+		Prompt:       fmt.Sprintf("@%s bootstrap .bitrail/ architectural memory", projID),
 		ProjectsFile: deps.ProjectsFile,
 		SkillsDir:    skillsDir,
 	})
@@ -82,7 +82,7 @@ func InitRepo(ctx context.Context, deps Dependencies, opts InitRepoOptions) (*In
 	prompt := fmt.Sprintf(
 		"%s\n\n---\n\n# REPOSITORY CONTEXT (`@%s`)\n\n%s\n\n"+
 			"Return ONLY valid JSON wrapped in %s...%s with schema:\n"+
-			"{\"schema_version\": 1, \"project\": %q, \"files\": {\"AGENTS.md\": \"...\", \".koda/context.md\": \"...\", \".koda/rules.md\": \"...\", \".koda/decisions.md\": \"...\", \".koda/specs/INDEX.md\": \"...\"}}\n",
+			"{\"schema_version\": 1, \"project\": %q, \"files\": {\"AGENTS.md\": \"...\", \".bitrail/context.md\": \"...\", \".bitrail/rules.md\": \"...\", \".bitrail/decisions.md\": \"...\", \".bitrail/specs/INDEX.md\": \"...\"}}\n",
 		composed.Render(),
 		projID,
 		pfRes.ContextMarkdown,
@@ -100,17 +100,19 @@ func InitRepo(ctx context.Context, deps Dependencies, opts InitRepoOptions) (*In
 		ctx,
 		deps.Runner,
 		agents.Request{
-			Prompt:  prompt,
-			Role:    agents.RoleOrchestrator,
-			Mode:    agents.ModeReadOnly,
-			WorkDir: repoPath,
-			AddDirs: []string{repoPath},
-			Timeout: timeout,
+			Prompt:    prompt,
+			Role:      agents.RoleOrchestrator,
+			Mode:      agents.ModeReadOnly,
+			Ephemeral: true,
+			WorkDir:   repoPath,
+			AddDirs:   []string{repoPath},
+			Timeout:   timeout,
 		},
 		func(r *contracts.InitRepoReport) error { return r.Validate() },
 		agents.JSONRunOptions{
 			MaxRepairRetries: deps.Config.Guardrails.MaxJSONRepairRetries,
 			OnEvent:          opts.OnEvent,
+			SchemaHint:       composed.PhaseSchemaHint(),
 		},
 	)
 	if err != nil {

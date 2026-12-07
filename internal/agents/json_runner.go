@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"koda/internal/contracts"
+	"bitrail/internal/contracts"
 )
 
 const (
@@ -24,7 +24,7 @@ type JSONRunOptions struct {
 }
 
 // RunJSON invokes runner expecting a structured JSON contract wrapped in
-// <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>. On parse/validation failure, it performs
+// <<<BITRAIL_JSON_START>>>...<<<BITRAIL_JSON_END>>>. On parse/validation failure, it performs
 // up to MaxRepairRetries (capped at 2) targeted repair calls sending only the malformed
 // excerpt and the exact Go parser/validation error.
 func RunJSON[T any](

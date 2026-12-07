@@ -3,7 +3,7 @@ package panes
 import (
 	"testing"
 
-	"koda/internal/store"
+	"bitrail/internal/store"
 )
 
 func TestFormatUsageLine(t *testing.T) {

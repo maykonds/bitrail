@@ -59,7 +59,7 @@ func (k *KeyedLocks) OtherRunsOn(project, runID string) int {
 // concurrentRunsNote warns the Executor that another run works on the same project in a
 // different worktree: Gate 1 serializes its checks, but the Executor's own verification
 // commands are not covered by the lock.
-const concurrentRunsNote = "\n\n---\n\n# CONCURRENT RUNS\nAnother KODA run is executing on this project in a different worktree right now. Do NOT run verification commands that use fixed shared resources (docker / docker compose containers, fixed ports, shared test databases): Gate 1 runs them serialized after you finish. Prefer static analysis and unit tests that need no external services.\n"
+const concurrentRunsNote = "\n\n---\n\n# CONCURRENT RUNS\nAnother BitRail run is executing on this project in a different worktree right now. Do NOT run verification commands that use fixed shared resources (docker / docker compose containers, fixed ports, shared test databases): Gate 1 runs them serialized after you finish. Prefer static analysis and unit tests that need no external services.\n"
 
 // defaultLocks is used when Dependencies.Locks is nil (tests, headless): engines of the
 // same process still share it.

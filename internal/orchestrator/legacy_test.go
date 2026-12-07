@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/preflight"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/preflight"
+	"bitrail/internal/store"
 )
 
 func createSyntheticLegacyRepo(t *testing.T, parent string) string {
@@ -25,7 +25,7 @@ func createSyntheticLegacyRepo(t *testing.T, parent string) string {
 	mustGit(t, repo, "init", "-b", "main")
 	mustGit(t, repo, "config", "core.autocrlf", "false")
 	mustGit(t, repo, "config", "user.email", "koda@test.local")
-	mustGit(t, repo, "config", "user.name", "KODA Test")
+	mustGit(t, repo, "config", "user.name", "BitRail Test")
 
 	write := func(rel, content string) {
 		p := filepath.Join(repo, filepath.FromSlash(rel))
@@ -41,10 +41,10 @@ func createSyntheticLegacyRepo(t *testing.T, parent string) string {
 	write("billing/discount.go", "package billing\n\nfunc CalcDiscount(cents int) int {\n\tif cents <= 0 {\n\t\treturn 0\n\t}\n\treturn cents / 10\n}\n")
 	// Hidden caller never mentioned in the user prompt!
 	write("cron/nightly_invoice.go", "package cron\n\nimport \"example.com/legacyerp/billing\"\n\nfunc NightlyNet(cents int) int {\n\treturn cents - billing.CalcDiscount(cents)\n}\n")
-	write(".koda/specs/INDEX.md", "# Index\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n")
-	write(".koda/areas/billing.md", preflight.RenderArea([]string{"billing/**"}, "# Área: billing\n\n## Armadilhas\n- CalcDiscount usado no fechamento noturno"))
-	write(".koda/areas/cron.md", preflight.RenderArea([]string{"cron/**"}, "# Área: cron\n\n## Armadilhas\n- roda meia-noite"))
-	write(".koda/areas/reports.md", preflight.RenderArea([]string{"reports/**"}, "# Área: reports\n\n## Armadilhas\n- relatórios mensais"))
+	write(".bitrail/specs/INDEX.md", "# Index\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n")
+	write(".bitrail/areas/billing.md", preflight.RenderArea([]string{"billing/**"}, "# Área: billing\n\n## Armadilhas\n- CalcDiscount usado no fechamento noturno"))
+	write(".bitrail/areas/cron.md", preflight.RenderArea([]string{"cron/**"}, "# Área: cron\n\n## Armadilhas\n- roda meia-noite"))
+	write(".bitrail/areas/reports.md", preflight.RenderArea([]string{"reports/**"}, "# Área: reports\n\n## Armadilhas\n- relatórios mensais"))
 
 	mustGit(t, repo, "add", ".")
 	mustGit(t, repo, "commit", "-m", "chore: initial legacy erp")
@@ -88,7 +88,7 @@ func TestLegacyPolicyNonDowngradable(t *testing.T) {
 // characterization[] on untested legacy file, feeds hidden caller into Critic checklist,
 // rejects when ignored (Pass 1), unlocks caller via scope_extension, and approves in Pass 2.
 func TestLegacyFixtureHiddenCallerInImpactAndCriticRejection(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, true); err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestLegacyFixtureHiddenCallerInImpactAndCriticRejection(t *testing.T) {
 // a characterization test that fails on base_sha (without expected_behavior_change) fails Gate 1;
 // once fixed to match base_sha (or declared in expected_behavior_change), Gate 1 passes.
 func TestLegacyCharacterizationFailingOnBaseSHARejectsGate1(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, true); err != nil {
 		t.Fatal(err)
 	}
@@ -361,6 +361,7 @@ func TestLegacyCharacterizationFailingOnBaseSHARejectsGate1(t *testing.T) {
 					Covers:   []string{"billing/discount.go"},
 					// ExpectedBehaviorChange is intentionally EMPTY!
 				}},
+				DoneWhen: []contracts.DoneWhenItem{{Criterion: "CalcDiscount capped at 500 without regressions"}},
 			}), nil
 		case req.Mode == agents.ModeExecute && !strings.Contains(req.Prompt, "# MODE: FIX_PASS"):
 			// Pass 1: writes a test asserting CalcDiscount(10000) == 500 (passes on result, FAILS on base_sha where 10000/10 == 1000)!
@@ -478,7 +479,7 @@ func TestDiscoveryRound2ResumesWithAnswersAndFalseAssumptions(t *testing.T) {
 		default:
 			return wrapJSON(t, "", contracts.ConsolidationReport{
 				SchemaVersion: 1, RunID: id,
-				AsBuiltSpecs: []contracts.AsBuiltSpec{{Project: "demo", Filename: ".koda/specs/" + id + ".md", IndexEntry: "| 2026-12-03 | " + id + " | ok | app.go | spec |"}},
+				AsBuiltSpecs: []contracts.AsBuiltSpec{{Project: "demo", Filename: ".bitrail/specs/" + id + ".md", IndexEntry: "| 2026-12-03 | " + id + " | ok | app.go | spec |"}},
 			}), nil
 		}
 	}
@@ -587,6 +588,7 @@ func TestLegacySliceGuardBouncesWithDividirEmEtapasAndRequiresExplicitOversize(t
 					Characterization: []contracts.CharacterizationSpec{{
 						Project: "demo", TestPath: "app_char_test.go", Covers: []string{"app.go"},
 					}},
+					DoneWhen: []contracts.DoneWhenItem{{Criterion: "Stage 1 applied cleanly"}},
 				}), nil
 			case req.Mode == agents.ModeExecute:
 				_ = os.WriteFile(filepath.Join(req.WorkDir, "app_char_test.go"), []byte("package app\n"), 0o644)
@@ -624,6 +626,7 @@ func TestLegacySliceGuardBouncesWithDividirEmEtapasAndRequiresExplicitOversize(t
 				SchemaVersion: 2, RunID: id, Title: "still oversized", CommitType: "refactor", BranchSlug: "oversize",
 				Objective: "All 9 files", ExecutionOrder: []string{"demo"},
 				ChangePlan: []contracts.ProjectChangePlan{{Project: "demo", Files: makeManyFiles(9), VerificationCommands: []string{"echo ok"}}},
+				DoneWhen:   []contracts.DoneWhenItem{{Criterion: "All 9 files refactored"}},
 			}), nil
 		}
 		eng, _, _, _ := setupTestEnv(t, runner, &fakeCheckRunner{})

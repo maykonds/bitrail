@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 func TestBuildPassiveReportSeparatesProvidersAndComputesRates(t *testing.T) {

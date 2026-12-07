@@ -14,12 +14,12 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/orchestrator"
-	"koda/internal/store"
-	"koda/internal/tui/panes"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/orchestrator"
+	"bitrail/internal/store"
+	"bitrail/internal/tui/panes"
 )
 
 func initTempGitRepoFiles(t *testing.T, name string, files map[string]string) string {
@@ -35,7 +35,7 @@ func initTempGitRepoFiles(t *testing.T, name string, files map[string]string) st
 		}
 	}
 
-	if err := os.MkdirAll(filepath.Join(repoDir, ".koda", "specs"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(repoDir, ".bitrail", "specs"), 0o755); err != nil {
 		t.Fatalf("mkdir repo: %v", err)
 	}
 	for rel, content := range files {
@@ -50,8 +50,8 @@ func initTempGitRepoFiles(t *testing.T, name string, files map[string]string) st
 
 	runGit(repoDir, "init", "-b", "main")
 	runGit(repoDir, "config", "core.autocrlf", "false")
-	runGit(repoDir, "config", "user.email", "koda-test@example.com")
-	runGit(repoDir, "config", "user.name", "KODA Test")
+	runGit(repoDir, "config", "user.email", "bitrail-test@example.com")
+	runGit(repoDir, "config", "user.name", "BitRail Test")
 	runGit(repoDir, "add", ".")
 	runGit(repoDir, "commit", "-m", "chore: initial commit")
 
@@ -103,7 +103,7 @@ func main() {
 		_, _ = f.WriteString(entry)
 		_ = f.Close()
 	}
-	fmt.Printf("https://github.com/koda-dogfood/%%s/pull/1\n", proj)
+	fmt.Printf("https://github.com/bitrail-dogfood/%%s/pull/1\n", proj)
 }
 `, logPath)
 
@@ -232,13 +232,13 @@ func (f *multiRepoTUIRunner) Run(ctx context.Context, req agents.Request) (<-cha
 				AsBuiltSpecs: []contracts.AsBuiltSpec{
 					{
 						Project:           "api-go",
-						Filename:          ".koda/specs/2026-11-28_01-health-endpoint.md",
+						Filename:          ".bitrail/specs/2026-11-28_01-health-endpoint.md",
 						IndexEntry:        "| 2026-11-28 | run-multi | Endpoint /health | `health.go` | [spec](2026-11-28_01-health-endpoint.md) |",
 						VerifiedContracts: []string{"Health() returns ok"},
 					},
 					{
 						Project:           "web-ts",
-						Filename:          ".koda/specs/2026-11-28_01-health-endpoint.md",
+						Filename:          ".bitrail/specs/2026-11-28_01-health-endpoint.md",
 						IndexEntry:        "| 2026-11-28 | run-multi | Consumir /health | `src/health.ts` | [spec](2026-11-28_01-health-endpoint.md) |",
 						VerifiedContracts: []string{"HEALTH_ENDPOINT targets /health"},
 					},
@@ -253,23 +253,23 @@ func (f *multiRepoTUIRunner) Run(ctx context.Context, req agents.Request) (<-cha
 // TestM5Demand2MultiRepoEndToEndThroughTUI verifies the DONE WHEN acceptance criterion:
 // A multi-repo demand (@api-go @web-ts) traverses end-to-end through the Bubble Tea TUI:
 // Nova Demanda -> Pre-flight -> Discovery -> Perguntas -> Spec -> Worktree Execute ->
-// Gate 1 + Blind Critic -> As-Built & .koda/ -> Branch + Commits + Push + PR (with sibling PR link).
+// Gate 1 + Blind Critic -> As-Built & .bitrail/ -> Branch + Commits + Push + PR (with sibling PR link).
 func TestM5Demand2MultiRepoEndToEndThroughTUI(t *testing.T) {
 	apiRepo := initTempGitRepoFiles(t, "api-go", map[string]string{
 		"go.mod":               "module example.com/apigo\n\ngo 1.22\n",
 		"health.go":            "package apigo\n\nfunc Health() string { return \"\" }\n",
 		"health_test.go":       "package apigo\n\nimport \"testing\"\n\nfunc TestHealth(t *testing.T) { if Health() != \"ok\" { t.Fatal(\"not ok\") } }\n",
-		".koda/context.md":     "# api-go Context\n",
-		".koda/specs/INDEX.md": "# Index\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n",
+		".bitrail/context.md":     "# api-go Context\n",
+		".bitrail/specs/INDEX.md": "# Index\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n",
 	})
 	webRepo := initTempGitRepoFiles(t, "web-ts", map[string]string{
 		"package.json":         "{\"name\":\"web-ts\",\"version\":\"0.1.0\"}\n",
 		"src/health.ts":        "export const HEALTH_ENDPOINT = '';\n",
-		".koda/context.md":     "# web-ts Context\n",
-		".koda/specs/INDEX.md": "# Index\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n",
+		".bitrail/context.md":     "# web-ts Context\n",
+		".bitrail/specs/INDEX.md": "# Index\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n",
 	})
 
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, true); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}
@@ -374,16 +374,16 @@ func TestM5Demand2MultiRepoEndToEndThroughTUI(t *testing.T) {
 		t.Fatalf("expected 2 delivered repositories, got %+v", del)
 	}
 	for _, repo := range del.Repositories {
-		if repo.Branch != "feat/koda-health-endpoint" {
+		if repo.Branch != "feat/bitrail-health-endpoint" {
 			t.Errorf("@%s: unexpected branch %q", repo.Project, repo.Branch)
 		}
 		if len(repo.Commits) != 2 {
-			t.Errorf("@%s: expected 2 split commits (code + docs(koda)), got %+v", repo.Project, repo.Commits)
+			t.Errorf("@%s: expected 2 split commits (code + docs(bitrail)), got %+v", repo.Project, repo.Commits)
 		}
 		if !repo.Pushed {
 			t.Errorf("@%s: expected branch to be pushed to origin", repo.Project)
 		}
-		if !strings.HasPrefix(repo.PRURL, "https://github.com/koda-dogfood/") {
+		if !strings.HasPrefix(repo.PRURL, "https://github.com/bitrail-dogfood/") {
 			t.Errorf("@%s: expected PR URL from gh pr create, got %q", repo.Project, repo.PRURL)
 		}
 		if !repo.WorktreeCleaned {
@@ -397,7 +397,7 @@ func TestM5Demand2MultiRepoEndToEndThroughTUI(t *testing.T) {
 		t.Fatalf("read gh log: %v", err)
 	}
 	ghLog := string(ghLogBytes)
-	if !strings.Contains(ghLog, "https://github.com/koda-dogfood/api-go/pull/1") {
+	if !strings.Contains(ghLog, "https://github.com/bitrail-dogfood/api-go/pull/1") {
 		t.Fatalf("expected second PR body to cross-link sibling PR URL, gh log:\n%s", ghLog)
 	}
 }

@@ -24,8 +24,16 @@ type Spec struct {
 	ExecutionOrder       []string               `json:"execution_order"`
 	ChangePlan           []ProjectChangePlan    `json:"change_plan"`
 	Characterization     []CharacterizationSpec `json:"characterization,omitempty"`
+	QAScenarios          []QAScenario           `json:"qa_scenarios,omitempty"`
 	Risks                []string               `json:"risks"`
 	DoneWhen             []DoneWhenItem         `json:"done_when"`
+}
+
+// QAScenario defines a functional QA scenario (automated, manual, or device) in Contract C.
+type QAScenario struct {
+	Flow     string `json:"flow"`
+	Expected string `json:"expected"`
+	Type     string `json:"type,omitempty"` // automated | manual | device
 }
 
 // CharacterizationSpec defines a characterization test locking existing behavior on base_sha (M25).
@@ -239,12 +247,28 @@ func (s *Spec) Validate() error {
 			}
 		}
 	}
+	if s.SchemaVersion >= 2 && len(s.DoneWhen) == 0 {
+		return fmt.Errorf("done_when must contain at least 1 acceptance criterion for schema_version %d", s.SchemaVersion)
+	}
 	for i, d := range s.DoneWhen {
 		if strings.TrimSpace(d.Criterion) == "" {
 			return fmt.Errorf("done_when[%d]: criterion is required", i)
 		}
 		if project := strings.TrimPrefix(strings.TrimSpace(d.Project), "@"); strings.TrimSpace(d.Verify) != "" && strings.TrimSpace(d.Project) != "" && !knownProj[project] {
 			return fmt.Errorf("done_when[%d]: unknown project %q (not in change_plan)", i, d.Project)
+		}
+	}
+	for i, qa := range s.QAScenarios {
+		if strings.TrimSpace(qa.Flow) == "" {
+			return fmt.Errorf("qa_scenarios[%d]: flow is required", i)
+		}
+		if strings.TrimSpace(qa.Expected) == "" {
+			return fmt.Errorf("qa_scenarios[%d]: expected is required", i)
+		}
+		switch qa.Type {
+		case "", "automated", "manual", "device":
+		default:
+			return fmt.Errorf("qa_scenarios[%d]: invalid type %q (expected automated, manual, or device)", i, qa.Type)
 		}
 	}
 	return nil
@@ -313,6 +337,17 @@ func (s *Spec) RenderMarkdown() string {
 			lines = append(lines, d.String())
 		}
 		writeListSection(&b, "## DONE WHEN", lines)
+	}
+	if len(s.QAScenarios) > 0 {
+		b.WriteString("## QA SCENARIOS\n")
+		for _, qa := range s.QAScenarios {
+			if t := strings.TrimSpace(qa.Type); t != "" {
+				fmt.Fprintf(&b, "- `[%s]` %s — %s\n", t, strings.TrimSpace(qa.Flow), strings.TrimSpace(qa.Expected))
+			} else {
+				fmt.Fprintf(&b, "- %s — %s\n", strings.TrimSpace(qa.Flow), strings.TrimSpace(qa.Expected))
+			}
+		}
+		b.WriteByte('\n')
 	}
 
 	return b.String()

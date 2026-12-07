@@ -46,7 +46,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
         run: |
           mkdir -p dist
-          go build -ldflags="-s -w" -o dist/koda-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./cmd/koda
+          go build -ldflags="-s -w" -o dist/bitrail-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} ./cmd/bitrail
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2

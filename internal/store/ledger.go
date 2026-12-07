@@ -44,7 +44,7 @@ type LedgerEntry struct {
 	ModelUsage      map[string]LedgerModelUsage `json:"model_usage,omitempty"`
 }
 
-// AppendLedger atomically appends one LedgerEntry line to ~/.koda/runs/<run_id>/usage-ledger.jsonl.
+// AppendLedger atomically appends one LedgerEntry line to ~/.bitrail/runs/<run_id>/usage-ledger.jsonl.
 func (s *Store) AppendLedger(runID string, entry LedgerEntry) error {
 	p, err := s.artifactPath(runID, UsageLedgerFilename)
 	if err != nil {
@@ -76,7 +76,7 @@ func (s *Store) AppendLedger(runID string, entry LedgerEntry) error {
 	return WriteFileAtomic(p, buf.Bytes(), 0o644)
 }
 
-// ReadLedger loads all LedgerEntry records from ~/.koda/runs/<run_id>/usage-ledger.jsonl.
+// ReadLedger loads all LedgerEntry records from ~/.bitrail/runs/<run_id>/usage-ledger.jsonl.
 // Returns (nil, nil) when the ledger does not exist yet (e.g. runs created before M13).
 func (s *Store) ReadLedger(runID string) ([]LedgerEntry, error) {
 	p, err := s.artifactPath(runID, UsageLedgerFilename)

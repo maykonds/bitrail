@@ -6,4 +6,4 @@
 - Criação da skill universal `templates/skills/intent/intent-compiler.md` (independente da FSM, não injetada em `skills/global/`).
 - Protocolo intelectual completo em 12 dimensões (*Intent Extraction* até *Silent Self-Review*), com regra de passthrough para demandas já estruturadas.
 - Criação da rubrica (`rubric.md`, 10 critérios + 6 falhas críticas eliminatórias) e dos 8 casos de avaliação (`fixtures.yaml`, casos A–H).
-- Comando experimental isolado `koda intent` (1 chamada read-only, sem iniciar `koda run`).
+- Comando experimental isolado `bitrail intent` (1 chamada read-only, sem iniciar `bitrail run`).

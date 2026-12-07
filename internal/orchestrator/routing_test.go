@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/store"
 )
 
 func TestFSMPhaseOverridesModelEffortAndTimeout(t *testing.T) {

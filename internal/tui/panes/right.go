@@ -14,9 +14,9 @@ import (
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
 
-	"koda/internal/contracts"
-	"koda/internal/preflight"
-	"koda/internal/store"
+	"bitrail/internal/contracts"
+	"bitrail/internal/preflight"
+	"bitrail/internal/store"
 )
 
 // RightTab identifies one of the 5 tabs in the right detail pane.
@@ -1939,10 +1939,10 @@ func (p *RightPane) consolidationCard(wrapW int) string {
 	t := p.Theme
 	c := p.Artifacts.Consolidation
 	body := renderWrappedLinesOnBG(
-		fmt.Sprintf("Specs As-Built: %d  ·  Atualizações de memória .koda/: %d", len(c.AsBuiltSpecs), len(c.MemoryUpdates)),
+		fmt.Sprintf("Specs As-Built: %d  ·  Atualizações de memória .bitrail/: %d", len(c.AsBuiltSpecs), len(c.MemoryUpdates)),
 		maxInt(14, wrapW-2), ColorText, ColorCard, false,
 	)
-	return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorCard, true).Render("CONSOLIDAÇÃO AS-BUILT & .koda/"), t.PillOK.Render("✓ OK"), body, false)
+	return t.RenderCard(wrapW, StyleOnBG(ColorAccent, ColorCard, true).Render("CONSOLIDAÇÃO AS-BUILT & .bitrail/"), t.PillOK.Render("✓ OK"), body, false)
 }
 
 func (p *RightPane) deliveryDetailCard(wrapW int) string {
@@ -1989,7 +1989,7 @@ func (p *RightPane) renderWelcomeDashboard(wrapW int) string {
 	for _, ln := range kodaLogo {
 		out = append(out, center(StyleOnBG(ColorAccent, bg, true).Render(ln)))
 	}
-	out = append(out, center(StyleOnBG(ColorMuted, bg, false).Render("Knowledge-Oriented Dev Agent")), blank)
+	out = append(out, center(StyleOnBG(ColorMuted, bg, false).Render("Blueprint · Implement · Test on Rails")), blank)
 	intro := "Orquestra claude · agy · codex em modo headless com fluxo spec-driven e entrega Git/PR em 0 tokens."
 	for _, ln := range strings.Split(WrapText(intro, minInt(wrapW-4, 64)), "\n") {
 		out = append(out, center(StyleOnBG(ColorSubtext, bg, false).Render(ln)))

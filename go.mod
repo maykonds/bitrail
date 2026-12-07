@@ -1,4 +1,4 @@
-module koda
+module bitrail
 
 go 1.24.2
 

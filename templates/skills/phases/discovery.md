@@ -1,9 +1,9 @@
 # Fase: Discovery
 
 - **Papel:** Orquestrador (modo **somente leitura**). Mapear tecnicamente os `@projetos` envolvidos, preencher `impact_map` e levantar APENAS ambiguidades reais que alterem prioridades, contratos ou comportamento observável.
-- **Restrições:** leia `01-context.md` primeiro; só abra specs passadas em `.koda/specs/` se `INDEX.md` indicar relação direta. Proibido perguntar algo legível no código ou em `.koda/`. Teto rígido de **5 perguntas por rodada** (`guardrails.max_discovery_rounds`, máx. 2 rodadas; `impact_map.unknowns` alimenta eventual 2ª rodada); se claro, retorne `status: "ready_for_spec"` com `questions: []`. Toda pergunta deve conter `why_it_matters` e `default` sensato; tipos `single_choice`/`multi_choice` exigem ao menos 2 `options`.
+- **Restrições:** leia `01-context.md` primeiro; só abra specs passadas em `.bitrail/specs/` se `INDEX.md` indicar relação direta. Proibido perguntar algo legível no código ou em `.bitrail/`. Teto rígido de **5 perguntas por rodada** (`guardrails.max_discovery_rounds`, máx. 2 rodadas; `impact_map.unknowns` alimenta eventual 2ª rodada); se claro, retorne `status: "ready_for_spec"` com `questions: []`. Toda pergunta deve conter `why_it_matters` e `default` sensato; tipos `single_choice`/`multi_choice` exigem ao menos 2 `options`.
 - **Premissas (`assumptions`):** registre premissas relevantes como objetos `{"id": "A1", "text": "...", "confidence": "high | medium | low", "evidence": "..."}` (confirmadas em lote na TUI sem contar no teto de perguntas). Premissa com `confidence: "low"` sem pergunta correspondente (`assumption_id: "A1"`) força automaticamente `status: "needs_clarification"` em Go.
-- **Saída:** resumo técnico enxuto em Markdown + 1 bloco JSON delimitado por `<<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>` conforme Contrato B v2 (`03-questions.json`):
+- **Saída:** resumo técnico enxuto em Markdown + 1 bloco JSON delimitado por `<<<BITRAIL_JSON_START>>>...<<<BITRAIL_JSON_END>>>` conforme Contrato B v2 (`03-questions.json`):
 
 ```json
 {

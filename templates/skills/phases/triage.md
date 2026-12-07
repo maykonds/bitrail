@@ -6,11 +6,11 @@
   - Não reavalie, não revise e não refatore o restante da entrega: só o que o relato exige.
   - Leia o código entregue para localizar a causa antes de listar arquivos; cite em `evidence` arquivo/linha ou trecho de log que sustenta o item.
   - `kind`: `bug` (comportamento entregue diverge do esperado/da spec), `adjust` (mudança pequena pedida pelo operador dentro do objetivo original) ou `new_scope` (funcionalidade nova ou fora do objetivo da run pai — NÃO será executada; vira sugestão de nova demanda).
-  - `files`: lista COMPLETA e mínima de arquivos a alterar por item (caminhos relativos ao projeto). Arquivo fora dessa lista reprova no Diff Scope Guard. Nunca `.koda/` nem `AGENTS.md`.
+  - `files`: lista COMPLETA e mínima de arquivos a alterar por item (caminhos relativos ao projeto). Arquivo fora dessa lista reprova no Diff Scope Guard. Nunca `.bitrail/` nem `AGENTS.md`.
   - `verify`: comandos objetivos que provam o item (preferir o teste que reproduz o defeito); para `bug`, quando o projeto tiver testes, inclua um teste que falha antes e passa depois.
   - `project` deve ser um dos projetos entregues pela run pai.
   - `questions`: no máximo 3, só se a correção depender de decisão que não está no código nem no relato. Se houver dúvida, assuma o default mais conservador e explicite em `root_cause_hypothesis`.
-- **Saída:** exclusivamente o bloco JSON delimitado por `<<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>` conforme Contrato G (`05-delta-spec.json`):
+- **Saída:** exclusivamente o bloco JSON delimitado por `<<<BITRAIL_JSON_START>>>...<<<BITRAIL_JSON_END>>>` conforme Contrato G (`05-delta-spec.json`):
 
 ```json
 {

@@ -9,9 +9,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"koda/internal/config"
-	"koda/internal/preflight"
-	"koda/internal/tui/panes"
+	"bitrail/internal/config"
+	"bitrail/internal/preflight"
+	"bitrail/internal/tui/panes"
 )
 
 // NewDemandResult is emitted when the user submits the New Demand modal.

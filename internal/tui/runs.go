@@ -7,10 +7,10 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"koda/internal/contracts"
-	"koda/internal/orchestrator"
-	"koda/internal/store"
-	"koda/internal/tui/panes"
+	"bitrail/internal/contracts"
+	"bitrail/internal/orchestrator"
+	"bitrail/internal/store"
+	"bitrail/internal/tui/panes"
 )
 
 // runSlot is the TUI state of one active run (M10: several run concurrently). Everything

@@ -15,8 +15,8 @@ func TestCompactContextForSpecStripsRawKeyFilesAndTree(t *testing.T) {
 
 ## @demo
 
-### Memória Arquitetural (.koda/)
-#### .koda/rules.md
+### Memória Arquitetural (.bitrail/)
+#### .bitrail/rules.md
 - regra importante
 
 ### Key Files

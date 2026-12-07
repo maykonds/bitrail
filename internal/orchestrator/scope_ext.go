@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"koda/internal/contracts"
-	"koda/internal/gitops"
+	"bitrail/internal/contracts"
+	"bitrail/internal/gitops"
 )
 
 // scopeExtensionsArtifact persists every scope extension granted in a run.
@@ -35,7 +35,7 @@ func normalizeScopePath(p string) string {
 
 // grantScopeExtensions derives, deterministically, which out-of-plan files the rejected
 // review unlocks: only blocker/major defects attributed to a known project, safe relative
-// paths outside .koda/ memory and not already in the ChangePlan. prior extensions are kept
+// paths outside .bitrail/ memory and not already in the ChangePlan. prior extensions are kept
 // (cumulative) and the total is capped by maxScopeExtensionFiles. It returns the full
 // updated set, the newly granted entries and human-readable refusals.
 func grantScopeExtensions(review *contracts.ReviewReport, spec *contracts.Spec, execOrder []string, prior []contracts.ScopeExtension) (all, granted []contracts.ScopeExtension, refused []string) {
@@ -80,7 +80,7 @@ func grantScopeExtensions(review *contracts.ReviewReport, spec *contracts.Spec, 
 			case file == "":
 				refused = append(refused, fmt.Sprintf("%s: caminho inválido %q", d.ID, raw))
 			case gitops.IsMemoryFile(file):
-				refused = append(refused, fmt.Sprintf("%s: %s é memória KODA (não liberável)", d.ID, file))
+				refused = append(refused, fmt.Sprintf("%s: %s é memória BitRail (não liberável)", d.ID, file))
 			case inPlan[file] || have[proj+"\x00"+file]:
 				// already allowed
 			case len(all) >= maxScopeExtensionFiles:

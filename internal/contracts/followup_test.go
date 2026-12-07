@@ -20,7 +20,7 @@ func validDelta() DeltaSpec {
 func TestDeltaSpecValidate(t *testing.T) {
 	cases := map[string]func(*DeltaSpec){
 		"project not delivered": func(d *DeltaSpec) { d.Items[0].Project = "web" },
-		"memory path":           func(d *DeltaSpec) { d.Items[0].Files[0].Path = ".koda/rules.md" },
+		"memory path":           func(d *DeltaSpec) { d.Items[0].Files[0].Path = ".bitrail/rules.md" },
 		"absolute path":         func(d *DeltaSpec) { d.Items[0].Files[0].Path = "/etc/passwd" },
 		"escaping path":         func(d *DeltaSpec) { d.Items[0].Files[0].Path = "../x.go" },
 		"no files":              func(d *DeltaSpec) { d.Items[1].Files = nil },

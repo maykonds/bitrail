@@ -10,8 +10,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"koda/internal/config"
-	"koda/internal/store"
+	"bitrail/internal/config"
+	"bitrail/internal/store"
 )
 
 // DemandListPane renders [1] Demandas in Atelier Noir style.
@@ -179,7 +179,7 @@ func humanAgo(t time.Time) string {
 type ProjectItem struct {
 	ID      string
 	Config  config.ProjectConfig
-	HasKoda bool // project root contains a .koda/ memory directory (resolved once on load)
+	HasKoda bool // project root contains a .bitrail/ memory directory (resolved once on load)
 }
 
 // ProjectListPane renders [2] Projetos (@).
@@ -258,7 +258,7 @@ func hasKodaDir(path string) bool {
 	if err != nil {
 		return false
 	}
-	fi, err := os.Stat(filepath.Join(abs, ".koda"))
+	fi, err := os.Stat(filepath.Join(abs, ".bitrail"))
 	return err == nil && fi.IsDir()
 }
 

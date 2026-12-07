@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"koda/internal/agents"
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 func TestFSMIntentDirectZeroExtraCallsAndPersistsArtifacts(t *testing.T) {
@@ -82,13 +82,16 @@ func TestFSMIntentCompileProjectsToDiscoveryAndBlocksDowngrade(t *testing.T) {
 				RunID:            runID.Get(),
 				Status:           "ready_for_spec",
 				AffectedProjects: []string{"demo"},
+				ImpactMap:        &contracts.DiscoveryImpactMap{},
 				Questions:        []contracts.Question{},
 			}), nil
 		case 2: // Spec must receive Spec Intent Projection
 			if strings.Contains(req.Prompt, "Acceptance Criteria") && strings.Contains(req.Prompt, "Baseline measured") {
 				sawSpecProjection = true
 			}
-			return wrapJSON(t, "", sampleSpec(runID.Get())), nil
+			sp := sampleSpec(runID.Get())
+			sp.ContractsAndBehavior.EdgeCases = []string{"Timeout or cache unavailable fallback"}
+			return wrapJSON(t, "", sp), nil
 		case 3: // Execute
 			_ = os.WriteFile(filepath.Join(req.WorkDir, "app.go"), []byte("package app\n\nfunc Hello() string { return \"v2\" }\n"), 0o644)
 			return "done", nil
@@ -99,7 +102,7 @@ func TestFSMIntentCompileProjectsToDiscoveryAndBlocksDowngrade(t *testing.T) {
 				SchemaVersion: 1,
 				RunID:         runID.Get(),
 				AsBuiltSpecs: []contracts.AsBuiltSpec{
-					{Project: "demo", Filename: ".koda/specs/" + runID.Get() + ".md", IndexEntry: "| 2026-11-30 | " + runID.Get() + " | ok | app.go | spec |"},
+					{Project: "demo", Filename: ".bitrail/specs/" + runID.Get() + ".md", IndexEntry: "| 2026-11-30 | " + runID.Get() + " | ok | app.go | spec |"},
 				},
 			}), nil
 		default:

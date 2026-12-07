@@ -93,7 +93,7 @@ type Defect struct {
 	Issue    string `json:"issue"`
 	Expected string `json:"expected"`
 	// ScopeExtension lists project-relative files OUTSIDE the ChangePlan that the fix of
-	// this defect must edit (e.g. the only caller that wires the feature). Honored by KODA
+	// this defect must edit (e.g. the only caller that wires the feature). Honored by BitRail
 	// only for blocker/major defects; empty = the fix stays inside the ChangePlan.
 	ScopeExtension []string `json:"scope_extension,omitempty"`
 }
@@ -155,7 +155,7 @@ type AsBuiltSpec struct {
 	KnownFollowups     []string `json:"known_followups"`
 }
 
-// MemoryUpdate specifies a targeted update to a project's .koda/ memory file.
+// MemoryUpdate specifies a targeted update to a project's .bitrail/ memory file.
 type MemoryUpdate struct {
 	Project     string  `json:"project"`
 	File        string  `json:"file"`
@@ -190,7 +190,7 @@ func (c *ConsolidationReport) Validate() error {
 			continue
 		}
 		switch u.File {
-		case ".koda/rules.md", ".koda/context.md", ".koda/decisions.md":
+		case ".bitrail/rules.md", ".bitrail/context.md", ".bitrail/decisions.md":
 		default:
 			return fmt.Errorf("memory_updates[%d]: invalid target file %q", i, u.File)
 		}

@@ -8,18 +8,18 @@ import (
 	"strings"
 	"time"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/preflight"
-	"koda/internal/skills"
-	"koda/internal/store"
-	"koda/templates"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/preflight"
+	"bitrail/internal/skills"
+	"bitrail/internal/store"
+	"bitrail/templates"
 )
 
 const mapAreaMaxFiles = 200
 
-// MapAreaOptions configures `koda map @project <area>` (M24).
+// MapAreaOptions configures `bitrail map @project <area>` (M24).
 type MapAreaOptions struct {
 	ProjectID string
 	Area      string
@@ -41,7 +41,7 @@ type MapAreaResult struct {
 }
 
 // MapArea runs ONE read-only call that documents an area of a repository into
-// .koda/areas/<area>.md (same atomic write mechanism as init-repo). Existing areas are only
+// .bitrail/areas/<area>.md (same atomic write mechanism as init-repo). Existing areas are only
 // rewritten with Force; the agent receives the current version to preserve valid landmines.
 func MapArea(ctx context.Context, deps Dependencies, opts MapAreaOptions) (*MapAreaResult, error) {
 	if deps.Config == nil || deps.ProjectsFile == nil || deps.Runner == nil {

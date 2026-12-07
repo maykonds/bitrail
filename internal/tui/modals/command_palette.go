@@ -8,7 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"koda/internal/tui/panes"
+	"bitrail/internal/tui/panes"
 )
 
 // PaletteCommand represents a single executable action in the Ctrl+K Command Palette.
@@ -31,7 +31,7 @@ type CommandPaletteModal struct {
 	width int
 }
 
-// DefaultPaletteCommands returns the standard KODA TUI actions exposed via Ctrl+K.
+// DefaultPaletteCommands returns the standard BitRail TUI actions exposed via Ctrl+K.
 func DefaultPaletteCommands() []PaletteCommand {
 	return []PaletteCommand{
 		{ID: "new_demand", Category: "FSM", Title: "Nova Demanda (@projeto ...)", Shortcut: "n"},
@@ -49,7 +49,7 @@ func DefaultPaletteCommands() []PaletteCommand {
 		{ID: "focus_demands", Category: "Painel", Title: "Focar [1] Demandas", Shortcut: "1"},
 		{ID: "focus_projects", Category: "Painel", Title: "Focar [2] Projetos (@)", Shortcut: "2"},
 		{ID: "focus_agents", Category: "Painel", Title: "Focar [3] Agentes & Modelos", Shortcut: "3"},
-		{ID: "reload", Category: "System", Title: "Recarregar ~/.koda/ do disco", Shortcut: "R"},
+		{ID: "reload", Category: "System", Title: "Recarregar ~/.bitrail/ do disco", Shortcut: "R"},
 		{ID: "help", Category: "System", Title: "Abrir Ajuda & Atalhos", Shortcut: "?"},
 	}
 }
@@ -57,7 +57,7 @@ func DefaultPaletteCommands() []PaletteCommand {
 // NewCommandPalette creates an initialized CommandPaletteModal.
 func NewCommandPalette() *CommandPaletteModal {
 	ti := textinput.New()
-	ti.Placeholder = "Digite um comando ou ação do KODA..."
+	ti.Placeholder = "Digite um comando ou ação do BitRail..."
 	ti.CharLimit = 120
 	ti.Width = 58
 
@@ -170,7 +170,7 @@ func (m *CommandPaletteModal) View(theme panes.Theme) string {
 	innerW := max(24, m.width-6)
 	var b strings.Builder
 
-	header := theme.PaneTitleFocus.Render("⌘ Command Palette") + "  " + theme.ItemMuted.Render("KODA")
+	header := theme.PaneTitleFocus.Render("⌘ Command Palette") + "  " + theme.ItemMuted.Render("BitRail")
 	b.WriteString(header + "\n\n")
 	b.WriteString(m.Input.View() + "\n")
 	b.WriteString(theme.Divider.Render(strings.Repeat("─", innerW)) + "\n")

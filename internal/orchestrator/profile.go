@@ -5,11 +5,11 @@ import (
 	"strings"
 	"time"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/gitops"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/gitops"
+	"bitrail/internal/store"
 )
 
 // buildFastSpec deterministically synthesizes a minimal Contract C Spec (0 tokens) for
@@ -48,7 +48,7 @@ func buildFastSpec(runID, prompt string, projects []string, pf *config.ProjectsF
 		BranchSlug:     slug,
 		Objective:      strings.TrimSpace(prompt),
 		Priorities:     []string{"Minimal surgical change", "Keep existing checks green"},
-		Constraints:    []string{"Do not modify .koda/ or AGENTS.md", "Keep changes minimal and scoped to the demand"},
+		Constraints:    []string{"Do not modify .bitrail/ or AGENTS.md", "Keep changes minimal and scoped to the demand"},
 		ExecutionOrder: append([]string(nil), projects...),
 		ChangePlan:     changePlan,
 	}
@@ -90,7 +90,7 @@ func buildFastExecutePrompt(skillsMD, contextMD, projID string, fix *projectFail
 	fmt.Fprintf(&b, "Target project: `@%s`\n", projID)
 	fmt.Fprintf(&b, "Apply the minimal surgical change required by the demand below.\n")
 	fmt.Fprintf(&b, "- Keep modifications minimal (at most %d files; exceeding this or touching high-risk paths automatically promotes the run to Blind Critic review).\n", maxFiles)
-	b.WriteString("- NEVER modify `.koda/` or `AGENTS.md`.\n")
+	b.WriteString("- NEVER modify `.bitrail/` or `AGENTS.md`.\n")
 	b.WriteString("\n---\n\n# 01-context.md\n\n")
 	b.WriteString(contextMD)
 
@@ -148,8 +148,18 @@ func evaluateFastPromotion(execOrder []string, changedByProj map[string][]gitops
 }
 
 // buildDeterministicConsolidation generates Contract E (08-consolidation.json) in Go with 0
-// LLM tokens for low-risk FAST runs that did not require architectural memory updates.
-func buildDeterministicConsolidation(runID string, spec *contracts.Spec, gate1 *contracts.Gate1Report, changedByProj map[string][]gitops.ChangedFile) *contracts.ConsolidationReport {
+// LLM tokens. When includeAsBuilt is false (unpromoted FAST runs), AsBuiltSpecs is left empty
+// so neither .bitrail/specs/<run_id>.md nor a row in .bitrail/specs/INDEX.md is produced.
+func buildDeterministicConsolidation(runID string, spec *contracts.Spec, gate1 *contracts.Gate1Report, changedByProj map[string][]gitops.ChangedFile, includeAsBuilt bool) *contracts.ConsolidationReport {
+	if !includeAsBuilt {
+		return &contracts.ConsolidationReport{
+			SchemaVersion: 1,
+			RunID:         runID,
+			AsBuiltSpecs:  []contracts.AsBuiltSpec{},
+			MemoryUpdates: []contracts.MemoryUpdate{},
+		}
+	}
+
 	date := time.Now().UTC().Format("2006-01-02")
 	if len(runID) >= 10 {
 		date = runID[:10]
@@ -166,7 +176,7 @@ func buildDeterministicConsolidation(runID string, spec *contracts.Spec, gate1 *
 			keyFiles = "(none)"
 		}
 		summary := strings.ReplaceAll(spec.Title, "|", "/")
-		filename := fmt.Sprintf(".koda/specs/%s.md", runID)
+		filename := fmt.Sprintf(".bitrail/specs/%s.md", runID)
 		indexEntry := fmt.Sprintf("| %s | `%s` | %s | `%s` | [spec](%s.md) |", date, runID, summary, keyFiles, runID)
 
 		var verified []string
@@ -196,7 +206,7 @@ func buildDeterministicConsolidation(runID string, spec *contracts.Spec, gate1 *
 }
 
 // needsLLMConsolidation returns true when a run exhibits architectural/structural signals
-// that warrant semantic .koda/ memory updates (multi-repo, Critic scope extensions, high-risk
+// that warrant semantic .bitrail/ memory updates (multi-repo, Critic scope extensions, high-risk
 // paths, or >= 3 newly created files).
 func needsLLMConsolidation(spec *contracts.Spec, scopeExt []contracts.ScopeExtension, changedByProj map[string][]gitops.ChangedFile, pf *config.ProjectsFile) (bool, string) {
 	if len(scopeExt) > 0 {

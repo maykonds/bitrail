@@ -11,15 +11,15 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/gitops"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/gitops"
 )
 
-// DefaultMaxAreasPerRun caps how many .koda/areas/*.md files one demand loads (M24).
+// DefaultMaxAreasPerRun caps how many .bitrail/areas/*.md files one demand loads (M24).
 const DefaultMaxAreasPerRun = 3
 
-// Area is one per-area memory file (.koda/areas/<name>.md).
+// Area is one per-area memory file (.bitrail/areas/<name>.md).
 type Area struct {
 	Name    string
 	RelPath string
@@ -78,7 +78,7 @@ func RenderArea(globs []string, body string) string {
 	return b.String()
 }
 
-// LoadAreas reads every valid .koda/areas/*.md of repoDir sorted by name. Malformed files
+// LoadAreas reads every valid .bitrail/areas/*.md of repoDir sorted by name. Malformed files
 // are skipped and reported in the second return value (never fatal).
 func LoadAreas(repoDir string) ([]Area, []string) {
 	dir := filepath.Join(repoDir, filepath.FromSlash(contracts.AreasDir))

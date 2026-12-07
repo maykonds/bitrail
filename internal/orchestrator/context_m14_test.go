@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"koda/internal/agents"
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 func TestCompactGate1ForPromptStripsPassingOutputTail(t *testing.T) {
@@ -103,7 +103,7 @@ func TestApplyConsolidationStampsProvenance(t *testing.T) {
 		MemoryUpdates: []contracts.MemoryUpdate{
 			{
 				Project:     "demo",
-				File:        ".koda/rules.md",
+				File:        ".bitrail/rules.md",
 				Action:      "upsert_section",
 				SectionOrID: "## Segurança",
 				Content:     "- Sempre validar entrada.",
@@ -113,7 +113,7 @@ func TestApplyConsolidationStampsProvenance(t *testing.T) {
 	if err := ApplyConsolidation(report, "# Spec", map[string]string{"demo": dir}); err != nil {
 		t.Fatalf("ApplyConsolidation: %v", err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, ".koda", "rules.md"))
+	data, err := os.ReadFile(filepath.Join(dir, ".bitrail", "rules.md"))
 	if err != nil {
 		t.Fatalf("read rules.md: %v", err)
 	}

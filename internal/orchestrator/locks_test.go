@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"koda/internal/agents"
-	"koda/internal/contracts"
+	"bitrail/internal/agents"
+	"bitrail/internal/contracts"
 )
 
 func TestKeyedLocks(t *testing.T) {

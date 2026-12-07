@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"koda/internal/agents"
+	"bitrail/internal/agents"
 )
 
 func gate1Session(t *testing.T, checks CheckRunner, ids ...string) (*RunSession, map[string]string) {

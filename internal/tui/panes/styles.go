@@ -6,7 +6,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"koda/internal/store"
+	"bitrail/internal/store"
 )
 
 // Atelier Noir palette constants (TrueColor hex, inspired by Charm Crush / OpenCode / Linear).
@@ -39,7 +39,7 @@ const (
 	ColorCardErr = ColorBG
 )
 
-// Theme holds the lipgloss styles shared across all KODA TUI panes and modals (Atelier Noir).
+// Theme holds the lipgloss styles shared across all BitRail TUI panes and modals (Atelier Noir).
 type Theme struct {
 	FooterKey lipgloss.Style
 
@@ -75,7 +75,7 @@ type Theme struct {
 	LogErr       lipgloss.Style
 }
 
-// DefaultTheme returns the Atelier Noir TrueColor palette for KODA TUI.
+// DefaultTheme returns the Atelier Noir TrueColor palette for BitRail TUI.
 func DefaultTheme() Theme {
 	return Theme{
 		FooterKey: lipgloss.NewStyle().
@@ -243,7 +243,7 @@ type PipelineStage struct {
 	Short string
 }
 
-// PipelineStages defines the ordered visual track for KODA's deterministic FSM.
+// PipelineStages defines the ordered visual track for BitRail's deterministic FSM.
 var PipelineStages = []PipelineStage{
 	{State: store.StatePreflight, Short: "Pre"},
 	{State: store.StateDiscovery, Short: "Disc"},
@@ -616,7 +616,7 @@ func (t Theme) FormatLogLine(line string) string {
 		return t.LogTool.Render(line)
 	case strings.Contains(line, "CHECKPOINT") || strings.Contains(line, "ESCALATED"):
 		return t.BadgeWarn.Render(line)
-	case strings.Contains(line, "STATE ") || strings.Contains(line, "[KODA]"):
+	case strings.Contains(line, "STATE ") || strings.Contains(line, "[BitRail]"):
 		return t.LogPhase.Render(line)
 	case strings.Contains(line, "ARTIFACT ") || strings.Contains(line, "concluído") || strings.Contains(line, "passed=true") || strings.Contains(line, "verdict=approve"):
 		return t.LogOK.Render(line)

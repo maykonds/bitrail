@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"koda/internal/agents"
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 func TestFSMRecordsUsagePerPhase(t *testing.T) {

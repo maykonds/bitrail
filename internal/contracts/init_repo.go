@@ -16,13 +16,13 @@ type InitRepoReport struct {
 
 var allowedInitRepoFiles = map[string]struct{}{
 	"AGENTS.md":            {},
-	".koda/context.md":     {},
-	".koda/rules.md":       {},
-	".koda/decisions.md":   {},
-	".koda/specs/INDEX.md": {},
+	".bitrail/context.md":     {},
+	".bitrail/rules.md":       {},
+	".bitrail/decisions.md":   {},
+	".bitrail/specs/INDEX.md": {},
 }
 
-// Validate enforces InitRepoReport invariants and restricts output paths to the .koda/ baseline whitelist.
+// Validate enforces InitRepoReport invariants and restricts output paths to the .bitrail/ baseline whitelist.
 func (r *InitRepoReport) Validate() error {
 	if r.SchemaVersion != 1 {
 		return fmt.Errorf("schema_version must be 1, got %d", r.SchemaVersion)
@@ -53,13 +53,13 @@ type CompactionReport struct {
 
 var allowedCompactionFiles = map[string]struct{}{
 	"AGENTS.md":          {},
-	".koda/context.md":   {},
-	".koda/rules.md":     {},
-	".koda/decisions.md": {},
+	".bitrail/context.md":   {},
+	".bitrail/rules.md":     {},
+	".bitrail/decisions.md": {},
 }
 
 // SplitCompactionKey parses a CompactionReport.Files key: either a bare memory file
-// ("AGENTS.md", ".koda/rules.md", ...) or a multi-project key "@<project>/<memory file>".
+// ("AGENTS.md", ".bitrail/rules.md", ...) or a multi-project key "@<project>/<memory file>".
 // project is "" for bare keys. ok is false for any other path (no traversal possible:
 // the relative part must be exactly one of the allowed memory files).
 func SplitCompactionKey(key string) (project, rel string, ok bool) {

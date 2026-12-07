@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 // EventType classifies events emitted by the deterministic FSM to CLI or TUI consumers.
@@ -281,6 +281,10 @@ type StartOptions struct {
 	Profile string
 	// IntentMode selects intent preparation: "direct" (default, 0 tokens), "compile", or "deep".
 	IntentMode string
+	// PlanOnly stops the FSM after Spec approval (05-spec.md) without creating worktrees or executing.
+	PlanOnly bool
+	// AllowLegacyFast opts into FAST profile on legacy projects with a strict cap of LegacyFastMaxChangedFiles.
+	AllowLegacyFast bool
 }
 
 // ResumeOptions configures resuming an existing non-DONE run from its last persisted artifacts.

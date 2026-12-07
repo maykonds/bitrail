@@ -12,8 +12,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"koda/internal/config"
-	"koda/internal/tui/panes"
+	"bitrail/internal/config"
+	"bitrail/internal/tui/panes"
 )
 
 // ProjectModalMode distinguishes creating a new project from editing an existing one.

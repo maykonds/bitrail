@@ -3,8 +3,8 @@ package orchestrator
 import (
 	"testing"
 
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 func TestNormalizeIntentDirectPreservesOriginalRequest(t *testing.T) {

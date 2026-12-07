@@ -10,9 +10,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"koda/internal/contracts"
-	"koda/internal/orchestrator"
-	"koda/internal/store"
+	"bitrail/internal/contracts"
+	"bitrail/internal/orchestrator"
+	"bitrail/internal/store"
 )
 
 type countingStore struct {

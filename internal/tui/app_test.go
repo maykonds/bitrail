@@ -14,12 +14,12 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/orchestrator"
-	"koda/internal/store"
-	"koda/internal/tui/panes"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/orchestrator"
+	"bitrail/internal/store"
+	"bitrail/internal/tui/panes"
 )
 
 type fakeTUIRunner struct {
@@ -134,7 +134,7 @@ func (f *fakeTUIRunner) Run(ctx context.Context, req agents.Request) (<-chan age
 				AsBuiltSpecs: []contracts.AsBuiltSpec{
 					{
 						Project:    "demo",
-						Filename:   ".koda/specs/2026-11-28_01-demo.md",
+						Filename:   ".bitrail/specs/2026-11-28_01-demo.md",
 						IndexEntry: "| 2026-11-28 | run-tui | Ajustar handler demo | app.txt | 2026-11-28_01-demo.md |",
 					},
 				},
@@ -154,22 +154,22 @@ func (fakeCheckRunner) RunCheck(ctx context.Context, workDir, command string) or
 
 func wrapJSON(prefix string, v any) string {
 	b, _ := json.MarshalIndent(v, "", "  ")
-	return prefix + "\n<<<KODA_JSON_START>>>\n" + string(b) + "\n<<<KODA_JSON_END>>>\n"
+	return prefix + "\n<<<BITRAIL_JSON_START>>>\n" + string(b) + "\n<<<BITRAIL_JSON_END>>>\n"
 }
 
 func initTempGitRepo(t *testing.T) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "demo-repo")
-	if err := os.MkdirAll(filepath.Join(dir, ".koda", "specs"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, ".bitrail", "specs"), 0o755); err != nil {
 		t.Fatalf("mkdir repo: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "app.txt"), []byte("v1\n"), 0o644); err != nil {
 		t.Fatalf("write app.txt: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".koda", "context.md"), []byte("# Context\nDemo\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".bitrail", "context.md"), []byte("# Context\nDemo\n"), 0o644); err != nil {
 		t.Fatalf("write context.md: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".koda", "specs", "INDEX.md"), []byte("# Index\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, ".bitrail", "specs", "INDEX.md"), []byte("# Index\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n"), 0o644); err != nil {
 		t.Fatalf("write INDEX.md: %v", err)
 	}
 
@@ -181,8 +181,8 @@ func initTempGitRepo(t *testing.T) string {
 		}
 	}
 	runGit("init", "-b", "main")
-	runGit("config", "user.email", "koda-test@example.com")
-	runGit("config", "user.name", "KODA Test")
+	runGit("config", "user.email", "bitrail-test@example.com")
+	runGit("config", "user.name", "BitRail Test")
 	runGit("add", ".")
 	runGit("commit", "-m", "chore: initial commit")
 
@@ -199,7 +199,7 @@ func initTempGitRepo(t *testing.T) string {
 
 func setupTestWorkspace(t *testing.T, repoDir string) (string, *config.Config, *config.ProjectsFile, *store.Store) {
 	t.Helper()
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, true); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}
@@ -563,7 +563,7 @@ func TestTUICommandPaletteAndAtelierNoirPipeline(t *testing.T) {
 	app.Update(tea.WindowSizeMsg{Width: 132, Height: 38})
 
 	view := app.View()
-	for _, expected := range []string{"◆ KODA", "READ-ONLY", "Pre", "Disc", "Spec", "Exec", "Gates", "Ship"} {
+	for _, expected := range []string{"◆ BitRail", "READ-ONLY", "Pre", "Disc", "Spec", "Exec", "Gates", "Ship"} {
 		if !strings.Contains(view, expected) {
 			t.Fatalf("expected Atelier Noir view to contain %q", expected)
 		}

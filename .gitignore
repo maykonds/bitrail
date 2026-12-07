@@ -1,6 +1,7 @@
 # Compiled binaries and build artifacts
 /koda
-/koda.exe
+/bitrail
+/bitrail.exe
 *.exe
 *.test
 *.out

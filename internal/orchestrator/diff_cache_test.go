@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"koda/internal/agents"
+	"bitrail/internal/agents"
 )
 
 func TestReviewDiffCachedUntilNextExecutePass(t *testing.T) {

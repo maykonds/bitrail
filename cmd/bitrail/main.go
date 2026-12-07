@@ -7,24 +7,27 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/orchestrator"
-	"koda/internal/preflight"
-	"koda/internal/store"
-	"koda/internal/tui"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/orchestrator"
+	"bitrail/internal/preflight"
+	"bitrail/internal/store"
+	"bitrail/internal/tui"
 )
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintf(os.Stderr, "koda: %v\n", err)
+		fmt.Fprintf(os.Stderr, "bitrail: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -69,49 +72,49 @@ func run(args []string) error {
 }
 
 func printUsage() {
-	fmt.Println(`KODA — Knowledge-Oriented Dev Agent
+	fmt.Println(`BitRail — Blueprint · Implement · Test on Rails
 
 Usage:
-  koda [--home <dir>]
-  koda tui [--home <dir>]
+  bitrail [--home <dir>]
+  bitrail tui [--home <dir>]
       Launch the interactive Bubble Tea TUI (lazygit/lazydocker style).
 
-  koda init [--force] [--home <dir>]
-      Initialize ~/.koda with default config.yaml, projects.yaml, PR template, and skills.
+  bitrail init [--force] [--home <dir>]
+      Initialize ~/.bitrail with default config.yaml, projects.yaml, PR template, and skills.
 
-  koda preflight [--home <dir>] "<prompt with @project>"
-      Run deterministic pre-flight (0 tokens) and write 01-context.md into ~/.koda/runs/<run_id>/.
+  bitrail preflight [--home <dir>] "<prompt with @project>"
+      Run deterministic pre-flight (0 tokens) and write 01-context.md into ~/.bitrail/runs/<run_id>/.
 
-  koda run [--home <dir>] [--agent <name>] [--profile inspect|fast|standard|strict] [--intent-mode direct|compile|deep] [--auto-approve] [--strategy <strategy>] "<prompt with @project>"
-      Run the full headless FSM (Phases 1-8): Pre-flight -> Discovery -> Spec -> Execute -> Dual Gate -> Consolidate -> Delivery.
+  bitrail run [--home <dir>] [--agent <name>] [--profile inspect|fast|standard|strict] [--allow-legacy-fast] [--intent-mode direct|compile|deep] [--plan-only] [--out-spec <file>] [--auto-approve] [--strategy <strategy>] "<prompt with @project>"
+      Run the full headless FSM (Phases 1-8): Pre-flight -> Discovery -> Spec -> Execute -> Dual Gate -> Consolidate -> Delivery (with --plan-only, stops after Spec approval and optionally writes 05-spec.md to --out-spec; --allow-legacy-fast allows fast on legacy repos capped at 2 changed files before Blind Critic).
 
-  koda resume [--home <dir>] [--agent <name>] [--auto-approve] [--strategy <strategy>] [--instructions <text>] <run_id>
+  bitrail resume [--home <dir>] [--agent <name>] [--auto-approve] [--strategy <strategy>] [--instructions <text>] <run_id>
       Resume an interrupted, failed, cancelled, or escalated run from its last saved artifacts and worktree.
 
-  koda followup [--home <dir>] [--agent <name>] [--profile fast|standard|strict] [--attach <file>]... [--auto-approve] [--strategy <strategy>] <run_id> "<o que falhou / o que ajustar>"
+  bitrail followup [--home <dir>] [--agent <name>] [--profile fast|standard|strict] [--attach <file>]... [--auto-approve] [--strategy <strategy>] <run_id> "<o que falhou / o que ajustar>"
       Post-delivery adjustment of a DONE run: triages only the reported items against the delivered code,
       executes them on the same branch (the open PR updates) or on a new branch if it was already merged.
 
-  koda map [--home <dir>] [--agent <name>] [--paths <glob>]... [--hint <text>] [--force] @<project> <area>
-      Document one area of a (legacy) repository into .koda/areas/<area>.md (1 read-only call). Areas load
+  bitrail map [--home <dir>] [--agent <name>] [--paths <glob>]... [--hint <text>] [--force] @<project> <area>
+      Document one area of a (legacy) repository into .bitrail/areas/<area>.md (1 read-only call). Areas load
       automatically in future demands whose impact map touches their globs.
 
-  koda init-repo [--home <dir>] [--agent <name>] [--force] <project>
-      Analyze an existing registered project in read-only mode and generate AGENTS.md + .koda/ baseline.
+  bitrail init-repo [--home <dir>] [--agent <name>] [--force] <project>
+      Analyze an existing registered project in read-only mode and generate AGENTS.md + .bitrail/ baseline.
 
-  koda stats [--home <dir>] [run_id]
+  bitrail stats [--home <dir>] [run_id]
       Print offline telemetry summary (0 tokens) from usage-ledger.jsonl / meta.json, separating fresh vs cache tokens and grouping by provider.
 
-  koda bench report [--home <dir>] [--json]
+  bitrail bench report [--home <dir>] [--json]
       Compute passive empirical benchmark metrics (0 tokens) over persisted runs, grouped by provider.
 
-  koda intent [--home <dir>] [--agent <name>] [--effort <level>] [--out <file>] "<request>"
+  bitrail intent [--home <dir>] [--agent <name>] [--effort <level>] [--out <file>] "<request>"
       Experimental read-only Intent Compiler (Stage 1): compiles an informal request into a Markdown Engineering Brief without modifying repos or starting a run.`)
 }
 
 func runTUI(args []string) error {
 	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
-	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	homeFlag := fs.String("home", "", "override BitRail home directory (default ~/.bitrail)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -123,7 +126,7 @@ func runTUI(args []string) error {
 
 	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
 	if err != nil {
-		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+		return fmt.Errorf("load config (run 'bitrail init' first): %w", err)
 	}
 	pf, err := config.LoadProjects(filepath.Join(homeDir, "projects.yaml"))
 	if err != nil {
@@ -147,9 +150,9 @@ func resolveHome(flagHome string) (string, error) {
 
 func runInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	force := fs.Bool("force", false, "overwrite existing files in KODA home")
-	upgrade := fs.Bool("upgrade", false, "refresh koda-owned skills (skills/phases, skills/intent) to this version, keeping <file>.bak of changed ones; config, projects and your own skills are untouched")
-	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	force := fs.Bool("force", false, "overwrite existing files in BitRail home")
+	upgrade := fs.Bool("upgrade", false, "refresh bitrail-owned skills (skills/phases, skills/intent) to this version, keeping <file>.bak of changed ones; config, projects and your own skills are untouched")
+	homeFlag := fs.String("home", "", "override BitRail home directory (default ~/.bitrail)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -172,9 +175,35 @@ func runInit(args []string) error {
 		return err
 	}
 
-	fmt.Printf("KODA workspace initialized at %s\n", res.HomeDir)
+	var autoDetectedAgent string
+	if slices.Contains(res.Created, "config.yaml") {
+		if _, lookErr := exec.LookPath("claude"); lookErr != nil {
+			detected := config.DetectAvailableAgent(exec.LookPath)
+			cfgPath := filepath.Join(res.HomeDir, "config.yaml")
+			cfg, loadErr := config.LoadConfig(cfgPath)
+			if loadErr != nil {
+				return loadErr
+			}
+			if detected != cfg.ActiveAgent {
+				if ag, ok := cfg.Agents[detected]; ok {
+					cfg.ActiveAgent = detected
+					ag.Enabled = true
+					cfg.Agents[detected] = ag
+					if err := config.SaveConfig(cfgPath, cfg); err != nil {
+						return err
+					}
+					autoDetectedAgent = detected
+				}
+			}
+		}
+	}
+
+	fmt.Printf("BitRail workspace initialized at %s\n", res.HomeDir)
 	fmt.Printf("  created: %d file(s)\n", len(res.Created))
 	fmt.Printf("  skipped: %d file(s)\n", len(res.Skipped))
+	if autoDetectedAgent != "" {
+		fmt.Printf("  active_agent: %s (auto-detected)\n", autoDetectedAgent)
+	}
 	if *upgrade {
 		fmt.Printf("  updated: %d skill(s)\n", len(res.Updated))
 		for _, u := range res.Updated {
@@ -186,7 +215,7 @@ func runInit(args []string) error {
 
 func runPreflight(args []string) error {
 	fs := flag.NewFlagSet("preflight", flag.ContinueOnError)
-	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	homeFlag := fs.String("home", "", "override BitRail home directory (default ~/.bitrail)")
 	impact := fs.Bool("impact", false, "also compute the deterministic impact map and per-area memory, as a run does (0 tokens; exempt from the 500 ms budget)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -194,7 +223,7 @@ func runPreflight(args []string) error {
 
 	prompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if prompt == "" {
-		return fmt.Errorf("prompt is required, e.g. koda preflight \"@projeto ajustar webhook\"")
+		return fmt.Errorf("prompt is required, e.g. bitrail preflight \"@projeto ajustar webhook\"")
 	}
 
 	homeDir, err := resolveHome(*homeFlag)
@@ -204,11 +233,19 @@ func runPreflight(args []string) error {
 
 	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
 	if err != nil {
-		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+		return fmt.Errorf("load config (run 'bitrail init' first): %w", err)
 	}
 	pf, err := config.LoadProjects(filepath.Join(homeDir, "projects.yaml"))
 	if err != nil {
 		return fmt.Errorf("load projects: %w", err)
+	}
+
+	if cwd, wdErr := os.Getwd(); wdErr == nil {
+		var note string
+		prompt, pf, note = resolveZeroConfigPrompt(context.Background(), prompt, pf, cwd)
+		if note != "" {
+			fmt.Println(note)
+		}
 	}
 
 	mentions := preflight.ParseProjectMentions(prompt)
@@ -272,38 +309,89 @@ func runPreflight(args []string) error {
 	return nil
 }
 
-func runHeadless(args []string) error {
+type runHeadlessOptions struct {
+	home            string
+	agent           string
+	profile         string
+	allowLegacyFast bool
+	intentMode      string
+	planOnly        bool
+	outSpec         string
+	autoApprove     bool
+	strategy        string
+	prompt          string
+}
+
+func parseRunHeadlessArgs(args []string) (runHeadlessOptions, error) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	homeFlag := fs.String("home", "", "override BitRail home directory (default ~/.bitrail)")
 	agentFlag := fs.String("agent", "", "override active_agent from config.yaml")
 	profileFlag := fs.String("profile", "", "execution profile: inspect, fast, standard (default), or strict")
+	allowLegacyFast := fs.Bool("allow-legacy-fast", false, "opt in to fast profile on legacy projects (capped at 2 changed files before promoting to Blind Critic)")
 	intentModeFlag := fs.String("intent-mode", "", "intent preparation mode: direct (default, 0 tokens), compile, or deep")
+	planOnly := fs.Bool("plan-only", false, "stop after Spec approval (05-spec.md) without creating worktrees or executing")
+	outSpec := fs.String("out-spec", "", "atomically write generated 05-spec.md to this path after completion")
 	autoApprove := fs.Bool("auto-approve", false, "automatically accept defaults/approvals at human checkpoints")
 	strategyFlag := fs.String("strategy", "", "delivery strategy override (commit_push_pr, commit_push, commit_only, discard)")
 	if err := fs.Parse(args); err != nil {
-		return err
+		return runHeadlessOptions{}, err
 	}
 
 	prompt := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if prompt == "" {
-		return fmt.Errorf("prompt is required, e.g. koda run \"@projeto ajustar webhook\"")
+		return runHeadlessOptions{}, fmt.Errorf("prompt is required, e.g. bitrail run \"@projeto ajustar webhook\"")
 	}
 
-	homeDir, err := resolveHome(*homeFlag)
+	return runHeadlessOptions{
+		home:            *homeFlag,
+		agent:           *agentFlag,
+		profile:         *profileFlag,
+		allowLegacyFast: *allowLegacyFast,
+		intentMode:      *intentModeFlag,
+		planOnly:        *planOnly,
+		outSpec:         strings.TrimSpace(*outSpec),
+		autoApprove:     *autoApprove,
+		strategy:        *strategyFlag,
+		prompt:          prompt,
+	}, nil
+}
+
+func runHeadless(args []string) error {
+	opts, err := parseRunHeadlessArgs(args)
+	if err != nil {
+		return err
+	}
+	prompt := opts.prompt
+
+	homeDir, err := resolveHome(opts.home)
 	if err != nil {
 		return err
 	}
 
 	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
 	if err != nil {
-		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+		return fmt.Errorf("load config (run 'bitrail init' first): %w", err)
 	}
 	pf, err := config.LoadProjects(filepath.Join(homeDir, "projects.yaml"))
 	if err != nil {
 		return fmt.Errorf("load projects: %w", err)
 	}
 
-	agentName := strings.TrimSpace(*agentFlag)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if cwd, wdErr := os.Getwd(); wdErr == nil {
+		var note string
+		prompt, pf, note = resolveZeroConfigPrompt(ctx, prompt, pf, cwd)
+		if note != "" {
+			fmt.Println(note)
+		}
+	}
+	if len(preflight.ParseProjectMentions(prompt)) == 0 {
+		return fmt.Errorf("no @project mentioned in prompt")
+	}
+
+	agentName := strings.TrimSpace(opts.agent)
 	if agentName == "" {
 		agentName = cfg.ActiveAgent
 	}
@@ -329,30 +417,59 @@ func runHeadless(args []string) error {
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	profile, err := store.NormalizeProfile(*profileFlag)
+	profile, err := store.NormalizeProfile(opts.profile)
 	if err != nil {
 		return err
 	}
-	intentMode, err := store.NormalizeIntentMode(*intentModeFlag)
+	intentMode, err := store.NormalizeIntentMode(opts.intentMode)
 	if err != nil {
 		return err
 	}
 
 	sess, err := engine.Start(ctx, orchestrator.StartOptions{
-		Prompt:        prompt,
-		AgentOverride: agentName,
-		Profile:       profile,
-		IntentMode:    intentMode,
+		Prompt:          prompt,
+		AgentOverride:   agentName,
+		Profile:         profile,
+		IntentMode:      intentMode,
+		PlanOnly:        opts.planOnly,
+		AllowLegacyFast: opts.allowLegacyFast,
 	})
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf("KODA Run started: %s (agent=%s, profile=%s, intent=%s)\n", sess.RunID(), agentName, profile, intentMode)
-	return driveHeadlessSession(sess, st, cfg, *autoApprove, *strategyFlag)
+	fmt.Printf("BitRail Run started: %s (agent=%s, profile=%s, intent=%s)\n", sess.RunID(), agentName, profile, intentMode)
+	if err := driveHeadlessSession(sess, st, cfg, opts.autoApprove, opts.strategy); err != nil {
+		return err
+	}
+	return emitSpecOutput(st, sess.RunID(), opts.planOnly, opts.outSpec)
+}
+
+func emitSpecOutput(st *store.Store, runID string, planOnly bool, outSpec string) error {
+	outSpec = strings.TrimSpace(outSpec)
+	if !planOnly && outSpec == "" {
+		return nil
+	}
+	specBytes, err := st.ReadArtifact(runID, "05-spec.md")
+	if err != nil {
+		if outSpec != "" {
+			return fmt.Errorf("read 05-spec.md: %w", err)
+		}
+		return nil
+	}
+	specPath := filepath.Join(st.RunDir(runID), "05-spec.md")
+	fmt.Printf("  spec: %s\n", specPath)
+	if outSpec == "" {
+		return nil
+	}
+	if expanded, err := config.ExpandPath(outSpec); err == nil {
+		outSpec = expanded
+	}
+	if err := store.WriteFileAtomic(outSpec, specBytes, 0o644); err != nil {
+		return fmt.Errorf("write --out-spec %s: %w", outSpec, err)
+	}
+	fmt.Printf("  out-spec: %s\n", outSpec)
+	return nil
 }
 
 type multiFlag []string
@@ -362,7 +479,7 @@ func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 func runFollowup(args []string) error {
 	fs := flag.NewFlagSet("followup", flag.ContinueOnError)
-	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	homeFlag := fs.String("home", "", "override BitRail home directory (default ~/.bitrail)")
 	agentFlag := fs.String("agent", "", "agent (default: the parent run's agent)")
 	profileFlag := fs.String("profile", "", "fast | standard (default) | strict")
 	autoApprove := fs.Bool("auto-approve", false, "automatically accept approvals at human checkpoints")
@@ -374,7 +491,7 @@ func runFollowup(args []string) error {
 	}
 	rest := fs.Args()
 	if len(rest) < 2 {
-		return fmt.Errorf(`usage: koda followup <run_id> "<feedback>"`)
+		return fmt.Errorf(`usage: bitrail followup <run_id> "<feedback>"`)
 	}
 	parentID := strings.TrimSpace(rest[0])
 	feedback := strings.TrimSpace(strings.Join(rest[1:], " "))
@@ -385,7 +502,7 @@ func runFollowup(args []string) error {
 	}
 	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
 	if err != nil {
-		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+		return fmt.Errorf("load config (run 'bitrail init' first): %w", err)
 	}
 	pf, err := config.LoadProjects(filepath.Join(homeDir, "projects.yaml"))
 	if err != nil {
@@ -435,13 +552,13 @@ func runFollowup(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("KODA Follow-up started: %s (parent=%s, agent=%s)\n", sess.RunID(), parentID, agentName)
+	fmt.Printf("BitRail Follow-up started: %s (parent=%s, agent=%s)\n", sess.RunID(), parentID, agentName)
 	return driveHeadlessSession(sess, st, cfg, *autoApprove, *strategyFlag)
 }
 
 func runMapArea(args []string) error {
 	fs := flag.NewFlagSet("map", flag.ContinueOnError)
-	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	homeFlag := fs.String("home", "", "override BitRail home directory (default ~/.bitrail)")
 	agentFlag := fs.String("agent", "", "override active_agent from config.yaml")
 	hint := fs.String("hint", "", "what the area is, in your words (required without --paths)")
 	force := fs.Bool("force", false, "rewrite an existing area (the current version is sent to preserve valid landmines)")
@@ -452,7 +569,7 @@ func runMapArea(args []string) error {
 	}
 	rest := fs.Args()
 	if len(rest) != 2 {
-		return fmt.Errorf("usage: koda map [--paths <glob>]... [--hint <text>] @<project> <area>")
+		return fmt.Errorf("usage: bitrail map [--paths <glob>]... [--hint <text>] @<project> <area>")
 	}
 
 	homeDir, err := resolveHome(*homeFlag)
@@ -461,7 +578,7 @@ func runMapArea(args []string) error {
 	}
 	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
 	if err != nil {
-		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+		return fmt.Errorf("load config (run 'bitrail init' first): %w", err)
 	}
 	pf, err := config.LoadProjects(filepath.Join(homeDir, "projects.yaml"))
 	if err != nil {
@@ -502,7 +619,7 @@ func runMapArea(args []string) error {
 
 func runResume(args []string) error {
 	fs := flag.NewFlagSet("resume", flag.ContinueOnError)
-	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	homeFlag := fs.String("home", "", "override BitRail home directory (default ~/.bitrail)")
 	agentFlag := fs.String("agent", "", "override active_agent from config.yaml")
 	autoApprove := fs.Bool("auto-approve", false, "automatically accept defaults/approvals at human checkpoints")
 	strategyFlag := fs.String("strategy", "", "delivery strategy override (commit_push_pr, commit_push, commit_only, discard)")
@@ -513,7 +630,7 @@ func runResume(args []string) error {
 
 	runID := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if runID == "" {
-		return fmt.Errorf("run_id is required, e.g. koda resume 2026-11-30_01-my-demand")
+		return fmt.Errorf("run_id is required, e.g. bitrail resume 2026-11-30_01-my-demand")
 	}
 
 	homeDir, err := resolveHome(*homeFlag)
@@ -523,7 +640,7 @@ func runResume(args []string) error {
 
 	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
 	if err != nil {
-		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+		return fmt.Errorf("load config (run 'bitrail init' first): %w", err)
 	}
 	pf, err := config.LoadProjects(filepath.Join(homeDir, "projects.yaml"))
 	if err != nil {
@@ -568,7 +685,7 @@ func runResume(args []string) error {
 		return err
 	}
 
-	fmt.Printf("KODA Run resumed: %s (agent=%s)\n", sess.RunID(), agentName)
+	fmt.Printf("BitRail Run resumed: %s (agent=%s)\n", sess.RunID(), agentName)
 	return driveHeadlessSession(sess, st, cfg, *autoApprove, *strategyFlag)
 }
 
@@ -608,7 +725,7 @@ func driveHeadlessSession(sess *orchestrator.RunSession, st *store.Store, cfg *c
 	}
 
 	res := <-sess.Done()
-	fmt.Printf("KODA Run finished: %s (state=%s)\n", res.RunID, res.FinalState)
+	fmt.Printf("BitRail Run finished: %s (state=%s)\n", res.RunID, res.FinalState)
 	if res.Delivery != nil {
 		for _, r := range res.Delivery.Repositories {
 			fmt.Printf("  @%s: branch=%s commits=%d pushed=%v pr=%s\n",
@@ -756,15 +873,15 @@ func handleHumanCheckpoint(
 
 func runInitRepo(args []string) error {
 	fs := flag.NewFlagSet("init-repo", flag.ContinueOnError)
-	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	homeFlag := fs.String("home", "", "override BitRail home directory (default ~/.bitrail)")
 	agentFlag := fs.String("agent", "", "override active_agent from config.yaml")
-	force := fs.Bool("force", false, "overwrite existing AGENTS.md / .koda/ files")
+	force := fs.Bool("force", false, "overwrite existing AGENTS.md / .bitrail/ files")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
 	if fs.NArg() < 1 {
-		return fmt.Errorf("project id is required, e.g. koda init-repo my-project")
+		return fmt.Errorf("project id is required, e.g. bitrail init-repo my-project")
 	}
 	projectID := fs.Arg(0)
 
@@ -775,7 +892,7 @@ func runInitRepo(args []string) error {
 
 	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
 	if err != nil {
-		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+		return fmt.Errorf("load config (run 'bitrail init' first): %w", err)
 	}
 	pf, err := config.LoadProjects(filepath.Join(homeDir, "projects.yaml"))
 	if err != nil {
@@ -812,8 +929,90 @@ func runInitRepo(args []string) error {
 		return err
 	}
 
-	fmt.Printf("Initialized .koda/ memory for @%s (%s)\n", res.ProjectID, res.RepoPath)
+	fmt.Printf("Initialized .bitrail/ memory for @%s (%s)\n", res.ProjectID, res.RepoPath)
 	fmt.Printf("  created: %v\n", res.Created)
 	fmt.Printf("  skipped: %v\n", res.Skipped)
 	return nil
+}
+
+func resolveZeroConfigPrompt(ctx context.Context, prompt string, pf *config.ProjectsFile, cwd string) (resolvedPrompt string, effectivePF *config.ProjectsFile, note string) {
+	if len(preflight.ParseProjectMentions(prompt)) > 0 {
+		return prompt, pf, ""
+	}
+	if pf != nil && len(pf.Projects) > 0 && strings.TrimSpace(cwd) != "" {
+		if id := matchRegisteredProject(pf, cwd); id != "" {
+			return "@" + id + " " + prompt, pf, "matched registered @" + id
+		}
+	}
+	if id, proj, ok := config.DetectProjectFromDir(ctx, cwd); ok {
+		clonedPF := pf.Clone()
+		if clonedPF == nil {
+			clonedPF = &config.ProjectsFile{SchemaVersion: 1}
+		}
+		if clonedPF.Projects == nil {
+			clonedPF.Projects = make(map[string]config.ProjectConfig)
+		}
+		if _, exists := clonedPF.Projects[id]; !exists {
+			clonedPF.Projects[id] = proj
+		}
+		return "@" + id + " " + prompt, clonedPF, fmt.Sprintf("auto-detected @%s (%s) from %s", id, proj.Stack, proj.Path)
+	}
+	return prompt, pf, ""
+}
+
+func matchRegisteredProject(pf *config.ProjectsFile, cwd string) string {
+	cleanCwd := normalizePathForMatch(cwd)
+	if cleanCwd == "" {
+		return ""
+	}
+	var bestID string
+	var bestLen int
+	for id, proj := range pf.Projects {
+		if strings.TrimSpace(proj.Path) == "" {
+			continue
+		}
+		projPath := proj.Path
+		if expanded, err := config.ExpandPath(projPath); err == nil {
+			projPath = expanded
+		}
+		cleanProj := normalizePathForMatch(projPath)
+		if !pathWithin(cleanCwd, cleanProj) {
+			continue
+		}
+		if len(cleanProj) > bestLen || (len(cleanProj) == bestLen && (bestID == "" || id < bestID)) {
+			bestID = id
+			bestLen = len(cleanProj)
+		}
+	}
+	return bestID
+}
+
+func normalizePathForMatch(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	p = filepath.Clean(p)
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	return p
+}
+
+func pathWithin(target, base string) bool {
+	if target == "" || base == "" {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		target = strings.ToLower(target)
+		base = strings.ToLower(base)
+	}
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
 }

@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"koda/internal/config"
-	"koda/internal/store"
+	"bitrail/internal/config"
+	"bitrail/internal/store"
 )
 
 func TestDemandListNavigationAndSelection(t *testing.T) {

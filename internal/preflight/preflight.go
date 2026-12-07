@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"koda/internal/config"
-	"koda/internal/skills"
+	"bitrail/internal/config"
+	"bitrail/internal/skills"
 )
 
 const (
@@ -49,9 +49,9 @@ type Request struct {
 	MaxTreeEntries  int
 	MaxKeyFileBytes int
 	// Impact enables the deterministic impact map (M24) and per-area memory loading; nil keeps
-	// the plain preflight (`koda preflight` without --impact, which must stay < 500 ms).
+	// the plain preflight (`bitrail preflight` without --impact, which must stay < 500 ms).
 	Impact *ImpactOptions
-	// MaxAreas caps .koda/areas/*.md loaded per project (<= 0 = DefaultMaxAreasPerRun).
+	// MaxAreas caps .bitrail/areas/*.md loaded per project (<= 0 = DefaultMaxAreasPerRun).
 	MaxAreas int
 }
 
@@ -111,6 +111,13 @@ func Run(ctx context.Context, req Request) (*Result, error) {
 		info, err := os.Stat(expandedPath)
 		if err != nil || !info.IsDir() {
 			return nil, fmt.Errorf("project @%s path does not exist or is not a directory: %s", id, expandedPath)
+		}
+		manifest, err := config.LoadRepoManifest(expandedPath)
+		if err != nil {
+			return nil, fmt.Errorf("load repo manifest for @%s: %w", id, err)
+		}
+		if manifest != nil {
+			proj = config.MergeProjectWithManifest(proj, manifest)
 		}
 		resolved = append(resolved, resolvedProject{
 			ID:           id,
@@ -176,7 +183,7 @@ func Run(ctx context.Context, req Request) (*Result, error) {
 	}
 
 	// Impact map + per-area memory (M24): computed before the project sections so matched
-	// areas load next to the project's .koda/ memory.
+	// areas load next to the project's .bitrail/ memory.
 	var impact *ImpactReport
 	areasByProject := make(map[string][]AreaMatch, len(resolved))
 	if req.Impact != nil {
@@ -282,13 +289,13 @@ func writeProjectContext(
 	}
 	b.WriteString("```\n\n")
 
-	// Progressive disclosure: load .koda/{context,rules,decisions}.md and .koda/specs/INDEX.md ONLY.
-	// Never load body of past specs in .koda/specs/<run_id>.md.
+	// Progressive disclosure: load .bitrail/{context,rules,decisions}.md and .bitrail/specs/INDEX.md ONLY.
+	// Never load body of past specs in .bitrail/specs/<run_id>.md.
 	kodaFiles := []string{
-		".koda/context.md",
-		".koda/rules.md",
-		".koda/decisions.md",
-		".koda/specs/INDEX.md",
+		".bitrail/context.md",
+		".bitrail/rules.md",
+		".bitrail/decisions.md",
+		".bitrail/specs/INDEX.md",
 	}
 	hasKoda := false
 	for _, rel := range kodaFiles {
@@ -298,7 +305,7 @@ func writeProjectContext(
 			continue
 		}
 		if !hasKoda {
-			b.WriteString("### Memória Arquitetural (`.koda/`)\n\n")
+			b.WriteString("### Memória Arquitetural (`.bitrail/`)\n\n")
 			hasKoda = true
 		}
 		fmt.Fprintf(b, "#### `%s`\n%s\n\n", rel, strings.TrimSpace(string(data)))
@@ -307,7 +314,7 @@ func writeProjectContext(
 
 	// Per-area memory (M24): only areas whose globs match the demand's impact seeds.
 	if len(areas) > 0 {
-		b.WriteString("### Memória por Área (`.koda/areas/`)\n\n")
+		b.WriteString("### Memória por Área (`.bitrail/areas/`)\n\n")
 		for _, m := range areas {
 			fmt.Fprintf(b, "#### `%s` _(casou `%s` via `%s`)_\n%s\n\n", m.Area.RelPath, m.MatchedFile, m.Glob, m.Area.Body)
 			manifest.add(m.Area.RelPath, rp.ID, "memory", m.Area.Body, "area memory matched by "+m.MatchedFile, "high", false)

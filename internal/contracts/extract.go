@@ -10,10 +10,10 @@ import (
 )
 
 const (
-	// JSONStartMarker delimits the start of a KODA JSON contract payload in CLI output.
-	JSONStartMarker = "<<<KODA_JSON_START>>>"
-	// JSONEndMarker delimits the end of a KODA JSON contract payload in CLI output.
-	JSONEndMarker = "<<<KODA_JSON_END>>>"
+	// JSONStartMarker delimits the start of a BitRail JSON contract payload in CLI output.
+	JSONStartMarker = "<<<BITRAIL_JSON_START>>>"
+	// JSONEndMarker delimits the end of a BitRail JSON contract payload in CLI output.
+	JSONEndMarker = "<<<BITRAIL_JSON_END>>>"
 )
 
 var (
@@ -22,7 +22,7 @@ var (
 	fencedBlockRe   = regexp.MustCompile("(?s)```(?:json)?\\s*\\n(.*?)\\n?```")
 )
 
-// ExtractJSON extracts a JSON payload delimited by <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.
+// ExtractJSON extracts a JSON payload delimited by <<<BITRAIL_JSON_START>>>...<<<BITRAIL_JSON_END>>>.
 // Fallback: the last fenced markdown block containing valid JSON (or the raw trimmed payload if valid JSON).
 func ExtractJSON(raw string) ([]byte, error) {
 	if candidate, ok := extractLastMarkerBlock(raw); ok {
@@ -34,7 +34,7 @@ func ExtractJSON(raw string) ([]byte, error) {
 					return unwrapped, nil
 				}
 			}
-			return trimmed, fmt.Errorf("invalid JSON between KODA markers")
+			return trimmed, fmt.Errorf("invalid JSON between BitRail markers")
 		}
 		return trimmed, nil
 	}

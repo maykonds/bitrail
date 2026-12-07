@@ -148,7 +148,7 @@ func TestExtractMentions(t *testing.T) {
 
 func TestParseAndMatchAreas(t *testing.T) {
 	repo := t.TempDir()
-	dir := filepath.Join(repo, ".koda", "areas")
+	dir := filepath.Join(repo, ".bitrail", "areas")
 	_ = os.MkdirAll(dir, 0o755)
 	_ = os.WriteFile(filepath.Join(dir, "billing.md"), []byte(RenderArea([]string{"billing*.go", "hooks/**"}, "# Área: billing\n\n## Armadilhas\n- x\n")), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "auth.md"), []byte("---\npaths: [\"auth/**\"]\n---\n# auth\n"), 0o644)

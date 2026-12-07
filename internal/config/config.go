@@ -12,11 +12,11 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"koda/internal/store"
-	"koda/templates"
+	"bitrail/internal/store"
+	"bitrail/templates"
 )
 
-// Config represents ~/.koda/config.yaml.
+// Config represents ~/.bitrail/config.yaml.
 type Config struct {
 	SchemaVersion  int                         `yaml:"schema_version"`
 	ActiveAgent    string                      `yaml:"active_agent"`
@@ -68,8 +68,8 @@ type GuardrailsConfig struct {
 	// <= 0 means default 3.
 	MaxFollowupsPerChain int `yaml:"max_followups_per_chain,omitempty"`
 	// ConsolidateMode controls when Phase 7 invokes an LLM:
-	// "auto" (deterministic Go when no architectural triggers), "deterministic" (always Go),
-	// or "always_llm" (legacy default when unset).
+	// "auto" (deterministic Go when no architectural triggers; default when unset),
+	// "deterministic" (always Go), or "always_llm".
 	ConsolidateMode string `yaml:"consolidate_mode,omitempty"`
 	// ExecutionBudgets bounds prompt size, CLI invocation count, and observable USD cost per run.
 	ExecutionBudgets ExecutionBudgetsConfig `yaml:"execution_budgets,omitempty"`
@@ -148,15 +148,15 @@ func (e ExecutionBudgetsConfig) EffectiveOnExceed() string {
 	return "escalate"
 }
 
-// EffectiveConsolidateMode returns "auto", "deterministic", or "always_llm" (default when unset).
+// EffectiveConsolidateMode returns "auto" (default when unset), "deterministic", or "always_llm".
 func (g GuardrailsConfig) EffectiveConsolidateMode() string {
 	switch strings.ToLower(strings.TrimSpace(g.ConsolidateMode)) {
-	case "auto":
-		return "auto"
+	case "always_llm":
+		return "always_llm"
 	case "deterministic":
 		return "deterministic"
 	default:
-		return "always_llm"
+		return "auto"
 	}
 }
 
@@ -288,13 +288,13 @@ func (g GuardrailsConfig) CheckTimeout() time.Duration {
 	return time.Duration(secs) * time.Second
 }
 
-// MemoryBudgetsConfig defines line caps for repository .koda/ files.
+// MemoryBudgetsConfig defines line caps for repository .bitrail/ files.
 type MemoryBudgetsConfig struct {
 	AgentsMDMaxLines    int `yaml:"agents_md_max_lines"`
 	ContextMDMaxLines   int `yaml:"context_md_max_lines"`
 	RulesMDMaxLines     int `yaml:"rules_md_max_lines"`
 	DecisionsMDMaxLines int `yaml:"decisions_md_max_lines"`
-	// AreaMDMaxLines caps each .koda/areas/<area>.md (M24); <= 0 means default 120.
+	// AreaMDMaxLines caps each .bitrail/areas/<area>.md (M24); <= 0 means default 120.
 	AreaMDMaxLines int `yaml:"area_md_max_lines,omitempty"`
 }
 
@@ -416,7 +416,7 @@ type AgentModesConfig struct {
 	Execute  []string `yaml:"execute"`
 }
 
-// ProjectsFile represents ~/.koda/projects.yaml.
+// ProjectsFile represents ~/.bitrail/projects.yaml.
 type ProjectsFile struct {
 	SchemaVersion int                      `yaml:"schema_version"`
 	Projects      map[string]ProjectConfig `yaml:"projects"`
@@ -428,12 +428,20 @@ const (
 	MaturityLegacy = "legacy"
 )
 
+// Characterization policies for legacy projects.
+const (
+	CharacterizationRequired   = "required"
+	CharacterizationBestEffort = "best_effort"
+	CharacterizationManual     = "manual"
+)
+
 // ProjectConfig defines a registered @project target.
 type ProjectConfig struct {
-	DisplayName     string            `yaml:"display_name"`
-	Maturity        string            `yaml:"maturity,omitempty"` // modern (default) | legacy
-	PRProvider      string            `yaml:"pr_provider,omitempty"`
-	Path            string            `yaml:"path"`
+	DisplayName            string            `yaml:"display_name"`
+	Maturity               string            `yaml:"maturity,omitempty"` // modern (default) | legacy
+	PRProvider             string            `yaml:"pr_provider,omitempty"`
+	CharacterizationPolicy string            `yaml:"characterization_policy,omitempty"` // required (default) | best_effort | manual
+	Path                   string            `yaml:"path"`
 	Stack           string            `yaml:"stack"`
 	DefaultBranch   string            `yaml:"default_branch"`
 	RelatedProjects []string          `yaml:"related_projects"`
@@ -497,6 +505,18 @@ func (p ProjectConfig) EffectiveMaturity() string {
 // IsLegacy reports whether the project is configured with maturity: legacy (M25).
 func (p ProjectConfig) IsLegacy() bool {
 	return p.EffectiveMaturity() == MaturityLegacy
+}
+
+// EffectiveCharacterizationPolicy returns "required" (default when unset), "best_effort", or "manual".
+func (p ProjectConfig) EffectiveCharacterizationPolicy() string {
+	switch strings.ToLower(strings.TrimSpace(p.CharacterizationPolicy)) {
+	case CharacterizationBestEffort:
+		return CharacterizationBestEffort
+	case CharacterizationManual:
+		return CharacterizationManual
+	default:
+		return CharacterizationRequired
+	}
 }
 
 // LegacyProjects returns the subset of projectIDs (preserving order) that have maturity: legacy.
@@ -566,23 +586,23 @@ type InitResult struct {
 	HomeDir string
 	Created []string
 	Skipped []string
-	// Updated lists koda-owned skills rewritten by `koda init --upgrade` (the previous
+	// Updated lists bitrail-owned skills rewritten by `bitrail init --upgrade` (the previous
 	// content is kept next to each one as <file>.bak).
 	Updated []string
 }
 
 var projectIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
-// HomeDir returns the KODA home directory, honoring KODA_HOME if set, else ~/.koda.
+// HomeDir returns the BitRail home directory, honoring BITRAIL_HOME if set, else ~/.bitrail.
 func HomeDir() (string, error) {
-	if env := strings.TrimSpace(os.Getenv("KODA_HOME")); env != "" {
+	if env := strings.TrimSpace(os.Getenv("BITRAIL_HOME")); env != "" {
 		return ExpandPath(env)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve user home dir: %w", err)
 	}
-	return filepath.Join(home, ".koda"), nil
+	return filepath.Join(home, ".bitrail"), nil
 }
 
 // ExpandPath expands a leading ~/ to the current user's home directory.
@@ -634,7 +654,7 @@ func SaveConfig(path string, cfg *Config) error {
 	return store.WriteFileAtomic(path, data, 0o644)
 }
 
-// Validate checks Config invariants from the KODA spec.
+// Validate checks Config invariants from the BitRail spec.
 func (c *Config) Validate() error {
 	if c.SchemaVersion != 1 {
 		return fmt.Errorf("schema_version must be 1, got %d", c.SchemaVersion)
@@ -652,12 +672,6 @@ func (c *Config) Validate() error {
 	for name, ag := range c.Agents {
 		if strings.TrimSpace(ag.Binary) == "" {
 			return fmt.Errorf("agent %q: binary is required", name)
-		}
-		if strings.TrimSpace(ag.Models.Orchestrator) == "" {
-			return fmt.Errorf("agent %q: models.orchestrator is required", name)
-		}
-		if strings.TrimSpace(ag.Models.Executor) == "" {
-			return fmt.Errorf("agent %q: models.executor is required", name)
 		}
 	}
 
@@ -799,39 +813,75 @@ func (p *ProjectsFile) Validate() error {
 		if strings.TrimSpace(proj.Path) == "" {
 			return fmt.Errorf("project %q: path is required", id)
 		}
-		switch strings.ToLower(strings.TrimSpace(proj.Maturity)) {
-		case "", MaturityModern, MaturityLegacy:
-		default:
-			return fmt.Errorf("project %q: maturity invalid: %q (expected modern or legacy)", id, proj.Maturity)
+		if err := validateMaturity(proj.Maturity); err != nil {
+			return fmt.Errorf("project %q: %w", id, err)
 		}
-		switch proj.PRProvider {
-		case "", "auto", "gh", "tea", "none":
-		default:
-			return fmt.Errorf("project %q: pr_provider invalid: %q", id, proj.PRProvider)
+		if err := validatePRProvider(proj.PRProvider); err != nil {
+			return fmt.Errorf("project %q: %w", id, err)
 		}
-		for rel := range proj.WorktreeLinks {
-			clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(rel)))
-			if clean == "." || strings.HasPrefix(clean, "/") || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
-				return fmt.Errorf("project %q: worktree_links key %q must be a relative path inside the repo", id, rel)
-			}
+		if err := validateCharacterizationPolicy(proj.CharacterizationPolicy); err != nil {
+			return fmt.Errorf("project %q: %w", id, err)
 		}
-		for _, rel := range proj.WorktreeDirs {
-			clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(rel)))
-			if clean == "." || strings.HasPrefix(clean, "/") || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
-				return fmt.Errorf("project %q: worktree_dirs entry %q must be a relative path inside the repo", id, rel)
-			}
+		if err := validateWorktreeRelativePaths(proj.WorktreeLinks, proj.WorktreeDirs); err != nil {
+			return fmt.Errorf("project %q: %w", id, err)
 		}
 	}
 	return nil
 }
 
-// InitHome initializes a KODA workspace directory (~/.koda) using the embedded templates.
+func validateMaturity(v string) error {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", MaturityModern, MaturityLegacy:
+		return nil
+	default:
+		return fmt.Errorf("maturity invalid: %q (expected modern or legacy)", v)
+	}
+}
+
+func validatePRProvider(v string) error {
+	switch v {
+	case "", "auto", "gh", "tea", "none":
+		return nil
+	default:
+		return fmt.Errorf("pr_provider invalid: %q", v)
+	}
+}
+
+func validateCharacterizationPolicy(v string) error {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", CharacterizationRequired, CharacterizationBestEffort, CharacterizationManual:
+		return nil
+	default:
+		return fmt.Errorf("characterization_policy invalid: %q (expected required, best_effort, or manual)", v)
+	}
+}
+
+func validateWorktreeRelativePaths(links map[string]string, dirs []string) error {
+	for rel := range links {
+		if !isRelativeRepoPath(rel) {
+			return fmt.Errorf("worktree_links key %q must be a relative path inside the repo", rel)
+		}
+	}
+	for _, rel := range dirs {
+		if !isRelativeRepoPath(rel) {
+			return fmt.Errorf("worktree_dirs entry %q must be a relative path inside the repo", rel)
+		}
+	}
+	return nil
+}
+
+func isRelativeRepoPath(rel string) bool {
+	clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(rel)))
+	return clean != "." && !strings.HasPrefix(clean, "/") && !filepath.IsAbs(clean) && clean != ".." && !strings.HasPrefix(clean, "../")
+}
+
+// InitHome initializes a BitRail workspace directory (~/.bitrail) using the embedded templates.
 // Existing files are preserved unless force is true.
 func InitHome(homeDir string, force bool) (*InitResult, error) {
 	return initHome(homeDir, force, false)
 }
 
-// UpgradeHome is InitHome plus a refresh of the koda-owned skills (skills/phases, skills/intent):
+// UpgradeHome is InitHome plus a refresh of the bitrail-owned skills (skills/phases, skills/intent):
 // each one that differs from the embedded template is rewritten and its previous content kept
 // as <file>.bak. config.yaml, projects.yaml and operator skills (global, stacks, projects)
 // are never touched.
@@ -857,7 +907,7 @@ func initHome(homeDir string, force, upgrade bool) (*InitResult, error) {
 		filepath.Join(expanded, "skills", "projects"),
 		filepath.Join(expanded, "skills", "phases"),
 		filepath.Join(expanded, "skills", "intent"),
-		filepath.Join(expanded, "repo-koda"),
+		filepath.Join(expanded, "repo-bitrail"),
 	}
 	for _, dir := range requiredDirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -936,7 +986,7 @@ func deepCopyYAML(in, out any) error {
 	return yaml.Unmarshal(raw, out)
 }
 
-// isBuiltinSkillTemplate reports whether an embedded template path is a koda-owned skill.
+// isBuiltinSkillTemplate reports whether an embedded template path is a bitrail-owned skill.
 func isBuiltinSkillTemplate(path string) bool {
 	return strings.HasPrefix(path, "skills/phases/") || strings.HasPrefix(path, "skills/intent/")
 }

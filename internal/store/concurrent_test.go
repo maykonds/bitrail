@@ -16,7 +16,7 @@ func TestCreateRunConcurrentSamePromptUniqueIDs(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			meta, err := st.CreateRun("@koda mesma demanda", []string{"koda"}, "claude", "opus", "sonnet")
+			meta, err := st.CreateRun("@koda mesma demanda", []string{"bitrail"}, "claude", "opus", "sonnet")
 			if err != nil {
 				t.Error(err)
 				return
@@ -35,7 +35,7 @@ func TestCreateRunConcurrentSamePromptUniqueIDs(t *testing.T) {
 }
 
 // TestCreateRunSkipsSequenceTakenByAnotherProcess: a dir created behind our back (another
-// koda process) with the same ID is not reused.
+// bitrail process) with the same ID is not reused.
 func TestCreateRunSkipsSequenceTakenByAnotherProcess(t *testing.T) {
 	st := New(t.TempDir())
 	first, err := st.CreateRun("@koda x", nil, "claude", "", "")

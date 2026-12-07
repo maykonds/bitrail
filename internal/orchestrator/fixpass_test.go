@@ -10,16 +10,16 @@ import (
 	"sync"
 	"testing"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 // setupMultiRepoEnv creates one git repo per project id under a temp dir and an Engine over them.
 func setupMultiRepoEnv(t *testing.T, runner agents.AgentRunner, checkRunner CheckRunner, ids ...string) (*Engine, *store.Store, string) {
 	t.Helper()
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, true); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}
@@ -33,7 +33,7 @@ func setupMultiRepoEnv(t *testing.T, runner agents.AgentRunner, checkRunner Chec
 		}
 		mustGit(t, repo, "init", "-b", "main")
 		mustGit(t, repo, "config", "user.email", "koda@test.local")
-		mustGit(t, repo, "config", "user.name", "KODA Test")
+		mustGit(t, repo, "config", "user.name", "BitRail Test")
 		mustGit(t, repo, "config", "core.autocrlf", "false")
 		if err := os.WriteFile(filepath.Join(repo, id+".go"), []byte("package "+id+"\n"), 0o644); err != nil {
 			t.Fatal(err)

@@ -80,7 +80,7 @@ func TestCheckPRBinary(t *testing.T) {
 	if p, err := CheckPRBinary("gh", fake); err != nil || p == "" {
 		t.Fatalf("found: got %q, %v", p, err)
 	}
-	_, err := CheckPRBinary("tea", "koda-definitely-missing-binary")
+	_, err := CheckPRBinary("tea", "bitrail-definitely-missing-binary")
 	if err == nil || !strings.Contains(err.Error(), "delivery.tea_binary") {
 		t.Fatalf("expected actionable error, got %v", err)
 	}

@@ -6,10 +6,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 func TestFSMExecutionBudgetMaxPromptBytesBlocksBeforeCall(t *testing.T) {

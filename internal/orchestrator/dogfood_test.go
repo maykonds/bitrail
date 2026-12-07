@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/preflight"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/preflight"
+	"bitrail/internal/store"
 )
 
 func createGoServiceRepo(t *testing.T, parent string) string {
@@ -25,7 +25,7 @@ func createGoServiceRepo(t *testing.T, parent string) string {
 	mustGit(t, repo, "init", "-b", "main")
 	mustGit(t, repo, "config", "core.autocrlf", "false")
 	mustGit(t, repo, "config", "user.email", "koda@test.local")
-	mustGit(t, repo, "config", "user.name", "KODA Test")
+	mustGit(t, repo, "config", "user.name", "BitRail Test")
 
 	writeFile := func(rel, content string) {
 		p := filepath.Join(repo, filepath.FromSlash(rel))
@@ -56,7 +56,7 @@ func createTypeScriptWebRepo(t *testing.T, parent string) string {
 	mustGit(t, repo, "init", "-b", "main")
 	mustGit(t, repo, "config", "core.autocrlf", "false")
 	mustGit(t, repo, "config", "user.email", "koda@test.local")
-	mustGit(t, repo, "config", "user.name", "KODA Test")
+	mustGit(t, repo, "config", "user.name", "BitRail Test")
 
 	if err := os.WriteFile(filepath.Join(repo, "package.json"), []byte("{\"name\":\"web-ts\",\"version\":\"0.1.0\",\"scripts\":{\"test\":\"echo ok\"}}\n"), 0o644); err != nil {
 		t.Fatalf("write package.json: %v", err)
@@ -70,10 +70,10 @@ func createTypeScriptWebRepo(t *testing.T, parent string) string {
 	return repo
 }
 
-// TestM5InitRepoTwoDistinctStacks validates `koda init-repo` across two distinct stacks (Go + TypeScript),
+// TestM5InitRepoTwoDistinctStacks validates `bitrail init-repo` across two distinct stacks (Go + TypeScript),
 // verifying living-memory generation, Budget Guard compliance, and <500ms deterministic pre-flight loading.
 func TestM5InitRepoTwoDistinctStacks(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, true); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}
@@ -125,11 +125,11 @@ func TestM5InitRepoTwoDistinctStacks(t *testing.T) {
 			SchemaVersion: 1,
 			Project:       proj,
 			Files: map[string]string{
-				"AGENTS.md":            fmt.Sprintf("# %s Agents\nRead `.koda/` before editing.\n", proj),
-				".koda/context.md":     ctxDoc,
-				".koda/rules.md":       "# Rules\n- Keep changes minimal and tested.\n",
-				".koda/decisions.md":   "# Decisions\n## ADR-001: Baseline\n- Status: Accepted\n",
-				".koda/specs/INDEX.md": "# Specs Index\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n",
+				"AGENTS.md":            fmt.Sprintf("# %s Agents\nRead `.bitrail/` before editing.\n", proj),
+				".bitrail/context.md":     ctxDoc,
+				".bitrail/rules.md":       "# Rules\n- Keep changes minimal and tested.\n",
+				".bitrail/decisions.md":   "# Decisions\n## ADR-001: Baseline\n- Status: Accepted\n",
+				".bitrail/specs/INDEX.md": "# Specs Index\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n",
 			},
 		}), nil
 	}
@@ -173,14 +173,14 @@ func TestM5InitRepoTwoDistinctStacks(t *testing.T) {
 		t.Fatalf("preflight.Run: %v", err)
 	}
 	if !strings.Contains(pfRes.ContextMarkdown, "API-GO Context") || !strings.Contains(pfRes.ContextMarkdown, "WEB-TS Context") {
-		t.Fatalf("expected preflight context to include both repos' .koda/context.md")
+		t.Fatalf("expected preflight context to include both repos' .bitrail/context.md")
 	}
 }
 
 // TestM5Demand1SingleRepoBugfix exercises a real single-repo Go bugfix demand with real `go test ./...`
 // executed by ShellCheckRunner in Gate 1, Blind Critic review, As-Built consolidation, and split commits.
 func TestM5Demand1SingleRepoBugfix(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, true); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}
@@ -275,7 +275,7 @@ func TestM5Demand1SingleRepoBugfix(t *testing.T) {
 				AsBuiltSpecs: []contracts.AsBuiltSpec{
 					{
 						Project:           "api-go",
-						Filename:          fmt.Sprintf(".koda/specs/%s.md", id),
+						Filename:          fmt.Sprintf(".bitrail/specs/%s.md", id),
 						IndexEntry:        fmt.Sprintf("| 2026-11-28 | `%s` | Fix Sum bug | `calc.go` | [spec](%s.md) |", id, id),
 						VerifiedContracts: []string{"Sum(2, 3) == 5 verified by go test ./..."},
 					},
@@ -325,11 +325,11 @@ func TestM5Demand1SingleRepoBugfix(t *testing.T) {
 		t.Fatalf("unexpected delivery report: %+v", res.Delivery)
 	}
 	repoDel := res.Delivery.Repositories[0]
-	if repoDel.Branch != "fix/koda-fix-sum-bug" {
-		t.Fatalf("expected branch fix/koda-fix-sum-bug, got %q", repoDel.Branch)
+	if repoDel.Branch != "fix/bitrail-fix-sum-bug" {
+		t.Fatalf("expected branch fix/bitrail-fix-sum-bug, got %q", repoDel.Branch)
 	}
 	if len(repoDel.Commits) != 2 {
-		t.Fatalf("expected 2 split commits (code + docs(koda)), got %+v", repoDel.Commits)
+		t.Fatalf("expected 2 split commits (code + docs(bitrail)), got %+v", repoDel.Commits)
 	}
 	if !repoDel.WorktreeCleaned {
 		t.Fatalf("expected worktree to be cleaned up on success")
@@ -339,7 +339,7 @@ func TestM5Demand1SingleRepoBugfix(t *testing.T) {
 // TestM5Demand3RefactorScopeGuard exercises a refactor demand where Pass 1 touches an out-of-scope file,
 // Gate 1 Diff Scope Guard blocks it, and bounded FIX_PASS (1/1) reverts the out-of-scope edit and succeeds.
 func TestM5Demand3RefactorScopeGuard(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, true); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}
@@ -429,7 +429,7 @@ func TestM5Demand3RefactorScopeGuard(t *testing.T) {
 				AsBuiltSpecs: []contracts.AsBuiltSpec{
 					{
 						Project:           "api-go",
-						Filename:          fmt.Sprintf(".koda/specs/%s.md", id),
+						Filename:          fmt.Sprintf(".bitrail/specs/%s.md", id),
 						IndexEntry:        fmt.Sprintf("| 2026-11-28 | `%s` | Refactor Sum | `calc.go` | [spec](%s.md) |", id, id),
 						VerifiedContracts: []string{"Scope Guard enforced; unrelated.go untouched"},
 					},

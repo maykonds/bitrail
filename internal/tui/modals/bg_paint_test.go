@@ -8,7 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 
-	"koda/internal/tui/panes"
+	"bitrail/internal/tui/panes"
 )
 
 // visibleWithoutBG counts lines where a printable cell has no background set.

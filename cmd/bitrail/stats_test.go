@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"koda/internal/store"
+	"bitrail/internal/store"
 )
 
 func TestPrintRunStatsSeparatesProvidersAndFreshVsCache(t *testing.T) {

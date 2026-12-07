@@ -3,7 +3,7 @@ package tui
 import (
 	"testing"
 
-	"koda/internal/tui/modals"
+	"bitrail/internal/tui/modals"
 )
 
 // The Command Palette and the global shortcuts share one table: every palette entry must

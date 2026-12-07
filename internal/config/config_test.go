@@ -9,7 +9,7 @@ import (
 )
 
 func TestInitHomeAndLoadDefaults(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 
 	res, err := InitHome(home, false)
 	if err != nil {
@@ -62,7 +62,7 @@ func TestInitHomeAndLoadDefaults(t *testing.T) {
 }
 
 func TestConfigValidationInvariants(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := InitHome(home, false); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestProjectsValidationAndSave(t *testing.T) {
 	valid := &ProjectsFile{
 		SchemaVersion: 1,
 		Projects: map[string]ProjectConfig{
-			"koda-core": {Path: "/tmp/koda", Stack: "go"},
+			"bitrail-core": {Path: "/tmp/koda", Stack: "go"},
 		},
 	}
 	if err := SaveProjects(path, valid); err != nil {
@@ -141,13 +141,13 @@ func TestProjectsValidationAndSave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadProjects: %v", err)
 	}
-	if loaded.Projects["koda-core"].Stack != "go" {
-		t.Fatalf("unexpected loaded project: %+v", loaded.Projects["koda-core"])
+	if loaded.Projects["bitrail-core"].Stack != "go" {
+		t.Fatalf("unexpected loaded project: %+v", loaded.Projects["bitrail-core"])
 	}
 }
 
 func TestCheckTimeoutDefaultsAndValidation(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := InitHome(home, false); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestDiffBudgetDefaults(t *testing.T) {
 		t.Fatalf("explicit empty list disables exclusion, got %v", got)
 	}
 
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := InitHome(home, false); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestGate1ParallelismDefaultsAndCap(t *testing.T) {
 			t.Fatalf("parallelism(%d, %d projects) = %d, want %d", tc.cfg, tc.projects, got, tc.want)
 		}
 	}
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := InitHome(home, false); err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestEffectivePRProviderAndPRBinary(t *testing.T) {
 }
 
 func TestPRProviderGlobalValidationAndClone(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := InitHome(home, false); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}
@@ -317,7 +317,7 @@ func TestPRProviderGlobalValidationAndClone(t *testing.T) {
 }
 
 func TestUpgradeHomeRefreshesOnlyBuiltinSkills(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := InitHome(home, false); err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func TestUpgradeHomeRefreshesOnlyBuiltinSkills(t *testing.T) {
 }
 
 func TestProjectMaturityAndLegacyGuardrails(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := InitHome(home, false); err != nil {
 		t.Fatal(err)
 	}
@@ -405,5 +405,51 @@ func TestProjectMaturityAndLegacyGuardrails(t *testing.T) {
 	pfBad := &ProjectsFile{SchemaVersion: 1, Projects: map[string]ProjectConfig{"x": {Path: "/r", Maturity: "vintage"}}}
 	if err := pfBad.Validate(); err == nil {
 		t.Fatal("expected invalid maturity to fail validation")
+	}
+}
+
+func TestEffectiveConsolidateModeDefaultsAndValidation(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"", "auto"},
+		{"   ", "auto"},
+		{"auto", "auto"},
+		{" AUTO ", "auto"},
+		{"always_llm", "always_llm"},
+		{"ALWAYS_LLM", "always_llm"},
+		{"deterministic", "deterministic"},
+		{" deterministic ", "deterministic"},
+	}
+	for _, tc := range cases {
+		g := GuardrailsConfig{ConsolidateMode: tc.raw}
+		if got := g.EffectiveConsolidateMode(); got != tc.want {
+			t.Fatalf("EffectiveConsolidateMode(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	home := filepath.Join(t.TempDir(), ".bitrail")
+	if _, err := InitHome(home, false); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(filepath.Join(home, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Guardrails.EffectiveConsolidateMode(); got != "auto" {
+		t.Fatalf("default template consolidate_mode = %q, want auto", got)
+	}
+	for _, valid := range []string{"", "auto", "always_llm", "deterministic"} {
+		c := cfg.Clone()
+		c.Guardrails.ConsolidateMode = valid
+		if err := c.Validate(); err != nil {
+			t.Fatalf("consolidate_mode %q should be valid: %v", valid, err)
+		}
+	}
+	bad := cfg.Clone()
+	bad.Guardrails.ConsolidateMode = "manual"
+	if err := bad.Validate(); err == nil {
+		t.Fatal("expected invalid consolidate_mode to fail validation")
 	}
 }

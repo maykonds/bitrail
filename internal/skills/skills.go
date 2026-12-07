@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"koda/templates"
+	"bitrail/templates"
 )
 
 // ComposeOptions controls which layers are assembled by the 4-layer skill composer.
@@ -91,7 +91,7 @@ type Composer struct {
 	skillsDir string
 }
 
-// New creates a Composer rooted at skillsDir (typically ~/.koda/skills).
+// New creates a Composer rooted at skillsDir (typically ~/.bitrail/skills).
 func New(skillsDir string) *Composer {
 	return &Composer{skillsDir: skillsDir}
 }
@@ -112,7 +112,7 @@ func (c *Composer) Compose(opts ComposeOptions) (ComposedSkills, error) {
 		fullPath := filepath.Join(c.skillsDir, filepath.FromSlash(cleanRel))
 		data, err := os.ReadFile(fullPath)
 		if os.IsNotExist(err) {
-			// Homes initialized by an older koda lack newer built-in skills: use the embedded copy.
+			// Homes initialized by an older bitrail lack newer built-in skills: use the embedded copy.
 			if embedded, ok := EmbeddedBuiltin(cleanRel); ok {
 				data, err = embedded, nil
 			}
@@ -234,12 +234,12 @@ func (c *Composer) ComposeExplicit(relPaths ...string) (ComposedSkills, error) {
 	return result, nil
 }
 
-// BuiltinDirs are the skill folders koda owns (shipped as embedded templates and refreshed by
-// `koda init --upgrade`); global/, stacks/ and projects/ belong to the operator.
+// BuiltinDirs are the skill folders bitrail owns (shipped as embedded templates and refreshed by
+// `bitrail init --upgrade`); global/, stacks/ and projects/ belong to the operator.
 var BuiltinDirs = []string{"phases/", "intent/"}
 
 // IsBuiltin reports whether relPath (slash-separated, relative to the skills dir) is a
-// koda-owned skill.
+// bitrail-owned skill.
 func IsBuiltin(relPath string) bool {
 	for _, d := range BuiltinDirs {
 		if strings.HasPrefix(relPath, d) {
@@ -249,7 +249,7 @@ func IsBuiltin(relPath string) bool {
 	return false
 }
 
-// EmbeddedBuiltin returns the embedded template of a koda-owned skill (phases/, intent/).
+// EmbeddedBuiltin returns the embedded template of a bitrail-owned skill (phases/, intent/).
 func EmbeddedBuiltin(relPath string) ([]byte, bool) {
 	if !IsBuiltin(relPath) {
 		return nil, false

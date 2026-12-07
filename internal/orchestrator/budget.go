@@ -3,7 +3,7 @@ package orchestrator
 import (
 	"fmt"
 
-	"koda/internal/store"
+	"bitrail/internal/store"
 )
 
 // checkPreInvocationBudget enforces configured execution_budgets BEFORE spawning an agent CLI.

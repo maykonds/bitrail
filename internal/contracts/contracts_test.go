@@ -6,7 +6,7 @@ import (
 )
 
 func TestExtractJSONMarkersAndFallback(t *testing.T) {
-	marked := "Resumo técnico\n<<<KODA_JSON_START>>>\n{\"schema_version\":1,\"ok\":true}\n<<<KODA_JSON_END>>>\nFim"
+	marked := "Resumo técnico\n<<<BITRAIL_JSON_START>>>\n{\"schema_version\":1,\"ok\":true}\n<<<BITRAIL_JSON_END>>>\nFim"
 	got, err := ExtractJSON(marked)
 	if err != nil {
 		t.Fatalf("ExtractJSON markers: %v", err)
@@ -24,7 +24,7 @@ func TestExtractJSONMarkersAndFallback(t *testing.T) {
 		t.Fatalf("expected last fenced JSON block, got %s", string(got))
 	}
 
-	fencedInsideMarkers := "Resumo\n<<<KODA_JSON_START>>>\n```json\n{\"schema_version\":1,\"wrapped\":true}\n```\n<<<KODA_JSON_END>>>"
+	fencedInsideMarkers := "Resumo\n<<<BITRAIL_JSON_START>>>\n```json\n{\"schema_version\":1,\"wrapped\":true}\n```\n<<<BITRAIL_JSON_END>>>"
 	got, err = ExtractJSON(fencedInsideMarkers)
 	if err != nil {
 		t.Fatalf("ExtractJSON fenced inside markers: %v", err)
@@ -33,7 +33,7 @@ func TestExtractJSONMarkersAndFallback(t *testing.T) {
 		t.Fatalf("unexpected extracted fenced marker payload: %s", string(got))
 	}
 
-	badMarked := "<<<KODA_JSON_START>>>\n{broken json\n<<<KODA_JSON_END>>>"
+	badMarked := "<<<BITRAIL_JSON_START>>>\n{broken json\n<<<BITRAIL_JSON_END>>>"
 	if _, err := ExtractJSON(badMarked); err == nil {
 		t.Fatal("expected error for invalid JSON inside markers")
 	}
@@ -41,7 +41,7 @@ func TestExtractJSONMarkersAndFallback(t *testing.T) {
 
 func TestQuestionsReportInvariants(t *testing.T) {
 	// Valid ready_for_spec with 0 questions.
-	readyRaw := `<<<KODA_JSON_START>>>
+	readyRaw := `<<<BITRAIL_JSON_START>>>
 {
   "schema_version": 1,
   "run_id": "2026-11-28_01-test",
@@ -52,7 +52,7 @@ func TestQuestionsReportInvariants(t *testing.T) {
   "assumptions": [],
   "questions": []
 }
-<<<KODA_JSON_END>>>`
+<<<BITRAIL_JSON_END>>>`
 	q, err := ParseJSON(readyRaw, (*QuestionsReport).Validate)
 	if err != nil {
 		t.Fatalf("valid ready_for_spec failed: %v", err)
@@ -91,7 +91,7 @@ func TestQuestionsReportInvariants(t *testing.T) {
 
 func TestQuestionsReportV2AssumptionsImpactMapAndLowConfidenceForce(t *testing.T) {
 	// 1. Backward-compatible v1 string assumptions unmarshal as high confidence.
-	v1Raw := `<<<KODA_JSON_START>>>
+	v1Raw := `<<<BITRAIL_JSON_START>>>
 {
   "schema_version": 1,
   "run_id": "2026-12-03_01-v1",
@@ -100,7 +100,7 @@ func TestQuestionsReportV2AssumptionsImpactMapAndLowConfidenceForce(t *testing.T
   "assumptions": ["Legacy cron is disabled"],
   "questions": []
 }
-<<<KODA_JSON_END>>>`
+<<<BITRAIL_JSON_END>>>`
 	q1, err := ParseJSON(v1Raw, (*QuestionsReport).Validate)
 	if err != nil {
 		t.Fatalf("ParseJSON v1 assumptions: %v", err)
@@ -110,7 +110,7 @@ func TestQuestionsReportV2AssumptionsImpactMapAndLowConfidenceForce(t *testing.T
 	}
 
 	// 2. Contract B v2: low-confidence assumption without corresponding question forces needs_clarification.
-	v2LowRaw := `<<<KODA_JSON_START>>>
+	v2LowRaw := `<<<BITRAIL_JSON_START>>>
 {
   "schema_version": 2,
   "run_id": "2026-12-03_02-v2",
@@ -130,7 +130,7 @@ func TestQuestionsReportV2AssumptionsImpactMapAndLowConfidenceForce(t *testing.T
   ],
   "questions": []
 }
-<<<KODA_JSON_END>>>`
+<<<BITRAIL_JSON_END>>>`
 	q2, err := ParseJSON(v2LowRaw, (*QuestionsReport).Validate)
 	if err != nil {
 		t.Fatalf("ParseJSON v2 low assumption: %v", err)
@@ -161,7 +161,7 @@ func TestQuestionsReportV2AssumptionsImpactMapAndLowConfidenceForce(t *testing.T
 }
 
 func TestSpecCharacterizationAndVerifiableDoneWhenJSON(t *testing.T) {
-	raw := `<<<KODA_JSON_START>>>
+	raw := `<<<BITRAIL_JSON_START>>>
 {
   "schema_version": 2,
   "run_id": "2026-12-03_03-spec",
@@ -190,7 +190,7 @@ func TestSpecCharacterizationAndVerifiableDoneWhenJSON(t *testing.T) {
     "Cron log format preserved"
   ]
 }
-<<<KODA_JSON_END>>>`
+<<<BITRAIL_JSON_END>>>`
 	sp, err := ParseJSON(raw, (*Spec).Validate)
 	if err != nil {
 		t.Fatalf("ParseJSON Spec v2: %v", err)
@@ -212,7 +212,7 @@ func TestSpecCharacterizationAndVerifiableDoneWhenJSON(t *testing.T) {
 
 func TestReviewReportForcesRejectOnBlockerOrMajor(t *testing.T) {
 	// Even if LLM returns verdict="approve", Go MUST force verdict="reject" on blocker/major.
-	raw := `<<<KODA_JSON_START>>>
+	raw := `<<<BITRAIL_JSON_START>>>
 {
   "schema_version": 1,
   "pass": 1,
@@ -234,7 +234,7 @@ func TestReviewReportForcesRejectOnBlockerOrMajor(t *testing.T) {
     }
   ]
 }
-<<<KODA_JSON_END>>>`
+<<<BITRAIL_JSON_END>>>`
 
 	rev, err := ParseJSON(raw, (*ReviewReport).Validate)
 	if err != nil {
@@ -295,12 +295,52 @@ func TestSpecValidateAndRenderMarkdown(t *testing.T) {
 	}
 }
 
+func TestSpecValidateDoneWhenBySchemaVersion(t *testing.T) {
+	baseSpec := func(schemaVersion int, doneWhen []DoneWhenItem) *Spec {
+		return &Spec{
+			SchemaVersion:  schemaVersion,
+			RunID:          "2026-12-07_01-donewhen",
+			Title:          "DoneWhen validation",
+			CommitType:     "feat",
+			BranchSlug:     "donewhen-validation",
+			Objective:      "Ensure schema_version 2 requires done_when.",
+			ExecutionOrder: []string{"api"},
+			ChangePlan: []ProjectChangePlan{
+				{
+					Project: "api",
+					Files: []FileChange{
+						{Path: "internal/handler.go", Action: "modify", Intent: "update handler"},
+					},
+				},
+			},
+			DoneWhen: doneWhen,
+		}
+	}
+
+	// v1 empty done_when still passes (backward-compatible).
+	if err := baseSpec(1, nil).Validate(); err != nil {
+		t.Fatalf("expected v1 spec with empty done_when to pass, got: %v", err)
+	}
+
+	// v2 empty done_when fails with clear error.
+	if err := baseSpec(2, nil).Validate(); err == nil {
+		t.Fatal("expected v2 spec with empty done_when to fail")
+	} else if !strings.Contains(err.Error(), "done_when") {
+		t.Fatalf("expected error to mention done_when, got: %v", err)
+	}
+
+	// v2 with at least 1 done_when passes.
+	if err := baseSpec(2, []DoneWhenItem{{Criterion: "All tests pass"}}).Validate(); err != nil {
+		t.Fatalf("expected v2 spec with done_when to pass, got: %v", err)
+	}
+}
+
 func TestConsolidationAndDeliveryValidation(t *testing.T) {
 	cons := &ConsolidationReport{
 		SchemaVersion: 1,
 		RunID:         "2026-11-28_01-test",
 		MemoryUpdates: []MemoryUpdate{
-			{Project: "api", File: ".koda/rules.md", Action: "noop", Reason: "trivial change"},
+			{Project: "api", File: ".bitrail/rules.md", Action: "noop", Reason: "trivial change"},
 		},
 	}
 	if err := cons.Validate(); err != nil {

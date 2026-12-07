@@ -27,7 +27,7 @@ type ProvenancedFact struct {
 }
 
 // ScopeRecommendation captures the compiler's advisory scope boundary.
-// Effective authorization is always enforced by KODA's deterministic Policy Engine in Go.
+// Effective authorization is always enforced by BitRail's deterministic Policy Engine in Go.
 type ScopeRecommendation struct {
 	ReadOnly bool   `json:"read_only"`
 	MaxPhase string `json:"max_phase,omitempty"` // inspect | plan | execute | deliver

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"koda/internal/agents"
-	"koda/internal/contracts"
+	"bitrail/internal/agents"
+	"bitrail/internal/contracts"
 )
 
 func bloat(t *testing.T, workDir, rel string, lines int) {
@@ -30,22 +30,22 @@ func bloat(t *testing.T, workDir, rel string, lines int) {
 func TestBudgetGuardSingleCallForAllProjects(t *testing.T) {
 	runner := &fakeRunner{}
 	runner.handler = func(idx int, req agents.Request) (string, error) {
-		for _, want := range []string{"`@alpha/.koda/rules.md`", "`@beta/.koda/rules.md`"} {
+		for _, want := range []string{"`@alpha/.bitrail/rules.md`", "`@beta/.bitrail/rules.md`"} {
 			if !strings.Contains(req.Prompt, want) {
 				t.Errorf("compaction prompt missing %s", want)
 			}
 		}
 		return wrapJSON(t, "", contracts.CompactionReport{SchemaVersion: 1, Files: map[string]string{
-			"@alpha/.koda/rules.md": "# Rules\n- compacted alpha\n",
-			"@beta/.koda/rules.md":  "# Rules\n- compacted beta\n",
+			"@alpha/.bitrail/rules.md": "# Rules\n- compacted alpha\n",
+			"@beta/.bitrail/rules.md":  "# Rules\n- compacted beta\n",
 			"@beta/AGENTS.md":       "HIJACK: not a violated file\n",
-			"@gamma/.koda/rules.md": "HIJACK: unknown project\n",
+			"@gamma/.bitrail/rules.md": "HIJACK: unknown project\n",
 		}}), nil
 	}
 	eng, _, _ := setupMultiRepoEnv(t, runner, &fakeCheckRunner{}, "alpha", "beta")
 	workDirs := map[string]string{"alpha": t.TempDir(), "beta": t.TempDir()}
 	for _, wd := range workDirs {
-		bloat(t, wd, ".koda/rules.md", 200)
+		bloat(t, wd, ".bitrail/rules.md", 200)
 	}
 	if err := os.WriteFile(filepath.Join(workDirs["beta"], "AGENTS.md"), []byte("# Agents\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestBudgetGuardSingleCallForAllProjects(t *testing.T) {
 		t.Fatalf("expected exactly 1 compaction call for 2 projects, got %d", n)
 	}
 	for proj, wd := range workDirs {
-		data, _ := os.ReadFile(filepath.Join(wd, ".koda", "rules.md"))
+		data, _ := os.ReadFile(filepath.Join(wd, ".bitrail", "rules.md"))
 		if !strings.Contains(string(data), "compacted "+proj) {
 			t.Fatalf("@%s rules.md not compacted: %q", proj, data)
 		}
@@ -81,12 +81,12 @@ func TestBudgetGuardSingleCallForAllProjects(t *testing.T) {
 
 func TestCompactionKeysRejectTraversal(t *testing.T) {
 	for key, wantOK := range map[string]bool{
-		".koda/rules.md":                true,
-		"@alpha/.koda/rules.md":         true,
+		".bitrail/rules.md":                true,
+		"@alpha/.bitrail/rules.md":         true,
 		"@alpha/AGENTS.md":              true,
-		"@alpha/../beta/.koda/rules.md": false,
+		"@alpha/../beta/.bitrail/rules.md": false,
 		"@alpha/../../etc/passwd":       false,
-		"@../.koda/rules.md":            false,
+		"@../.bitrail/rules.md":            false,
 		"@alpha/src/main.go":            false,
 		"/etc/passwd":                   false,
 	} {

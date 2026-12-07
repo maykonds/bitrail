@@ -10,19 +10,23 @@ import (
 	"strings"
 	"text/template"
 
-	"koda/internal/contracts"
-	"koda/templates"
+	"bitrail/internal/contracts"
+	"bitrail/templates"
 )
 
 var branchSlugSanitizer = regexp.MustCompile(`[^a-z0-9-]+`)
 
-// PRTemplateData populates templates/repo-koda/PR_TEMPLATE.md deterministically (0 tokens).
+// PRTemplateData populates templates/repo-bitrail/PR_TEMPLATE.md deterministically (0 tokens).
 type PRTemplateData struct {
 	RunID        string
 	Project      string
 	Objective    string
 	Files        []contracts.FileChange
 	Deviations   []string
+	DoneWhen     []string
+	QAScenarios  []string
+	EdgeCases    []string
+	Risks        []string
 	Gate1Summary string
 	Gate2Summary string
 	RelatedPRs   []RelatedPR
@@ -87,11 +91,11 @@ func BranchName(commitType, prefix, slug string) string {
 }
 
 // RenderPRBody renders PR_TEMPLATE.md using Go text/template (0 tokens).
-// If templateContent is empty, the embedded default templates/repo-koda/PR_TEMPLATE.md is used.
+// If templateContent is empty, the embedded default templates/repo-bitrail/PR_TEMPLATE.md is used.
 func RenderPRBody(templateContent string, data PRTemplateData) (string, error) {
 	src := templateContent
 	if strings.TrimSpace(src) == "" {
-		raw, err := templates.FS.ReadFile("repo-koda/PR_TEMPLATE.md")
+		raw, err := templates.FS.ReadFile("repo-bitrail/PR_TEMPLATE.md")
 		if err != nil {
 			return "", fmt.Errorf("read embedded PR_TEMPLATE.md: %w", err)
 		}
@@ -110,7 +114,7 @@ func RenderPRBody(templateContent string, data PRTemplateData) (string, error) {
 	return strings.TrimSpace(buf.String()) + "\n", nil
 }
 
-// Deliver executes deterministic Git branch creation, atomic commits (code + optional docs(koda)),
+// Deliver executes deterministic Git branch creation, atomic commits (code + optional docs(bitrail)),
 // optional git push, optional `gh pr create`, and optional worktree cleanup.
 func Deliver(ctx context.Context, req DeliverRequest) (contracts.RepoDelivery, error) {
 	result := contracts.RepoDelivery{
@@ -192,11 +196,11 @@ func Deliver(ctx context.Context, req DeliverRequest) (contracts.RepoDelivery, e
 
 	codeMsg := strings.TrimSpace(req.CodeCommitMessage)
 	if codeMsg == "" {
-		codeMsg = fmt.Sprintf("chore(%s): apply koda spec", req.Project)
+		codeMsg = fmt.Sprintf("chore(%s): apply bitrail spec", req.Project)
 	}
 	memMsg := strings.TrimSpace(req.MemoryCommitMessage)
 	if memMsg == "" {
-		memMsg = "docs(koda): update architectural memory and as-built spec"
+		memMsg = "docs(bitrail): update architectural memory and as-built spec"
 	}
 
 	if req.SplitMemoryCommit {
@@ -289,7 +293,7 @@ func createPullRequestGH(ctx context.Context, workDir string, req DeliverRequest
 		ghBin = "gh"
 	}
 
-	tmpFile, err := os.CreateTemp("", "koda-pr-body-*.md")
+	tmpFile, err := os.CreateTemp("", "bitrail-pr-body-*.md")
 	if err != nil {
 		return "", fmt.Errorf("create temp PR body file: %w", err)
 	}

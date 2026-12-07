@@ -7,11 +7,11 @@ import (
 	"strings"
 )
 
-// AreasDir holds per-area living memory (M24): .koda/areas/<area>.md with `paths:` globs in
+// AreasDir holds per-area living memory (M24): .bitrail/areas/<area>.md with `paths:` globs in
 // a YAML frontmatter. Areas load only when their globs match the files of a demand.
-const AreasDir = ".koda/areas"
+const AreasDir = ".bitrail/areas"
 
-var areaFileRe = regexp.MustCompile(`^\.koda/areas/[a-z0-9][a-z0-9-]{0,62}\.md$`)
+var areaFileRe = regexp.MustCompile(`^\.bitrail/areas/[a-z0-9][a-z0-9-]{0,62}\.md$`)
 
 // IsAreaFile reports whether rel is a valid area memory file path.
 func IsAreaFile(rel string) bool {
@@ -32,7 +32,7 @@ func AreaName(rel string) string {
 // LandmineHeading is the section of an area file that collects known traps.
 const LandmineHeading = "## Armadilhas"
 
-// AreaMapReport is the JSON contract of `koda map` (one read-only call per area).
+// AreaMapReport is the JSON contract of `bitrail map` (one read-only call per area).
 type AreaMapReport struct {
 	SchemaVersion int      `json:"schema_version"`
 	Project       string   `json:"project"`

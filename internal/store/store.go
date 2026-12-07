@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// RunState represents the deterministic FSM state of a KODA run.
+// RunState represents the deterministic FSM state of a BitRail run.
 type RunState string
 
 const (
@@ -37,7 +37,7 @@ const (
 	StateError                    RunState = "ERROR"
 )
 
-// RunMeta is persisted at ~/.koda/runs/<run_id>/meta.json.
+// RunMeta is persisted at ~/.bitrail/runs/<run_id>/meta.json.
 type RunMeta struct {
 	SchemaVersion     int       `json:"schema_version"`
 	RunID             string    `json:"run_id"`
@@ -46,6 +46,8 @@ type RunMeta struct {
 	Agent             string    `json:"agent,omitempty"`
 	Profile           string    `json:"profile,omitempty"`
 	IntentMode        string    `json:"intent_mode,omitempty"`
+	PlanOnly          bool      `json:"plan_only,omitempty"`
+	AllowLegacyFast   bool      `json:"allow_legacy_fast,omitempty"`
 	OrchestratorModel string    `json:"orchestrator_model,omitempty"`
 	ExecutorModel     string    `json:"executor_model,omitempty"`
 	Projects          []string  `json:"projects"`
@@ -152,7 +154,7 @@ func (m *RunMeta) TotalUsage() PhaseUsage {
 	return total
 }
 
-// Store manages runs and atomic artifact persistence under ~/.koda.
+// Store manages runs and atomic artifact persistence under ~/.bitrail.
 type Store struct {
 	baseDir string
 	now     func() time.Time
@@ -161,7 +163,7 @@ type Store struct {
 	createMu sync.Mutex
 }
 
-// New creates a Store rooted at baseDir (typically ~/.koda).
+// New creates a Store rooted at baseDir (typically ~/.bitrail).
 func New(baseDir string) *Store {
 	return &Store{
 		baseDir: baseDir,
@@ -191,7 +193,7 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return fmt.Errorf("create parent dir %s: %w", dir, err)
 	}
 
-	tmp, err := os.CreateTemp(dir, ".koda-tmp-*")
+	tmp, err := os.CreateTemp(dir, ".bitrail-tmp-*")
 	if err != nil {
 		return fmt.Errorf("create temp file in %s: %w", dir, err)
 	}

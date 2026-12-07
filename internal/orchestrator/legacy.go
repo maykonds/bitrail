@@ -9,10 +9,10 @@ import (
 	"regexp"
 	"strings"
 
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/gitops"
-	"koda/internal/preflight"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/gitops"
+	"bitrail/internal/preflight"
 )
 
 // Round 1 discovery archive filenames when a 2nd round executes (M25).
@@ -182,7 +182,15 @@ func (s *RunSession) uncoveredLegacyFilesForSpec(spec *contracts.Spec, rs *runSt
 	out := make(map[string][]string)
 	for _, cp := range spec.ChangePlan {
 		projCfg, ok := s.engine.deps.ProjectsFile.Projects[cp.Project]
-		if !ok || !projCfg.IsLegacy() {
+		if !ok {
+			continue
+		}
+		if repoDir := rs.projectPaths[cp.Project]; repoDir != "" {
+			if manifest, err := config.LoadRepoManifest(repoDir); err == nil && manifest != nil {
+				projCfg = config.MergeProjectWithManifest(projCfg, manifest)
+			}
+		}
+		if !projCfg.IsLegacy() || projCfg.EffectiveCharacterizationPolicy() != config.CharacterizationRequired {
 			continue
 		}
 		covMap := covByProj[cp.Project]
@@ -343,7 +351,7 @@ func (s *RunSession) runProjectCharacterizations(
 		}
 	}
 
-	tmpRoot, err := os.MkdirTemp("", "koda-char-*")
+	tmpRoot, err := os.MkdirTemp("", "bitrail-char-*")
 	if err != nil {
 		return nil, fmt.Errorf("create characterization temp dir: %w", err)
 	}

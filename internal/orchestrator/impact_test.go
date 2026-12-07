@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/preflight"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/preflight"
+	"bitrail/internal/store"
 )
 
 // coupleRepo commits app.go together with hooks/side_effect.go three times (hidden coupling)
@@ -27,9 +27,9 @@ func coupleRepo(t *testing.T, repo string) {
 		mustGit(t, repo, "commit", "-q", "-m", "fix: hello "+v)
 	}
 	area := preflight.RenderArea([]string{"app.go"}, "# Área: core\n\n## Armadilhas\n- **Gatilho:** Hello() → **Efeito:** hook de auditoria → **Verificar:** go test ./...")
-	_ = os.MkdirAll(filepath.Join(repo, ".koda", "areas"), 0o755)
-	_ = os.WriteFile(filepath.Join(repo, ".koda", "areas", "core.md"), []byte(area), 0o644)
-	_ = os.WriteFile(filepath.Join(repo, ".koda", "areas", "billing.md"), []byte(preflight.RenderArea([]string{"billing/**"}, "# Área: billing\n\n## Armadilhas\n- NÃO DEVE CARREGAR")), 0o644)
+	_ = os.MkdirAll(filepath.Join(repo, ".bitrail", "areas"), 0o755)
+	_ = os.WriteFile(filepath.Join(repo, ".bitrail", "areas", "core.md"), []byte(area), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, ".bitrail", "areas", "billing.md"), []byte(preflight.RenderArea([]string{"billing/**"}, "# Área: billing\n\n## Armadilhas\n- NÃO DEVE CARREGAR")), 0o644)
 	mustGit(t, repo, "add", "-A")
 	mustGit(t, repo, "commit", "-q", "-m", "docs: areas")
 }
@@ -131,7 +131,7 @@ func TestFollowupBugBecomesAreaLandmine(t *testing.T) {
 	if res := drive(t, fu, "commit_only"); res.FinalState != store.StateDone {
 		t.Fatalf("follow-up: %s %v", res.FinalState, res.Err)
 	}
-	area := gitOut(t, repo, "show", del.Repositories[0].Branch+":.koda/areas/core.md")
+	area := gitOut(t, repo, "show", del.Repositories[0].Branch+":.bitrail/areas/core.md")
 	if !strings.Contains(area, "Hello deve retornar v3") || !strings.Contains(area, "literal antigo em app.go") || !strings.HasPrefix(area, "---\npaths:") {
 		t.Fatalf("landmine not recorded in core area:\n%s", area)
 	}
@@ -163,7 +163,7 @@ func TestMapAreaWritesAreaWithOperatorGlobs(t *testing.T) {
 	if !strings.Contains(prompt, "`hooks/side_effect.go`") || !strings.Contains(prompt, "MAPA DE IMPACTO") {
 		t.Fatalf("map prompt lacks area files / impact map")
 	}
-	data, _ := os.ReadFile(filepath.Join(repo, ".koda", "areas", "hello.md"))
+	data, _ := os.ReadFile(filepath.Join(repo, ".bitrail", "areas", "hello.md"))
 	globs, body, perr := preflight.ParseArea(string(data))
 	if perr != nil || strings.Join(globs, ",") != "app.go,hooks/**" || !strings.Contains(body, "## Armadilhas") || res.Skipped {
 		t.Fatalf("area file = %q (%v)", data, perr)
@@ -176,11 +176,11 @@ func TestMapAreaWritesAreaWithOperatorGlobs(t *testing.T) {
 
 func TestAreaMemoryUpdatesAndBudget(t *testing.T) {
 	dir := t.TempDir()
-	upd := contracts.MemoryUpdate{Project: "demo", File: ".koda/areas/pedidos.md", Action: "append_landmine", Content: "- **Gatilho:** a → **Efeito:** b → **Verificar:** c"}
+	upd := contracts.MemoryUpdate{Project: "demo", File: ".bitrail/areas/pedidos.md", Action: "append_landmine", Content: "- **Gatilho:** a → **Efeito:** b → **Verificar:** c"}
 	if err := applyMemoryUpdate(dir, "run1", upd); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".koda", "areas", "pedidos.md")); err == nil {
+	if _, err := os.Stat(filepath.Join(dir, ".bitrail", "areas", "pedidos.md")); err == nil {
 		t.Fatal("area without paths must not be created")
 	}
 	upd.Paths = []string{"app/Pedido*"}
@@ -189,7 +189,7 @@ func TestAreaMemoryUpdatesAndBudget(t *testing.T) {
 	}
 	upd.Content = "- segunda"
 	_ = applyMemoryUpdate(dir, "run2", upd)
-	data, _ := os.ReadFile(filepath.Join(dir, ".koda", "areas", "pedidos.md"))
+	data, _ := os.ReadFile(filepath.Join(dir, ".bitrail", "areas", "pedidos.md"))
 	doc := string(data)
 	if !strings.HasPrefix(doc, "---\npaths:\n  - \"app/Pedido*\"") || strings.Count(doc, "## Armadilhas") != 1 ||
 		strings.Index(doc, "Gatilho:** a") > strings.Index(doc, "- segunda") {
@@ -197,15 +197,15 @@ func TestAreaMemoryUpdatesAndBudget(t *testing.T) {
 	}
 
 	long := strings.Repeat("- x\n", 130)
-	_ = os.WriteFile(filepath.Join(dir, ".koda", "areas", "big.md"), []byte(long), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, ".bitrail", "areas", "big.md"), []byte(long), 0o644)
 	v := CheckMemoryBudgets("demo", dir, config.MemoryBudgetsConfig{})
-	if len(v) != 1 || v[0].File != ".koda/areas/big.md" || v[0].MaxLines != config.DefaultAreaMDMaxLines {
+	if len(v) != 1 || v[0].File != ".bitrail/areas/big.md" || v[0].MaxLines != config.DefaultAreaMDMaxLines {
 		t.Fatalf("violations = %+v", v)
 	}
-	if _, rel, ok := contracts.SplitCompactionKey("@demo/.koda/areas/big.md"); !ok || rel != ".koda/areas/big.md" {
+	if _, rel, ok := contracts.SplitCompactionKey("@demo/.bitrail/areas/big.md"); !ok || rel != ".bitrail/areas/big.md" {
 		t.Fatal("area files must be compactable")
 	}
-	bad := contracts.ConsolidationReport{SchemaVersion: 1, RunID: "r", MemoryUpdates: []contracts.MemoryUpdate{{Project: "p", File: ".koda/areas/x.md", Action: "append_adr"}}}
+	bad := contracts.ConsolidationReport{SchemaVersion: 1, RunID: "r", MemoryUpdates: []contracts.MemoryUpdate{{Project: "p", File: ".bitrail/areas/x.md", Action: "append_adr"}}}
 	if bad.Validate() == nil {
 		t.Fatal("append_adr is not valid for area files")
 	}

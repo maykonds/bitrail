@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"koda/internal/contracts"
+	"bitrail/internal/contracts"
 )
 
 // ChangedFile represents a single modified, added, deleted, renamed, or untracked path in git.
@@ -108,7 +108,7 @@ func ChangedFiles(ctx context.Context, workDir string) ([]ChangedFile, error) {
 }
 
 // CheckDiffScope validates that every changed file belongs to the approved ChangePlan.
-// When allowKodaMemory is false (Execute / Gate 1), changes to .koda/ or AGENTS.md are rejected
+// When allowKodaMemory is false (Execute / Gate 1), changes to .bitrail/ or AGENTS.md are rejected
 // unless explicitly listed in allowed.
 func CheckDiffScope(project string, changed []ChangedFile, allowed []contracts.FileChange, allowKodaMemory bool) []contracts.ScopeViolation {
 	allowedSet := make(map[string]struct{}, len(allowed))
@@ -137,10 +137,10 @@ func CheckDiffScope(project string, changed []ChangedFile, allowed []contracts.F
 	return violations
 }
 
-// IsMemoryFile reports whether a repository-relative path belongs to KODA's living memory.
+// IsMemoryFile reports whether a repository-relative path belongs to BitRail's living memory.
 func IsMemoryFile(relPath string) bool {
 	norm := normalizeRelPath(relPath)
-	return norm == "AGENTS.md" || norm == ".koda" || strings.HasPrefix(norm, ".koda/")
+	return norm == "AGENTS.md" || norm == ".bitrail" || strings.HasPrefix(norm, ".bitrail/")
 }
 
 func normalizeRelPath(p string) string {
@@ -182,7 +182,7 @@ func UniqueBranchName(ctx context.Context, repoDir, worktreeDir, branch, suffix 
 		}
 	}
 	if suffix = strings.Trim(strings.TrimSpace(suffix), "-"); suffix == "" {
-		suffix = "koda"
+		suffix = "bitrail"
 	}
 	for i := 0; i < 100; i++ {
 		cand := branch

@@ -57,7 +57,7 @@ func (m *ContextManifest) finalize(rendered string) {
 
 // CompactContextForSpec strips bulky raw repository snapshots (Key Files and Lean Tree)
 // from 01-context.md when 02-discovery.md already synthesized the codebase findings,
-// preserving the demand, global/stack/project rules, .koda/ memory, and check commands.
+// preserving the demand, global/stack/project rules, .bitrail/ memory, and check commands.
 func CompactContextForSpec(contextMD string) string {
 	lines := strings.Split(contextMD, "\n")
 	out := make([]string, 0, len(lines))

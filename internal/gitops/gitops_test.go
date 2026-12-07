@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"koda/internal/contracts"
+	"bitrail/internal/contracts"
 )
 
 func makeWritableCleanup(t *testing.T, root string) {
@@ -34,7 +34,7 @@ func initTestRepo(t *testing.T) string {
 	}
 	mustGit(t, dir, "init", "-b", "main")
 	mustGit(t, dir, "config", "user.email", "koda@test.local")
-	mustGit(t, dir, "config", "user.name", "KODA Test")
+	mustGit(t, dir, "config", "user.name", "BitRail Test")
 
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
 		t.Fatalf("write main.go: %v", err)
@@ -71,11 +71,11 @@ func TestWorktreeDiffAndScopeGuard(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wtPath, "new_feature.go"), []byte("package main\n\nfunc feature() {}\n"), 0o644); err != nil {
 		t.Fatalf("write new_feature.go: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Join(wtPath, ".koda"), 0o755); err != nil {
-		t.Fatalf("mkdir .koda: %v", err)
+	if err := os.MkdirAll(filepath.Join(wtPath, ".bitrail"), 0o755); err != nil {
+		t.Fatalf("mkdir .bitrail: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(wtPath, ".koda", "rules.md"), []byte("# Rules\n"), 0o644); err != nil {
-		t.Fatalf("write .koda/rules.md: %v", err)
+	if err := os.WriteFile(filepath.Join(wtPath, ".bitrail", "rules.md"), []byte("# Rules\n"), 0o644); err != nil {
+		t.Fatalf("write .bitrail/rules.md: %v", err)
 	}
 
 	changed, err := ChangedFiles(ctx, wtPath)
@@ -98,10 +98,10 @@ func TestWorktreeDiffAndScopeGuard(t *testing.T) {
 		{Path: "main.go", Action: "modify", Intent: "update main"},
 		{Path: "new_feature.go", Action: "create", Intent: "add feature"},
 	}
-	// Gate 1 forbids .koda/ edits during Execute.
+	// Gate 1 forbids .bitrail/ edits during Execute.
 	violations := CheckDiffScope("demo", changed, allowed, false)
-	if len(violations) != 1 || violations[0].File != ".koda/rules.md" {
-		t.Fatalf("expected 1 violation for .koda/rules.md, got %+v", violations)
+	if len(violations) != 1 || violations[0].File != ".bitrail/rules.md" {
+		t.Fatalf("expected 1 violation for .bitrail/rules.md, got %+v", violations)
 	}
 
 	// When allowKodaMemory is true, no violations.
@@ -119,8 +119,8 @@ func TestWorktreeDiffAndScopeGuard(t *testing.T) {
 }
 
 func TestBranchNameAndRenderPRBody(t *testing.T) {
-	got := BranchName("feat", "koda", "Add Webhook Retry!")
-	if got != "feat/koda-add-webhook-retry" {
+	got := BranchName("feat", "bitrail", "Add Webhook Retry!")
+	if got != "feat/bitrail-add-webhook-retry" {
 		t.Fatalf("unexpected branch name: %q", got)
 	}
 
@@ -152,6 +152,70 @@ func TestBranchNameAndRenderPRBody(t *testing.T) {
 	}
 }
 
+func TestRenderPRBodyQASectionsPopulatedAndEmpty(t *testing.T) {
+	populated, err := RenderPRBody("", PRTemplateData{
+		RunID:        "2026-12-07_01-qa",
+		Project:      "api",
+		Objective:    "Add QA sections to PR body.",
+		Files:        []contracts.FileChange{{Path: "handler.go", Action: "modify", Intent: "validate input"}},
+		DoneWhen:     []string{"Returns 400 on empty payload", "Unit tests pass"},
+		EdgeCases:    []string{"Empty body", "Whitespace-only token"},
+		Risks:        []string{"Legacy client might send empty body"},
+		Gate1Summary: "PASS (2 checks)",
+		Gate2Summary: "APPROVE (0 defects)",
+	})
+	if err != nil {
+		t.Fatalf("RenderPRBody populated: %v", err)
+	}
+	for _, want := range []string{
+		"## Critérios de Aceite (QA / Done When)\n- [x] Returns 400 on empty payload\n- [x] Unit tests pass",
+		"## Edge Cases Cobertos\n- Empty body\n- Whitespace-only token",
+		"## Riscos Conhecidos\n- Legacy client might send empty body",
+	} {
+		if !strings.Contains(populated, want) {
+			t.Fatalf("expected populated PR body to contain %q, got:\n%s", want, populated)
+		}
+	}
+
+	// Verify ordering: QA sections appear after Resumo das Alterações and before Verificação.
+	idxResumo := strings.Index(populated, "## Resumo das Alterações")
+	idxDone := strings.Index(populated, "## Critérios de Aceite (QA / Done When)")
+	idxEdge := strings.Index(populated, "## Edge Cases Cobertos")
+	idxRisks := strings.Index(populated, "## Riscos Conhecidos")
+	idxVerif := strings.Index(populated, "## Verificação (BitRail Dual Gate)")
+	if !(idxResumo < idxDone && idxDone < idxEdge && idxEdge < idxRisks && idxRisks < idxVerif) {
+		t.Fatalf("unexpected section order in PR body:\n%s", populated)
+	}
+	if strings.Contains(populated, "\n\n\n") {
+		t.Fatalf("unexpected triple newline in populated PR body:\n%s", populated)
+	}
+
+	empty, err := RenderPRBody("", PRTemplateData{
+		RunID:        "2026-12-07_02-qa-empty",
+		Project:      "api",
+		Objective:    "Minimal PR body.",
+		Files:        []contracts.FileChange{{Path: "handler.go", Action: "modify", Intent: "validate input"}},
+		Gate1Summary: "PASS (1 check)",
+		Gate2Summary: "APPROVE (0 defects)",
+	})
+	if err != nil {
+		t.Fatalf("RenderPRBody empty: %v", err)
+	}
+	for _, unwanted := range []string{
+		"## Desvios em Relação ao Plano Original",
+		"## Critérios de Aceite (QA / Done When)",
+		"## Edge Cases Cobertos",
+		"## Riscos Conhecidos",
+	} {
+		if strings.Contains(empty, unwanted) {
+			t.Fatalf("expected empty PR body not to contain %q, got:\n%s", unwanted, empty)
+		}
+	}
+	if strings.Contains(empty, "\n\n\n") {
+		t.Fatalf("unexpected triple newline in empty PR body:\n%s", empty)
+	}
+}
+
 func TestDeliverSplitCommitsPushAndFakeGHPR(t *testing.T) {
 	ctx := context.Background()
 	repo := initTestRepo(t)
@@ -161,14 +225,14 @@ func TestDeliverSplitCommitsPushAndFakeGHPR(t *testing.T) {
 		t.Fatalf("CreateWorktree: %v", err)
 	}
 
-	// Code change + .koda/ memory change.
+	// Code change + .bitrail/ memory change.
 	if err := os.WriteFile(filepath.Join(wtPath, "main.go"), []byte("package main\n\nfunc main() { println(\"v2\") }\n"), 0o644); err != nil {
 		t.Fatalf("write main.go: %v", err)
 	}
-	if err := os.MkdirAll(filepath.Join(wtPath, ".koda", "specs"), 0o755); err != nil {
-		t.Fatalf("mkdir .koda/specs: %v", err)
+	if err := os.MkdirAll(filepath.Join(wtPath, ".bitrail", "specs"), 0o755); err != nil {
+		t.Fatalf("mkdir .bitrail/specs: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(wtPath, ".koda", "specs", "2026-11-28_02-demo.md"), []byte("# As-Built\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(wtPath, ".bitrail", "specs", "2026-11-28_02-demo.md"), []byte("# As-Built\n"), 0o644); err != nil {
 		t.Fatalf("write spec: %v", err)
 	}
 
@@ -180,11 +244,11 @@ func TestDeliverSplitCommitsPushAndFakeGHPR(t *testing.T) {
 		WorktreeDir:              wtPath,
 		Project:                  "demo",
 		BaseBranch:               "main",
-		BranchName:               "feat/koda-demo-v2",
+		BranchName:               "feat/bitrail-demo-v2",
 		Strategy:                 "commit_push_pr",
 		SplitMemoryCommit:        true,
 		CodeCommitMessage:        "feat(demo): add v2 greeting",
-		MemoryCommitMessage:      "docs(koda): update as-built spec",
+		MemoryCommitMessage:      "docs(bitrail): update as-built spec",
 		PRProvider:               "gh",
 		PRTitle:                  "feat: add v2 greeting",
 		PRBody:                   "## Objetivo\nAdd v2 greeting\n",
@@ -198,17 +262,17 @@ func TestDeliverSplitCommitsPushAndFakeGHPR(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Deliver: %v", err)
 	}
-	if pushedBranch != "feat/koda-demo-v2" {
-		t.Fatalf("expected pushed branch feat/koda-demo-v2, got %q", pushedBranch)
+	if pushedBranch != "feat/bitrail-demo-v2" {
+		t.Fatalf("expected pushed branch feat/bitrail-demo-v2, got %q", pushedBranch)
 	}
 
-	if del.Branch != "feat/koda-demo-v2" {
+	if del.Branch != "feat/bitrail-demo-v2" {
 		t.Fatalf("unexpected branch: %q", del.Branch)
 	}
 	if len(del.Commits) != 2 {
-		t.Fatalf("expected 2 split commits (code + docs(koda)), got %d: %+v", len(del.Commits), del.Commits)
+		t.Fatalf("expected 2 split commits (code + docs(bitrail)), got %d: %+v", len(del.Commits), del.Commits)
 	}
-	if del.Commits[0].Message != "feat(demo): add v2 greeting" || del.Commits[1].Message != "docs(koda): update as-built spec" {
+	if del.Commits[0].Message != "feat(demo): add v2 greeting" || del.Commits[1].Message != "docs(bitrail): update as-built spec" {
 		t.Fatalf("unexpected commit messages: %+v", del.Commits)
 	}
 	if !del.Pushed {
@@ -284,7 +348,7 @@ func TestDeliverTeaPR(t *testing.T) {
 			WorktreeDir:       wtPath,
 			Project:           "demo",
 			BaseBranch:        "main",
-			BranchName:        "feat/koda-tea",
+			BranchName:        "feat/bitrail-tea",
 			Strategy:          "commit_push_pr",
 			CodeCommitMessage: "feat(demo): tea",
 			PRProvider:        "tea",
@@ -309,7 +373,7 @@ func TestDeliverTeaPR(t *testing.T) {
 		if draft {
 			wantTitle = "WIP: feat: tea"
 		}
-		for _, want := range []string{"pr\ncreate\n", "--head\nfeat/koda-tea\n", "--title\n" + wantTitle + "\n", "--description\nline1\n\"quoted\"\n", "--base\nmain\n"} {
+		for _, want := range []string{"pr\ncreate\n", "--head\nfeat/bitrail-tea\n", "--title\n" + wantTitle + "\n", "--description\nline1\n\"quoted\"\n", "--base\nmain\n"} {
 			if !strings.Contains(argv, want) {
 				t.Fatalf("draft=%v: argv missing %q:\n%s", draft, want, argv)
 			}
@@ -334,11 +398,11 @@ func TestDeliverMissingCLIFailsBeforeCommit(t *testing.T) {
 		WorktreeDir:       wtPath,
 		Project:           "demo",
 		BaseBranch:        "main",
-		BranchName:        "feat/koda-missing",
+		BranchName:        "feat/bitrail-missing",
 		Strategy:          "commit_push_pr",
 		CodeCommitMessage: "feat(demo): x",
 		PRProvider:        "tea",
-		TeaBinary:         "koda-definitely-missing-binary",
+		TeaBinary:         "bitrail-definitely-missing-binary",
 	})
 	if err == nil || !strings.Contains(err.Error(), "delivery.tea_binary") {
 		t.Fatalf("expected missing CLI error, got %v", err)
@@ -348,7 +412,7 @@ func TestDeliverMissingCLIFailsBeforeCommit(t *testing.T) {
 	}
 
 	_, err = Deliver(ctx, DeliverRequest{
-		RepoDir: repo, WorktreeDir: wtPath, Project: "demo", BranchName: "feat/koda-bad",
+		RepoDir: repo, WorktreeDir: wtPath, Project: "demo", BranchName: "feat/bitrail-bad",
 		Strategy: "commit_push_pr", PRProvider: "auto",
 	})
 	if err == nil {

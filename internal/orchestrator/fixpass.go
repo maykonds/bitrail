@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"koda/internal/contracts"
+	"bitrail/internal/contracts"
 )
 
 // projectFailures are the Gate 1 / Blind Critic failures attributed to one project; they

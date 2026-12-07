@@ -10,8 +10,9 @@ projects:
     target:
       runtime: "Flutter 3.38 / Dart 3.10"
       budgets: "Sem novas dependências sem aprovação; respeitar arquitetura existente"
-    skills:
-      - "stacks/flutter.md"
+    # Opcional: skills de stack podem ser criadas em ~/.bitrail/skills/stacks/.
+    # skills:
+    #   - "stacks/flutter.md"
     key_files:
       - "pubspec.yaml"
     ignore_globs:
@@ -42,8 +43,9 @@ projects:
     target:
       runtime: "PHP 7.4 / Composer 2"
       budgets: "Manter retrocompatibilidade de contratos v1"
-    skills:
-      - "stacks/php.md"
+    # Opcional: skills de stack podem ser criadas em ~/.bitrail/skills/stacks/.
+    # skills:
+    #   - "stacks/php.md"
     key_files:
       - "composer.json"
     ignore_globs:

@@ -4,11 +4,15 @@ import (
 	"fmt"
 	"strings"
 
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/store"
-	"koda/templates"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
+	"bitrail/templates"
 )
+
+// LegacyFastMaxChangedFiles is the strict cap on changed files when --allow-legacy-fast
+// permits FAST execution on a legacy project before promoting to Blind Critic.
+const LegacyFastMaxChangedFiles = 2
 
 // EffectivePolicy is the deterministic authorization and execution policy computed by Go
 // from the human request, project rules (including maturity: legacy), and advisory IntentIR.
@@ -21,6 +25,7 @@ type EffectivePolicy struct {
 	AuthorizedReadOnly bool     `json:"authorized_read_only"`
 	LegacyMode         bool     `json:"legacy_mode,omitempty"`
 	LegacyProjects     []string `json:"legacy_projects,omitempty"`
+	AllowLegacyFast    bool     `json:"allow_legacy_fast,omitempty"`
 	Promoted           bool     `json:"promoted,omitempty"`
 	PromotionReason    string   `json:"promotion_reason,omitempty"`
 	DowngradeBlocked   bool     `json:"downgrade_blocked,omitempty"`
@@ -59,8 +64,19 @@ func NormalizeIntentDirect(prompt string, projects []string, requestedProfile st
 // ResolveEffectivePolicy deterministically reconciles the human-requested profile with
 // IntentIR recommendations, repository scope, and project maturity (M25: maturity: legacy).
 // Legacy policy is resolved exclusively in Go from projects.yaml and can never be downgraded
-// by prompt wording, --profile fast, or IntentIR recommendations.
+// by prompt wording, --profile fast, or IntentIR recommendations unless explicitly opted in
+// via ResolveEffectivePolicyWithOptions(..., allowLegacyFast=true).
 func ResolveEffectivePolicy(requestedProfile string, ir *contracts.IntentIR, projects []string, pfs ...*config.ProjectsFile) EffectivePolicy {
+	var pf *config.ProjectsFile
+	if len(pfs) > 0 {
+		pf = pfs[0]
+	}
+	return ResolveEffectivePolicyWithOptions(requestedProfile, ir, projects, pf, false)
+}
+
+// ResolveEffectivePolicyWithOptions reconciles the requested profile with IntentIR, project
+// maturity, and explicit opt-in flags (such as allowLegacyFast).
+func ResolveEffectivePolicyWithOptions(requestedProfile string, ir *contracts.IntentIR, projects []string, pf *config.ProjectsFile, allowLegacyFast bool) EffectivePolicy {
 	explicitReq := strings.TrimSpace(requestedProfile) != ""
 	reqProf, err := store.NormalizeProfile(requestedProfile)
 	if err != nil {
@@ -68,8 +84,8 @@ func ResolveEffectivePolicy(requestedProfile string, ir *contracts.IntentIR, pro
 	}
 
 	var legacyProjects []string
-	if len(pfs) > 0 && pfs[0] != nil {
-		legacyProjects = pfs[0].LegacyProjects(projects)
+	if pf != nil {
+		legacyProjects = pf.LegacyProjects(projects)
 	}
 
 	pol := EffectivePolicy{
@@ -107,14 +123,19 @@ func ResolveEffectivePolicy(requestedProfile string, ir *contracts.IntentIR, pro
 	}
 
 	// Hard Invariant 2 (M25): if ANY project in the demand has maturity: legacy, write runs
-	// can NEVER run in FAST mode (which skips Discovery, Spec, Characterization Tests, and Critic).
+	// cannot run in FAST mode unless explicitly opted in via --allow-legacy-fast (which keeps
+	// FAST capped at LegacyFastMaxChangedFiles before promoting to Blind Critic).
 	if pol.LegacyMode && pol.EffectiveProfile == store.ProfileFast {
-		pol.EffectiveProfile = store.ProfileStandard
-		pol.Promoted = true
-		reason := fmt.Sprintf("legacy policy (@%s): promoted from fast to standard; legacy safeguards cannot be bypassed", strings.Join(legacyProjects, ", @"))
-		pol.PromotionReason = reason
-		pol.DowngradeBlocked = true
-		pol.DowngradeReason = reason
+		if allowLegacyFast {
+			pol.AllowLegacyFast = true
+		} else {
+			pol.EffectiveProfile = store.ProfileStandard
+			pol.Promoted = true
+			reason := fmt.Sprintf("legacy policy (@%s): promoted from fast to standard; legacy safeguards cannot be bypassed", strings.Join(legacyProjects, ", @"))
+			pol.PromotionReason = reason
+			pol.DowngradeBlocked = true
+			pol.DowngradeReason = reason
+		}
 	}
 
 	// Multi-project FAST demands are always promoted to STANDARD.
@@ -166,7 +187,7 @@ func buildIntentIRPrompt(skillMD, mode, originalRequest, contextMD string) strin
 	b.WriteString(strings.TrimSpace(originalRequest))
 	b.WriteString("\n\n---\n\n# 01-context.md\n\n")
 	b.WriteString(strings.TrimSpace(contextMD))
-	fmt.Fprintf(&b, "\n\nReturn ONLY a valid IntentIR JSON object (schema_version=1, compilation_mode=%q, original_request preserved verbatim) wrapped in <<<KODA_JSON_START>>>...<<<KODA_JSON_END>>>.\n", mode)
+	fmt.Fprintf(&b, "\n\nReturn ONLY a valid IntentIR JSON object (schema_version=1, compilation_mode=%q, original_request preserved verbatim) wrapped in <<<BITRAIL_JSON_START>>>...<<<BITRAIL_JSON_END>>>.\n", mode)
 	return b.String()
 }
 

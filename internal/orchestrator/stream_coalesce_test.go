@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"koda/internal/agents"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/store"
 )
 
 func TestStreamCoalescingBatchesAndPreservesOrder(t *testing.T) {

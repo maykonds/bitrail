@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"koda/internal/agents"
+	"bitrail/internal/agents"
 )
 
 const (

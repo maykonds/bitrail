@@ -23,13 +23,13 @@ func TestComposerFourLayerOrderAndDedup(t *testing.T) {
 	write("global/base.md", "global base rules")
 	write("global/extra.md", "global extra rules")
 	write("stacks/go.md", "go stack rules")
-	write("projects/koda.md", "koda project rules")
+	write("projects/bitrail.md", "bitrail project rules")
 	write("phases/discovery.md", "discovery phase rules")
 
 	c := New(dir)
 	composed, err := c.Compose(ComposeOptions{
 		Stacks:            []string{"go"},
-		ProjectIDs:        []string{"koda"},
+		ProjectIDs:        []string{"bitrail"},
 		ProjectSkillPaths: []string{"stacks/go.md"}, // duplicate of stack layer, must be deduplicated
 		Phase:             "discovery",
 	})
@@ -41,7 +41,7 @@ func TestComposerFourLayerOrderAndDedup(t *testing.T) {
 		"global/base.md",
 		"global/extra.md",
 		"stacks/go.md",
-		"projects/koda.md",
+		"projects/bitrail.md",
 		"phases/discovery.md",
 	}
 	if got := composed.LoadedFiles(); !reflect.DeepEqual(got, wantOrder) {
@@ -100,6 +100,6 @@ func TestComposeFallsBackToEmbeddedBuiltinSkills(t *testing.T) {
 		t.Fatal("unknown phase must still fail")
 	}
 	if IsBuiltin("stacks/go.md") || IsBuiltin("global/base.md") || !IsBuiltin("intent/intent-compiler.md") {
-		t.Fatal("only phases/ and intent/ are koda-owned")
+		t.Fatal("only phases/ and intent/ are bitrail-owned")
 	}
 }

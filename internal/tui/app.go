@@ -11,13 +11,13 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/orchestrator"
-	"koda/internal/store"
-	"koda/internal/tui/modals"
-	"koda/internal/tui/panes"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/orchestrator"
+	"bitrail/internal/store"
+	"bitrail/internal/tui/modals"
+	"bitrail/internal/tui/panes"
 )
 
 // FocusArea tracks which panel currently owns keyboard navigation.
@@ -67,7 +67,7 @@ type actionErrorMsg struct {
 	err error
 }
 
-// App is the root Bubble Tea tea.Model for the KODA TUI (lazygit/lazydocker style).
+// App is the root Bubble Tea tea.Model for the BitRail TUI (lazygit/lazydocker style).
 type App struct {
 	opts  Options
 	theme panes.Theme
@@ -146,7 +146,7 @@ type pipelineCacheKey struct {
 	set   bool
 }
 
-// NewApp constructs a ready-to-run KODA TUI model.
+// NewApp constructs a ready-to-run BitRail TUI model.
 func NewApp(opts Options) *App {
 	if opts.RunnerFactory == nil {
 		opts.RunnerFactory = func(agentName string, agCfg config.AgentConfig) (agents.AgentRunner, error) {
@@ -463,7 +463,7 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 		a.rightPane.QuestionsActive = false
 		a.rightPane.EditingNote = false
 		return a, a.submitCheckpoint(slot, baseCmd, store.StateSpec,
-			"[KODA] Respostas enviadas — iniciando geração da Spec...",
+			"[BitRail] Respostas enviadas — iniciando geração da Spec...",
 			"Respostas enviadas! Gerando Spec...",
 			func() error { return sess.SubmitAnswers(rep) })
 
@@ -473,7 +473,7 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 		a.rightPane.LegacyOversize = ""
 		a.rightPane.OversizeWarned = false
 		return a, a.submitCheckpoint(slot, baseCmd, store.StateExecute,
-			"[KODA] Spec aprovada — preparando worktree e executando ChangePlan...",
+			"[BitRail] Spec aprovada — preparando worktree e executando ChangePlan...",
 			"Spec aprovada! Executando ChangePlan em worktree...",
 			func() error {
 				return sess.SubmitSpecDecision(orchestrator.SpecDecision{
@@ -489,7 +489,7 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 		a.rightPane.LegacyOversize = ""
 		a.rightPane.OversizeWarned = false
 		return a, a.submitCheckpoint(slot, baseCmd, store.StateSpec,
-			"[KODA] Revisão da Spec solicitada — regenerando Spec...",
+			"[BitRail] Revisão da Spec solicitada — regenerando Spec...",
 			"Solicitando revisão da Spec com feedback...",
 			func() error {
 				return sess.SubmitSpecDecision(orchestrator.SpecDecision{Action: "revise", Feedback: fb})
@@ -506,7 +506,7 @@ func (a *App) dispatchRightAction(action string, baseCmd tea.Cmd) (tea.Model, te
 		strat := a.rightPane.SelectedDeliveryStrategy()
 		a.rightPane.DeliveryApprovalActive = false
 		msg := fmt.Sprintf("Executando Delivery determinístico (%s)...", strat)
-		return a, a.submitCheckpoint(slot, baseCmd, store.StateDelivery, "[KODA] "+msg, msg,
+		return a, a.submitCheckpoint(slot, baseCmd, store.StateDelivery, "[BitRail] "+msg, msg,
 			func() error {
 				return sess.SubmitDeliveryDecision(orchestrator.DeliveryDecision{Strategy: strat})
 			})
@@ -584,7 +584,7 @@ func (a *App) launchDemandWithProfile(prompt, agentOverride, profile string, foc
 		profTag = store.ProfileStandard
 	}
 	return a.bindSession(sess, agentName, store.StatePreflight,
-		fmt.Sprintf("[KODA] Run %s iniciada (agent=%s, profile=%s)", sess.RunID(), agentName, profTag),
+		fmt.Sprintf("[BitRail] Run %s iniciada (agent=%s, profile=%s)", sess.RunID(), agentName, profTag),
 		fmt.Sprintf("Demanda %s iniciada (%s/%s)...", sess.RunID(), agentName, profTag), focus)
 }
 
@@ -659,7 +659,7 @@ func (a *App) launchFollowup(parentID, feedback string) tea.Cmd {
 		return nil
 	}
 	return a.bindSession(sess, agentName, store.StatePreflight,
-		fmt.Sprintf("[KODA] Follow-up %s de %s iniciado (agent=%s)", sess.RunID(), parentID, agentName),
+		fmt.Sprintf("[BitRail] Follow-up %s de %s iniciado (agent=%s)", sess.RunID(), parentID, agentName),
 		fmt.Sprintf("Ajuste %s iniciado...", sess.RunID()), true)
 }
 
@@ -713,7 +713,7 @@ func (a *App) launchResume(runID, instructions string, focus bool) tea.Cmd {
 		a.setStatus(fmt.Sprintf("Erro ao retomar demanda: %v", err), true)
 		return nil
 	}
-	logLine := fmt.Sprintf("[KODA] Retomando run %s (agent=%s)...", sess.RunID(), agentName)
+	logLine := fmt.Sprintf("[BitRail] Retomando run %s (agent=%s)...", sess.RunID(), agentName)
 	if instructions != "" {
 		logLine += " com instruções do operador (resume-notes.md)"
 	}
@@ -767,7 +767,7 @@ func (a *App) handleFailureAction(act *modals.FailureAction) tea.Cmd {
 // demands at all; capacity (max_concurrent_runs) is handled by queueing.
 func (a *App) canStartSession() bool {
 	if a.opts.Config == nil || a.opts.ProjectsFile == nil || a.opts.Store == nil {
-		a.setStatus("Workspace KODA não carregado (execute 'koda init').", true)
+		a.setStatus("Workspace BitRail não carregado (execute 'bitrail init').", true)
 		return false
 	}
 	return true
@@ -1646,7 +1646,7 @@ func (a *App) formatActivityBanner() string {
 	case store.StateCritic:
 		phaseLabel = "BLIND CRITIC (revisão independente)"
 	case store.StateConsolidate:
-		phaseLabel = "CONSOLIDATE (memória .koda/ e Spec As-Built)"
+		phaseLabel = "CONSOLIDATE (memória .bitrail/ e Spec As-Built)"
 	case store.StateDelivery:
 		phaseLabel = "DELIVERY (branch, commits e PR)"
 	}
@@ -1815,7 +1815,7 @@ func (a *App) renderHeader(currentState store.RunState, sel *runSlot) string {
 	bg := panes.ColorBG
 	sp := panes.StyleOnBG(bg, bg, false).Render(" ")
 
-	headerLeft := panes.StyleOnBG(panes.ColorDarkText, panes.ColorAccent, true).Render(" ◆ KODA ") + sp + sp
+	headerLeft := panes.StyleOnBG(panes.ColorDarkText, panes.ColorAccent, true).Render(" ◆ BitRail ") + sp + sp
 	if a.opts.Config != nil && a.opts.Config.ActiveAgent != "" {
 		name := a.opts.Config.ActiveAgent
 		headerLeft += panes.StyleOnBG(panes.ColorWarn, bg, true).Render("★ ") + panes.StyleOnBG(panes.ColorText, bg, true).Render(name)
@@ -1863,12 +1863,12 @@ func (a *App) renderFooter() string {
 		return a.footerCache
 	}
 	bg := panes.ColorBG
-	// Footer (lazygit style): key · description │ … ............ ~/.koda
+	// Footer (lazygit style): key · description │ … ............ ~/.bitrail
 	hints := GlobalKeyHints()
 	if key.projectHints {
 		hints = ProjectKeyHints()
 	}
-	footerRight := panes.StyleOnBG(panes.ColorDim, bg, false).Render("~/.koda · 0-token gitops")
+	footerRight := panes.StyleOnBG(panes.ColorDim, bg, false).Render("~/.bitrail · 0-token gitops")
 	fSep := panes.StyleOnBG(panes.ColorHairlineLo, bg, false).Render("  │  ")
 	rightW := lipgloss.Width(footerRight)
 	footerLeft, leftW := "", 0

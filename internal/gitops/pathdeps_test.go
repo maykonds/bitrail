@@ -28,7 +28,7 @@ func TestLinkPathDepsMirrorsSiblingsAndDemandWorktrees(t *testing.T) {
 	write(filepath.Join(app, "go.mod"), "module app\n\nreplace example.com/shared => ../shared\n")
 	mustGit(t, app, "init", "-b", "main")
 	mustGit(t, app, "config", "user.email", "koda@test.local")
-	mustGit(t, app, "config", "user.name", "KODA Test")
+	mustGit(t, app, "config", "user.name", "BitRail Test")
 	mustGit(t, app, "add", ".")
 	mustGit(t, app, "commit", "-m", "init")
 

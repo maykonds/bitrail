@@ -13,11 +13,11 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/muesli/termenv"
 
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/orchestrator"
-	"koda/internal/tui/modals"
-	"koda/internal/tui/panes"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/orchestrator"
+	"bitrail/internal/tui/modals"
+	"bitrail/internal/tui/panes"
 )
 
 // clipboardResultMsg reports the outcome of a copy (status line feedback).

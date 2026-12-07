@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"koda/internal/config"
-	"koda/internal/contracts"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
 )
 
 // TestHelperProcess acts as a deterministic fake CLI subprocess for unit tests.
@@ -35,9 +35,9 @@ func TestHelperProcess(t *testing.T) {
 	case "stream-json":
 		fmt.Println(`{"type":"system","subtype":"init"}`)
 		fmt.Println(`{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello "}}`)
-		fmt.Println(`{"type":"content_block_delta","delta":{"type":"text_delta","text":"KODA"}}`)
+		fmt.Println(`{"type":"content_block_delta","delta":{"type":"text_delta","text":"BitRail"}}`)
 		fmt.Println(`{"type":"tool_use","name":"read_file"}`)
-		fmt.Println(`{"type":"result","result":"Hello KODA"}`)
+		fmt.Println(`{"type":"result","result":"Hello BitRail"}`)
 		fmt.Fprintln(os.Stderr, "stderr diagnostic line")
 
 	case "codex-json":
@@ -114,9 +114,9 @@ func TestHelperProcess(t *testing.T) {
 			fmt.Println(`{"type":"result","subtype":"success","num_turns":1,"total_cost_usd":0.5,"usage":{"input_tokens":10,"output_tokens":2}}`)
 		}
 		if failAlways || count == 1 {
-			fmt.Println("<<<KODA_JSON_START>>>")
+			fmt.Println("<<<BITRAIL_JSON_START>>>")
 			fmt.Println(`{"schema_version": 1, "run_id": "2026-11-28_01-test", "status": "ready_for_spec", "questions": [broken}`)
-			fmt.Println("<<<KODA_JSON_END>>>")
+			fmt.Println("<<<BITRAIL_JSON_END>>>")
 			return
 		}
 
@@ -125,9 +125,9 @@ func TestHelperProcess(t *testing.T) {
 			fmt.Fprintln(os.Stderr, "expected repair prompt to contain Error:")
 			os.Exit(3)
 		}
-		fmt.Println("<<<KODA_JSON_START>>>")
+		fmt.Println("<<<BITRAIL_JSON_START>>>")
 		fmt.Println(`{"schema_version":1,"run_id":"2026-11-28_01-test","status":"ready_for_spec","affected_projects":["api"],"discovered_files":[],"referenced_past_specs":[],"assumptions":[],"questions":[]}`)
-		fmt.Println("<<<KODA_JSON_END>>>")
+		fmt.Println("<<<BITRAIL_JSON_END>>>")
 	}
 }
 
@@ -160,7 +160,7 @@ func fakeEnv(mode string, extra ...string) []string {
 }
 
 func TestBuildArgsAllAdapters(t *testing.T) {
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, false); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}
@@ -258,8 +258,8 @@ func TestStreamingJSONAndPlainFallback(t *testing.T) {
 	if res.Err != nil {
 		t.Fatalf("stream-json err: %v", res.Err)
 	}
-	if res.Output != "Hello KODA" {
-		t.Fatalf("expected non-duplicated output 'Hello KODA', got %q", res.Output)
+	if res.Output != "Hello BitRail" {
+		t.Fatalf("expected non-duplicated output 'Hello BitRail', got %q", res.Output)
 	}
 	if !sawTool || !sawStderr {
 		t.Fatalf("expected tool and stderr events: sawTool=%v sawStderr=%v", sawTool, sawStderr)
@@ -454,13 +454,13 @@ func TestRunJSONRepairRetryAndCap(t *testing.T) {
 	}
 }
 
-// TestRealCLIReadOnly executes a real read-only -p invocation when KODA_REAL_AGENT_TEST=1.
+// TestRealCLIReadOnly executes a real read-only -p invocation when BitRail_REAL_AGENT_TEST=1.
 func TestRealCLIReadOnly(t *testing.T) {
-	if os.Getenv("KODA_REAL_AGENT_TEST") != "1" {
-		t.Skip("set KODA_REAL_AGENT_TEST=1 to run live read-only -p integration test")
+	if os.Getenv("BitRail_REAL_AGENT_TEST") != "1" {
+		t.Skip("set BitRail_REAL_AGENT_TEST=1 to run live read-only -p integration test")
 	}
 
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, false); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}
@@ -469,7 +469,7 @@ func TestRealCLIReadOnly(t *testing.T) {
 		t.Fatalf("LoadConfig: %v", err)
 	}
 
-	agentName := os.Getenv("KODA_REAL_AGENT")
+	agentName := os.Getenv("BitRail_REAL_AGENT")
 	if agentName == "" {
 		agentName = "claude"
 	}

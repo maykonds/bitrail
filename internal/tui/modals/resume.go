@@ -8,7 +8,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"koda/internal/tui/panes"
+	"bitrail/internal/tui/panes"
 )
 
 // ResumeResult is emitted when the user confirms the [r] Retomar modal.

@@ -32,5 +32,5 @@ Qualquer ocorrência de um item abaixo resulta em **FAIL imediato**:
 ## Protocolo de Uso no Checkpoint (Etapa 1 → Etapa 2)
 
 - Rodar avaliação amostral sobre demandas reais + casos de `fixtures.yaml` (somente com orçamento autorizado).
-- Comparar benefício líquido com telemetria passiva (`koda stats` / `koda bench report`), somando o custo da própria compilação de intenção ao custo total da demanda aceita.
+- Comparar benefício líquido com telemetria passiva (`bitrail stats` / `bitrail bench report`), somando o custo da própria compilação de intenção ao custo total da demanda aceita.
 - Zero ocorrências de FC-1..FC-6 é pré-requisito para promover a metodologia à Etapa 2 (`IntentIR`).

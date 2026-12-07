@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 type fakeRunnerCall struct {
@@ -120,7 +120,7 @@ func makeWritableCleanup(t *testing.T, root string) {
 
 func setupTestEnv(t *testing.T, runner agents.AgentRunner, checkRunner CheckRunner) (*Engine, *store.Store, string, string) {
 	t.Helper()
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, true); err != nil {
 		t.Fatalf("InitHome: %v", err)
 	}
@@ -128,19 +128,19 @@ func setupTestEnv(t *testing.T, runner agents.AgentRunner, checkRunner CheckRunn
 	repoParent := t.TempDir()
 	makeWritableCleanup(t, repoParent)
 	repo := filepath.Join(repoParent, "demo-repo")
-	if err := os.MkdirAll(filepath.Join(repo, ".koda", "specs"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(repo, ".bitrail", "specs"), 0o755); err != nil {
 		t.Fatalf("mkdir repo: %v", err)
 	}
 	mustGit(t, repo, "init", "-b", "main")
 	mustGit(t, repo, "config", "user.email", "koda@test.local")
-	mustGit(t, repo, "config", "user.name", "KODA Test")
+	mustGit(t, repo, "config", "user.name", "BitRail Test")
 	if err := os.WriteFile(filepath.Join(repo, "app.go"), []byte("package app\n\nfunc Hello() string { return \"v1\" }\n"), 0o644); err != nil {
 		t.Fatalf("write app.go: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, ".koda", "rules.md"), []byte("# Rules\n- Keep simple.\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, ".bitrail", "rules.md"), []byte("# Rules\n- Keep simple.\n"), 0o644); err != nil {
 		t.Fatalf("write rules.md: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, ".koda", "specs", "INDEX.md"), []byte("# Index\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, ".bitrail", "specs", "INDEX.md"), []byte("# Index\n\n| Data | Run ID | Resumo | Arquivos-chave | Spec |\n| :--- | :--- | :--- | :--- | :--- |\n"), 0o644); err != nil {
 		t.Fatalf("write INDEX.md: %v", err)
 	}
 	mustGit(t, repo, "add", ".")
@@ -309,13 +309,13 @@ func TestFSMHappyPathWithAnswersAndDelivery(t *testing.T) {
 				AsBuiltSpecs: []contracts.AsBuiltSpec{
 					{
 						Project:           "demo",
-						Filename:          fmt.Sprintf(".koda/specs/%s.md", id),
+						Filename:          fmt.Sprintf(".bitrail/specs/%s.md", id),
 						IndexEntry:        fmt.Sprintf("| 2026-11-28 | `%s` | Hello v2 | `app.go` | [spec](%s.md) |", id, id),
 						VerifiedContracts: []string{"Hello() returns v2"},
 					},
 				},
 				MemoryUpdates: []contracts.MemoryUpdate{
-					{Project: "demo", File: ".koda/rules.md", Action: "noop", Reason: "trivial change"},
+					{Project: "demo", File: ".bitrail/rules.md", Action: "noop", Reason: "trivial change"},
 				},
 			}), nil
 		default:
@@ -367,10 +367,10 @@ func TestFSMHappyPathWithAnswersAndDelivery(t *testing.T) {
 		t.Fatalf("expected DONE, got %s", res.FinalState)
 	}
 	if res.Delivery == nil || len(res.Delivery.Repositories) != 1 || len(res.Delivery.Repositories[0].Commits) != 2 {
-		t.Fatalf("expected 2 split commits (code + docs(koda)), got %+v", res.Delivery)
+		t.Fatalf("expected 2 split commits (code + docs(bitrail)), got %+v", res.Delivery)
 	}
 
-	// Verify all expected artifacts exist in ~/.koda/runs/<run_id>/.
+	// Verify all expected artifacts exist in ~/.bitrail/runs/<run_id>/.
 	for _, artifact := range []string{
 		"01-context.md", "02-discovery.md", "03-questions.json", "04-answers.json",
 		"05-spec.json", "05-spec.md", "06-execution.log", "06-gate1.json",
@@ -592,7 +592,7 @@ func TestFSMBudgetGuardTriggersSingleCompactionPass(t *testing.T) {
 			return "edited", nil
 		case 3:
 			return wrapJSON(t, "", contracts.ReviewReport{SchemaVersion: 1, Pass: 1, Verdict: "approve"}), nil
-		case 4: // Consolidate writes > 150 lines into .koda/rules.md to trigger Budget Guard!
+		case 4: // Consolidate writes > 150 lines into .bitrail/rules.md to trigger Budget Guard!
 			bloated := make([]string, 170)
 			for i := range bloated {
 				bloated[i] = fmt.Sprintf("- Rule line %d", i+1)
@@ -603,7 +603,7 @@ func TestFSMBudgetGuardTriggersSingleCompactionPass(t *testing.T) {
 				MemoryUpdates: []contracts.MemoryUpdate{
 					{
 						Project:     "demo",
-						File:        ".koda/rules.md",
+						File:        ".bitrail/rules.md",
 						Action:      "upsert_section",
 						SectionOrID: "## Bloated",
 						Content:     "## Bloated\n" + strings.Join(bloated, "\n"),
@@ -619,7 +619,7 @@ func TestFSMBudgetGuardTriggersSingleCompactionPass(t *testing.T) {
 			return wrapJSON(t, "", contracts.CompactionReport{
 				SchemaVersion: 1,
 				Files: map[string]string{
-					".koda/rules.md": "# Rules\n- Compacted rule 1.\n- Compacted rule 2.\n",
+					".bitrail/rules.md": "# Rules\n- Compacted rule 1.\n- Compacted rule 2.\n",
 				},
 			}), nil
 		default:
@@ -666,10 +666,10 @@ func TestInitRepoCreatesBaselineAndPreservesExisting(t *testing.T) {
 			Project:       "demo",
 			Files: map[string]string{
 				"AGENTS.md":            "# Demo Agents\n",
-				".koda/context.md":     "# Context\n",
-				".koda/rules.md":       "# New Rules\n",
-				".koda/decisions.md":   "# Decisions\n",
-				".koda/specs/INDEX.md": "# Index\n",
+				".bitrail/context.md":     "# Context\n",
+				".bitrail/rules.md":       "# New Rules\n",
+				".bitrail/decisions.md":   "# Decisions\n",
+				".bitrail/specs/INDEX.md": "# Index\n",
 			},
 		}), nil
 	}
@@ -683,7 +683,7 @@ func TestInitRepoCreatesBaselineAndPreservesExisting(t *testing.T) {
 		Runner:       runner,
 	}
 
-	// .koda/rules.md and .koda/specs/INDEX.md already exist in setupTestEnv -> should be skipped when Force=false.
+	// .bitrail/rules.md and .bitrail/specs/INDEX.md already exist in setupTestEnv -> should be skipped when Force=false.
 	res, err := InitRepo(context.Background(), deps, InitRepoOptions{ProjectID: "@demo", Force: false})
 	if err != nil {
 		t.Fatalf("InitRepo: %v", err)
@@ -743,7 +743,7 @@ func TestFSMResumeAfterExecuteTimeoutReusesWorktreeAndArtifacts(t *testing.T) {
 				AsBuiltSpecs: []contracts.AsBuiltSpec{
 					{
 						Project:    "demo",
-						Filename:   ".koda/specs/" + runID.Get() + ".md",
+						Filename:   ".bitrail/specs/" + runID.Get() + ".md",
 						IndexEntry: "| 2026-11-30 | " + runID.Get() + " | Resumed run | app.go | spec.md |",
 					},
 				},

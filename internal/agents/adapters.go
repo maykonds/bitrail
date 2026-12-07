@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"koda/internal/config"
+	"bitrail/internal/config"
 )
 
 const maxScannerLineBytes = 4 * 1024 * 1024 // 4 MiB per streamed line
@@ -188,7 +188,7 @@ func (r *CLIRunner) Run(ctx context.Context, req Request) (<-chan StreamEvent, <
 		// Materialize JSON Schema to a temp file for CLIs whose flag requires a file path (e.g. codex).
 		caps := CapabilitiesForBinary(r.cfg.Binary)
 		if schema := strings.TrimSpace(req.JSONSchema); schema != "" && caps.SupportsJSONSchema && caps.JSONSchemaRequiresFile && strings.TrimSpace(req.JSONSchemaFile) == "" {
-			tmp, tmpErr := os.CreateTemp("", "koda-schema-*.json")
+			tmp, tmpErr := os.CreateTemp("", "bitrail-schema-*.json")
 			if tmpErr == nil {
 				_, _ = tmp.WriteString(schema)
 				_ = tmp.Close()
@@ -306,7 +306,7 @@ func (r *CLIRunner) Run(ctx context.Context, req Request) (<-chan StreamEvent, <
 			if stderrBuf.Len() > 0 {
 				stderrBuf.WriteByte('\n')
 			}
-			fmt.Fprintf(&stderrBuf, "koda: %s read error: %v", readErr.name, readErr.err)
+			fmt.Fprintf(&stderrBuf, "bitrail: %s read error: %v", readErr.name, readErr.err)
 		}
 		waitErr := cmd.Wait()
 		close(doneWatch)

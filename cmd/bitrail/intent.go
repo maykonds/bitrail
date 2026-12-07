@@ -10,20 +10,20 @@ import (
 	"strings"
 	"syscall"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/preflight"
-	"koda/internal/skills"
-	"koda/internal/store"
-	"koda/templates"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/preflight"
+	"bitrail/internal/skills"
+	"bitrail/internal/store"
+	"bitrail/templates"
 )
 
 // runIntent executes the experimental Stage-1 Intent Compiler skill in strict read-only mode,
-// completely independent of the FSM (`koda run`). It produces a Markdown Engineering Brief
+// completely independent of the FSM (`bitrail run`). It produces a Markdown Engineering Brief
 // and never modifies repositories or starts execution.
 func runIntent(args []string) error {
 	fs := flag.NewFlagSet("intent", flag.ContinueOnError)
-	homeFlag := fs.String("home", "", "override KODA home directory (default ~/.koda)")
+	homeFlag := fs.String("home", "", "override BitRail home directory (default ~/.bitrail)")
 	agentFlag := fs.String("agent", "", "override active_agent from config.yaml")
 	effortFlag := fs.String("effort", "", "reasoning effort override (low|medium|high|xhigh|max)")
 	outFlag := fs.String("out", "", "optional path to write the compiled Engineering Brief (atomic)")
@@ -33,7 +33,7 @@ func runIntent(args []string) error {
 
 	request := strings.TrimSpace(strings.Join(fs.Args(), " "))
 	if request == "" {
-		return fmt.Errorf("request is required, e.g. koda intent \"A aplicação está lenta, implemente Redis.\"")
+		return fmt.Errorf("request is required, e.g. bitrail intent \"A aplicação está lenta, implemente Redis.\"")
 	}
 
 	homeDir, err := resolveHome(*homeFlag)
@@ -42,7 +42,7 @@ func runIntent(args []string) error {
 	}
 	cfg, err := config.LoadConfig(filepath.Join(homeDir, "config.yaml"))
 	if err != nil {
-		return fmt.Errorf("load config (run 'koda init' first): %w", err)
+		return fmt.Errorf("load config (run 'bitrail init' first): %w", err)
 	}
 
 	agentName := strings.TrimSpace(*agentFlag)
@@ -128,7 +128,7 @@ func runIntent(args []string) error {
 		NumTurns:                 res.Usage.NumTurns,
 		Calls:                    res.Usage.Calls,
 	}
-	fmt.Fprintf(os.Stderr, "\n[koda intent] provider=%s model=%s fresh=%d cache_read=%d cost=$%.4f duration=%s [%s]\n",
+	fmt.Fprintf(os.Stderr, "\n[bitrail intent] provider=%s model=%s fresh=%d cache_read=%d cost=$%.4f duration=%s [%s]\n",
 		agentName, res.Model, u.FreshTokens(), u.CacheReadInputTokens, u.CostUSD, res.Duration.Round(10*1e6), res.TelemetryStatus)
 	return nil
 }

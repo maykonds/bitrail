@@ -8,12 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 
-	"koda/internal/agents"
-	"koda/internal/contracts"
-	"koda/internal/gitops"
-	"koda/internal/preflight"
-	"koda/internal/skills"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/contracts"
+	"bitrail/internal/gitops"
+	"bitrail/internal/preflight"
+	"bitrail/internal/skills"
+	"bitrail/internal/store"
 )
 
 // runEnd describes how the FSM terminates; a phase returns nil to continue.
@@ -148,27 +148,40 @@ func (s *RunSession) runLoop() {
 
 	// Stage 2: dispatch remaining phases according to the effective policy resolved in Go.
 	var phases []func(*runState) *runEnd
-	switch rs.profile {
-	case store.ProfileInspect:
-		phases = []func(*runState) *runEnd{
-			s.runInspect,
+	if s.meta.PlanOnly && rs.profile != store.ProfileInspect {
+		if rs.profile == store.ProfileFast {
+			rs.profile = store.ProfileStandard
+			s.emit(Event{Type: EventLog, Phase: "intent", Message: "Plan-only: promoting fast to standard to generate a formal Spec"})
 		}
-	case store.ProfileFast:
-		phases = []func(*runState) *runEnd{
-			s.runFastSpec,
-			s.runExecuteAndGates,
-			s.runConsolidate,
-			s.runDelivery,
-		}
-	default:
 		phases = []func(*runState) *runEnd{
 			s.runDiscovery,
 			s.awaitAnswers,
 			s.runDiscoveryRound2,
 			s.runSpecLoop,
-			s.runExecuteAndGates,
-			s.runConsolidate,
-			s.runDelivery,
+		}
+	} else {
+		switch rs.profile {
+		case store.ProfileInspect:
+			phases = []func(*runState) *runEnd{
+				s.runInspect,
+			}
+		case store.ProfileFast:
+			phases = []func(*runState) *runEnd{
+				s.runFastSpec,
+				s.runExecuteAndGates,
+				s.runConsolidate,
+				s.runDelivery,
+			}
+		default:
+			phases = []func(*runState) *runEnd{
+				s.runDiscovery,
+				s.awaitAnswers,
+				s.runDiscoveryRound2,
+				s.runSpecLoop,
+				s.runExecuteAndGates,
+				s.runConsolidate,
+				s.runDelivery,
+			}
 		}
 	}
 	for _, phase := range phases {
@@ -176,6 +189,10 @@ func (s *RunSession) runLoop() {
 			s.finish(end.state, end.delivery, end.err)
 			return
 		}
+	}
+	if s.meta.PlanOnly && rs.profile != store.ProfileInspect {
+		s.finish(store.StateDone, nil, nil)
+		return
 	}
 	s.finish(store.StateError, nil, fmt.Errorf("internal: FSM ended without a terminal state"))
 }
@@ -240,10 +257,13 @@ func (s *RunSession) runIntentNormalization(rs *runState) *runEnd {
 		s.emit(Event{Type: EventArtifactWritten, Phase: "intent", Artifact: "00-intent.json"})
 	}
 
-	rs.policy = ResolveEffectivePolicy(s.meta.Profile, rs.intent, rs.projects, s.engine.deps.ProjectsFile)
+	rs.policy = ResolveEffectivePolicyWithOptions(s.meta.Profile, rs.intent, rs.projects, s.engine.deps.ProjectsFile, s.meta.AllowLegacyFast)
 	rs.profile = rs.policy.EffectiveProfile
 	if rs.policy.LegacyMode {
 		s.emit(Event{Type: EventLog, Phase: "intent", Message: "Policy Engine: legacy policy active for @" + strings.Join(rs.policy.LegacyProjects, ", @")})
+	}
+	if rs.policy.AllowLegacyFast {
+		s.emit(Event{Type: EventLog, Phase: "intent", Message: fmt.Sprintf("Policy Engine: --allow-legacy-fast active (strict cap: %d changed files before Blind Critic promotion)", LegacyFastMaxChangedFiles)})
 	}
 	if rs.policy.Promoted {
 		s.emit(Event{Type: EventLog, Phase: "intent", Message: "Policy Engine: " + rs.policy.PromotionReason})
@@ -480,7 +500,7 @@ func (s *RunSession) runDiscovery(rs *runState) *runEnd {
 	if rs.intent != nil && rs.intent.CompilationMode != contracts.IntentModeDirect {
 		discIntent = rs.intent.ProjectForDiscovery()
 	}
-	discPrompt := buildDiscoveryPrompt(discSkills.Render(), s.runID, rs.contextMD, discIntent, rs.policy.LegacyProjects...)
+	discPrompt := buildDiscoveryPrompt(discSkills.Render(), s.runID, rs.contextMD, discIntent, rs.profile == store.ProfileStrict, rs.policy.LegacyProjects...)
 	if end := s.checkPreInvocationBudget("discovery", len(discPrompt)); end != nil {
 		return end
 	}
@@ -502,8 +522,8 @@ func (s *RunSession) runDiscovery(rs *runState) *runEnd {
 			MaxBudgetUSD:  s.remainingCostBudgetUSD(),
 		},
 		func(q *contracts.QuestionsReport) error {
-			if rs.policy.LegacyMode && q.ImpactMap == nil {
-				return fmt.Errorf("impact_map is required for legacy discovery")
+			if (rs.policy.LegacyMode || rs.profile == store.ProfileStrict) && q.ImpactMap == nil {
+				return fmt.Errorf("impact_map is required for legacy or strict discovery")
 			}
 			return q.Validate()
 		},
@@ -750,7 +770,7 @@ func (s *RunSession) runSpecLoop(rs *runState) *runEnd {
 					UncoveredHints: uncovHints,
 				}}
 			}
-			specPrompt := buildSpecPrompt(specSkills.Render(), s.runID, rs.contextMD, specIntent, rs.discoveryMD, rs.questions, rs.answers, humanSpecFeedback, legacyHint...)
+			specPrompt := buildSpecPrompt(specSkills.Render(), s.runID, rs.contextMD, specIntent, rs.discoveryMD, rs.questions, rs.answers, humanSpecFeedback, rs.profile == store.ProfileStrict, legacyHint...)
 			if end := s.checkPreInvocationBudget("spec", len(specPrompt)); end != nil {
 				return end
 			}
@@ -775,6 +795,9 @@ func (s *RunSession) runSpecLoop(rs *runState) *runEnd {
 				func(sp *contracts.Spec) error {
 					if err := sp.Validate(); err != nil {
 						return err
+					}
+					if rs.profile == store.ProfileStrict && len(sp.ContractsAndBehavior.EdgeCases) == 0 {
+						return fmt.Errorf("strict profile requires at least 1 edge case in contracts_and_behavior.edge_cases")
 					}
 					if rs.policy.LegacyMode {
 						if err := ValidateLegacyCharacterization(sp, s.uncoveredLegacyFilesForSpec(sp, rs)); err != nil {
@@ -941,7 +964,7 @@ func (s *RunSession) runExecuteAndGates(rs *runState) *runEnd {
 
 		if rs.gate1.Passed && (rs.review == nil || rs.review.Pass < rs.gate1.Pass) {
 			if rs.profile == store.ProfileFast && !rs.promotedFromFast {
-				if promoted, reasons := evaluateFastPromotion(rs.execOrder, rs.changedByProj, s.engine.deps.ProjectsFile, cfg.Guardrails.EffectiveFastMaxChangedFiles()); !promoted {
+				if promoted, reasons := evaluateFastPromotion(rs.execOrder, rs.changedByProj, s.engine.deps.ProjectsFile, effectiveFastMaxChangedFiles(rs, cfg.Guardrails.EffectiveFastMaxChangedFiles())); !promoted {
 					s.emit(Event{Type: EventLog, Phase: "gate1", Message: "Resuming FAST: Gate 1 passed within low-risk bounds — skipping Blind Critic (0 tokens)"})
 					return nil
 				} else {
@@ -1017,7 +1040,7 @@ func (s *RunSession) runExecuteAndGates(rs *runState) *runEnd {
 		// FAST profile (Option 2): skip Blind Critic when changes stay within low-risk bounds;
 		// automatically promote to STANDARD (mandatory Blind Critic) if bounds are exceeded.
 		if rs.profile == store.ProfileFast && !rs.promotedFromFast {
-			promoted, reasons := evaluateFastPromotion(rs.execOrder, changedByProj, s.engine.deps.ProjectsFile, cfg.Guardrails.EffectiveFastMaxChangedFiles())
+			promoted, reasons := evaluateFastPromotion(rs.execOrder, changedByProj, s.engine.deps.ProjectsFile, effectiveFastMaxChangedFiles(rs, cfg.Guardrails.EffectiveFastMaxChangedFiles()))
 			if !promoted {
 				s.emit(Event{Type: EventLog, Phase: "gate1", Message: "FAST profile: Gate 1 passed within low-risk bounds — skipping Blind Critic (0 tokens)"})
 				return nil
@@ -1101,7 +1124,7 @@ func (s *RunSession) executePass(rs *runState, pass int) *runEnd {
 		verifyCmds := uniqueStrings(append(append([]string(nil), gate1Commands(plan, projCfg)...), doneWhenCommandsForProject(rs.spec, projID, rs.execOrder)...))
 		var execPrompt string
 		if rs.profile == store.ProfileFast {
-			execPrompt = buildFastExecutePrompt(execSkills.Render(), rs.contextMD, projID, fix, rb, s.operatorNotes, verifyCmds, s.engine.deps.Config.Guardrails.EffectiveFastMaxChangedFiles())
+			execPrompt = buildFastExecutePrompt(execSkills.Render(), rs.contextMD, projID, fix, rb, s.operatorNotes, verifyCmds, effectiveFastMaxChangedFiles(rs, s.engine.deps.Config.Guardrails.EffectiveFastMaxChangedFiles()))
 		} else {
 			execPrompt = buildExecutePrompt(execSkills.Render(), rs.specMD, plan, fix, rb, s.operatorNotes, verifyCmds, rs.spec.CharacterizationFor(projID)...)
 		}
@@ -1263,7 +1286,8 @@ func (s *RunSession) runConsolidate(rs *runState) *runEnd {
 	}
 	if useDeterministic {
 		s.transition(store.StateConsolidate, "Consolidating As-Built spec deterministically (Go, 0 tokens)")
-		consolidation := buildDeterministicConsolidation(s.runID, rs.spec, rs.gate1, rs.changedByProj)
+		includeAsBuilt := !(rs.profile == store.ProfileFast && !rs.promotedFromFast && !s.meta.IsFollowup())
+		consolidation := buildDeterministicConsolidation(s.runID, rs.spec, rs.gate1, rs.changedByProj, includeAsBuilt)
 		if s.followup != nil {
 			consolidation.MemoryUpdates = append(consolidation.MemoryUpdates, s.followupLandmines(rs)...)
 		}
@@ -1279,7 +1303,7 @@ func (s *RunSession) runConsolidate(rs *runState) *runEnd {
 		return nil
 	}
 
-	s.transition(store.StateConsolidate, "Consolidating As-Built spec and living .koda/ memory")
+	s.transition(store.StateConsolidate, "Consolidating As-Built spec and living .bitrail/ memory")
 	consolidatedDiff, err := s.reviewDiff(rs)
 	if err != nil {
 		return endWith(s.errorOrCancelledState(err), fmt.Errorf("collect diff for consolidate: %w", err))
@@ -1406,7 +1430,7 @@ func priorFailurePlan(rp *resumePoint, spec *contracts.Spec, execOrder []string,
 }
 
 // snapshotWorktrees hashes each git worktree's status + diff before a read-only phase so
-// KODA can deterministically verify that the agent did not mutate files on disk.
+// BitRail can deterministically verify that the agent did not mutate files on disk.
 func (s *RunSession) snapshotWorktrees(execOrder []string, workDirs map[string]string) map[string]string {
 	snaps := make(map[string]string, len(execOrder))
 	for _, projID := range execOrder {
@@ -1468,4 +1492,15 @@ func (s *RunSession) cleanupPathDepLinks(rep *contracts.DeliveryReport) {
 	if base, err := WorktreeBaseDir(cfg, s.engine.deps.HomeDir); err == nil {
 		gitops.RemovePathDepLinks(filepath.Join(base, s.runID), nil)
 	}
+}
+
+// effectiveFastMaxChangedFiles returns the FAST changed-file threshold, enforcing the
+// strict cap of LegacyFastMaxChangedFiles when --allow-legacy-fast is active on a legacy repo.
+func effectiveFastMaxChangedFiles(rs *runState, configuredMax int) int {
+	if rs.policy.LegacyMode && rs.policy.AllowLegacyFast {
+		if configuredMax <= 0 || configuredMax > LegacyFastMaxChangedFiles {
+			return LegacyFastMaxChangedFiles
+		}
+	}
+	return configuredMax
 }

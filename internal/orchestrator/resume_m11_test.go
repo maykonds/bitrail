@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"koda/internal/agents"
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 func TestFSMResumeAfterCriticErrorSkipsExecute(t *testing.T) {
@@ -50,7 +50,7 @@ func TestFSMResumeAfterCriticErrorSkipsExecute(t *testing.T) {
 				SchemaVersion: 1,
 				RunID:         runID.Get(),
 				AsBuiltSpecs: []contracts.AsBuiltSpec{
-					{Project: "demo", Filename: ".koda/specs/" + runID.Get() + ".md", IndexEntry: "| 2026-11-30 | " + runID.Get() + " | ok | app.go | spec |"},
+					{Project: "demo", Filename: ".bitrail/specs/" + runID.Get() + ".md", IndexEntry: "| 2026-11-30 | " + runID.Get() + " | ok | app.go | spec |"},
 				},
 			}), nil
 		default:
@@ -132,7 +132,7 @@ func TestFSMResumeFromEscalatedRevalidatesGate1First(t *testing.T) {
 				SchemaVersion: 1,
 				RunID:         runID.Get(),
 				AsBuiltSpecs: []contracts.AsBuiltSpec{
-					{Project: "demo", Filename: ".koda/specs/" + runID.Get() + ".md", IndexEntry: "| 2026-11-30 | " + runID.Get() + " | ok | app.go | spec |"},
+					{Project: "demo", Filename: ".bitrail/specs/" + runID.Get() + ".md", IndexEntry: "| 2026-11-30 | " + runID.Get() + " | ok | app.go | spec |"},
 				},
 			}), nil
 		default:

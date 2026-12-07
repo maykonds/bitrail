@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"koda/internal/config"
+	"bitrail/internal/config"
 )
 
 func TestBuildArgsEffortAndEphemeralByCapabilities(t *testing.T) {

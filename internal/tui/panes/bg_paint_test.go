@@ -7,8 +7,8 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
 
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 // forceTrueColor renders with real SGR sequences (tests have no TTY → Ascii profile).

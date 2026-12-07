@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 // ProviderMetrics aggregates passive empirical metrics for one provider across real runs.
@@ -39,7 +39,7 @@ type ProviderMetrics struct {
 	EscapeRate    float64 `json:"escape_rate"`
 }
 
-// Report is the offline passive benchmark output over ~/.koda/runs/ (0 tokens).
+// Report is the offline passive benchmark output over ~/.bitrail/runs/ (0 tokens).
 type Report struct {
 	TotalRuns  int               `json:"total_runs"`
 	ByProvider []ProviderMetrics `json:"by_provider"`
@@ -188,7 +188,7 @@ func FormatMarkdown(rep *Report) string {
 		return "No runs available for benchmark report.\n"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# KODA Passive Benchmark Report (%d run(s), 0 tokens)\n\n", rep.TotalRuns)
+	fmt.Fprintf(&b, "# BitRail Passive Benchmark Report (%d run(s), 0 tokens)\n\n", rep.TotalRuns)
 	b.WriteString("| Provider | Runs (Acc) | First-Pass | Fix-Pass | Escape | Invalid JSON | Resumes/Run | Fresh Tok/Acc | Cache Read | Cost USD |\n")
 	b.WriteString("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n")
 	for _, m := range rep.ByProvider {

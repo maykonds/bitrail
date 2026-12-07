@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"koda/internal/config"
+	"bitrail/internal/config"
 )
 
 func gitIn(t *testing.T, dir string, args ...string) {
@@ -44,7 +44,7 @@ func TestLeanTreeBreadthFirstAndGitignore(t *testing.T) {
 	}
 	gitIn(t, repo, "init", "-b", "main")
 	gitIn(t, repo, "config", "user.email", "koda@test.local")
-	gitIn(t, repo, "config", "user.name", "KODA Test")
+	gitIn(t, repo, "config", "user.name", "BitRail Test")
 	gitIn(t, repo, "config", "core.autocrlf", "false")
 	gitIn(t, repo, "add", ".")
 	gitIn(t, repo, "commit", "-q", "-m", "init")
@@ -68,7 +68,7 @@ func TestLeanTreeBreadthFirstAndGitignore(t *testing.T) {
 		t.Fatalf("expected per-directory cap marker for android/app/src:\n%s", tree)
 	}
 
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, false); err != nil {
 		t.Fatal(err)
 	}
@@ -105,11 +105,11 @@ func TestPreflightLargeRepoUnder500ms(t *testing.T) {
 	}
 	gitIn(t, repo, "init", "-q", "-b", "main")
 	gitIn(t, repo, "config", "user.email", "koda@test.local")
-	gitIn(t, repo, "config", "user.name", "KODA Test")
+	gitIn(t, repo, "config", "user.name", "BitRail Test")
 	gitIn(t, repo, "add", ".")
 	gitIn(t, repo, "commit", "-q", "-m", "init")
 
-	home := filepath.Join(t.TempDir(), ".koda")
+	home := filepath.Join(t.TempDir(), ".bitrail")
 	if _, err := config.InitHome(home, false); err != nil {
 		t.Fatal(err)
 	}

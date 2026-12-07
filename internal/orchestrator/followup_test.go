@@ -15,9 +15,9 @@ import (
 	"sync"
 	"testing"
 
-	"koda/internal/agents"
-	"koda/internal/contracts"
-	"koda/internal/store"
+	"bitrail/internal/agents"
+	"bitrail/internal/contracts"
+	"bitrail/internal/store"
 )
 
 // phaseRouter answers fake agent calls by phase (skill header / mode) instead of call index.

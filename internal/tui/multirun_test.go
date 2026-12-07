@@ -7,11 +7,11 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"koda/internal/agents"
-	"koda/internal/config"
-	"koda/internal/orchestrator"
-	"koda/internal/store"
-	"koda/internal/tui/panes"
+	"bitrail/internal/agents"
+	"bitrail/internal/config"
+	"bitrail/internal/orchestrator"
+	"bitrail/internal/store"
+	"bitrail/internal/tui/panes"
 )
 
 // TestConcurrentRunsQueueAndCancelSelected drives real sessions (agent calls block): two

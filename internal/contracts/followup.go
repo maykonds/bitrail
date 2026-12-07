@@ -208,8 +208,8 @@ func validateRelPath(p string) error {
 	if strings.HasPrefix(clean, "/") || clean == ".." || strings.HasPrefix(clean, "../") {
 		return fmt.Errorf("path %q must be relative to the project", p)
 	}
-	if clean == "AGENTS.md" || clean == ".koda" || strings.HasPrefix(clean, ".koda/") {
-		return fmt.Errorf("path %q is KODA memory (only Consolidate writes it)", p)
+	if clean == "AGENTS.md" || clean == ".bitrail" || strings.HasPrefix(clean, ".bitrail/") {
+		return fmt.Errorf("path %q is BitRail memory (only Consolidate writes it)", p)
 	}
 	return nil
 }
