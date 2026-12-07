@@ -1971,8 +1971,11 @@ type WelcomeInfo struct {
 	ActiveAgent string
 }
 
-// kodaLogo is the block-letter wordmark shown on the empty state (1 cell per glyph).
-var kodaLogo = []string{"█▄▀ █▀█ █▀▄ ▄▀█", "█ █ █▄█ █▄▀ █▀█"}
+// bitrailLogo is the block-letter wordmark shown on the empty state (1 cell per glyph).
+var bitrailLogo = []string{
+	"█▀▄ █ ▀█▀ █▀█ ▄▀█ █ █  ",
+	"█▄█ █  █  █▀▄ █▀█ █ █▄▄",
+}
 
 // renderWelcomeDashboard renders the empty-state onboarding: wordmark, intro, quick-start checklist
 // and a workspace summary line, centered on the pane background.
@@ -1986,7 +1989,7 @@ func (p *RightPane) renderWelcomeDashboard(wrapW int) string {
 	blank := line("")
 
 	out := []string{blank}
-	for _, ln := range kodaLogo {
+	for _, ln := range bitrailLogo {
 		out = append(out, center(StyleOnBG(ColorAccent, bg, true).Render(ln)))
 	}
 	out = append(out, center(StyleOnBG(ColorMuted, bg, false).Render("Blueprint · Implement · Test on Rails")), blank)
