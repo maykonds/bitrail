@@ -211,7 +211,7 @@
 
 ## M26 — Hardening de Qualidade dos Agentes
 - **Entregas:**
-  - [ ] Checkpoint por pass: `refs/koda/<run_id>/pass-<n>` no worktree antes de cada EXECUTE; se o Gate 1 do FIX_PASS piorar (mais checks falhando), restaura o pass anterior antes de escalar.
+  - [ ] Checkpoint por pass: `refs/bitrail/<run_id>/pass-<n>` no worktree antes de cada EXECUTE; se o Gate 1 do FIX_PASS piorar (mais checks falhando), restaura o pass anterior antes de escalar.
   - [ ] Evidência dos achados do Critic: Go rebaixa para `minor` um `blocker`/`major` cujo `file` não está no diff nem no checklist de impacto (registrado em `07-review.json.downgraded`).
   - [ ] Evals por fase em `evals/phases/` (fixtures + validação determinística dos contratos), seguindo o padrão de `evals/intent/`; obrigatórios ao alterar `templates/skills/phases/*`.
 

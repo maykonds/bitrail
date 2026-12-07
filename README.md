@@ -12,7 +12,8 @@
 - **No open-ended autonomous loops:** Strict circuit breakers (`max_fix_passes: 1`); persistent failures transition to `ESCALATED` for human review instead of burning tokens.
 - **Safety & isolation by default:** Analysis phases (`Discovery`, `Spec`, `Blind Critic`, `Init-Repo`) run in `read-only` mode; code changes happen in an isolated `git worktree` per `@project`, guarded by a Diff Scope Guard and explicit human checkpoints.
 - **Dual-Model Routing + Blind Critic:** A stronger `orchestrator` model plans, writes specs, reviews, and consolidates; a faster `executor` model implements. The *Blind Critic* evaluates only `05-spec.md`, `git diff`, and `06-gate1.json` to avoid confirmation bias.
-- **Living architectural memory:** Target repositories maintain `.bitrail/{context,rules,decisions}.md` and `.bitrail/specs/INDEX.md` with progressive disclosure and a line-count Budget Guard.
+- **Living architectural memory & Repository Authority:** Target repositories maintain `.bitrail/{project.yaml,context.md,rules.md,decisions.md}` and `.bitrail/specs/INDEX.md` (auto-rotated to `ARCHIVE.md` above 50 entries) with progressive disclosure and a line-count Budget Guard.
+- **Ceremony tiers & QA-ready PRs:** Choose `inspect`, `fast` (with opt-in `--allow-legacy-fast` capped at 2 files), `standard`, or `strict` (architectural: requires `impact_map`, `edge_cases`, and LLM consolidation). Generated PRs include `Done When`, `Edge Cases`, `QA Scenarios`, and `Risks` directly in the PR body.
 - **Concurrent, auditable & resumable sessions:** Every run persists its full artifact trail atomically in `~/.bitrail/runs/YYYY-MM-DD_NN-<slug>/` and can be resumed from its last checkpoint.
 
 ---
@@ -176,8 +177,8 @@ bitrail preflight [--home <dir>] [--impact] "<prompt with @project>"
 
 # Run the full headless FSM (Phases 1-8); --plan-only stops after Spec, --out-spec exports 05-spec.md
 bitrail run [--home <dir>] [--agent <name>] [--profile inspect|fast|standard|strict] \
-  [--intent-mode direct|compile|deep] [--plan-only] [--out-spec <file>] [--auto-approve] \
-  [--strategy commit_push_pr|commit_push|commit_only|discard] "<prompt with @project>"
+  [--intent-mode direct|compile|deep] [--plan-only] [--out-spec <file>] [--allow-legacy-fast] \
+  [--auto-approve] [--strategy commit_push_pr|commit_push|commit_only|discard] "<prompt with @project>"
 
 # Zero-Config: run directly inside any Git repository without @project or projects.yaml pre-registration
 bitrail run "fix bug"
@@ -224,8 +225,9 @@ BitRail wraps locally installed agent CLIs without bundling any LLM SDK. Default
   - `skills/` — 4-layer skill composition (`global -> stack -> project -> phase`)
   - `worktrees/<run_id>/<project>/` — isolated execution worktrees
   - `runs/YYYY-MM-DD_NN-<slug>/` — persisted run artifacts and `usage-ledger.jsonl`
-- **Repository memory (`.bitrail/`):**
-  - `AGENTS.md` (<= 80 lines), `.bitrail/context.md` (<= 200), `.bitrail/rules.md` (<= 150), `.bitrail/decisions.md` (<= 200), and `.bitrail/specs/INDEX.md`
+- **Repository memory & manifest (`.bitrail/`):**
+  - `.bitrail/project.yaml` — shareable repository manifest (`stack`, `maturity`, `checks`, `scope_exempt`, `high_risk_globs`, `characterization_policy`; merged as `auto-detected < .bitrail/project.yaml < ~/.bitrail/projects.yaml`)
+  - `AGENTS.md` (<= 80 lines), `.bitrail/context.md` (<= 200), `.bitrail/rules.md` (<= 150), `.bitrail/decisions.md` (<= 200), `.bitrail/areas/*.md` (<= 120), and `.bitrail/specs/INDEX.md` (max 50 active rows, older archived to `ARCHIVE.md`)
 
 ---
 
@@ -233,16 +235,17 @@ BitRail wraps locally installed agent CLIs without bundling any LLM SDK. Default
 
 ```text
 cmd/bitrail/           CLI entrypoint (tui, init, preflight, run, resume, followup, map, init-repo, stats, bench, intent)
-internal/config/       Loading, validation, and atomic writes for config.yaml and projects.yaml
-internal/contracts/    JSON contracts (A-F), <<<BITRAIL_JSON_START>>> extractor, and spec rendering
+internal/config/       Loading, validation, auto-detection, .bitrail/project.yaml manifest, and atomic writes
+internal/contracts/    JSON contracts (A-G), <<<BITRAIL_JSON_START>>> extractor, schema parity, and spec rendering
 internal/skills/       4-layer skill composer
-internal/preflight/    @project parser and deterministic context collector (0 tokens)
+internal/preflight/    @project parser, deterministic context collector (0 tokens), and impact map
 internal/store/        Atomic persistence for ~/.bitrail/runs/ (temp file + rename)
-internal/agents/       AgentRunner, CLI adapters (claude, agy, codex), process-group isolation, streaming
+internal/agents/       AgentRunner, isolated CLI drivers (claude, agy, codex), process-group isolation, streaming
 internal/gitops/       git worktree, Diff Scope Guard, branches, atomic commits, push, gh/tea PR creation
-internal/orchestrator/ Deterministic FSM (Phases 1-8), circuit breakers, InitRepo, and Budget Guard
+internal/orchestrator/ Deterministic FSM (Phases 1-8), ceremony tiers, circuit breakers, InitRepo, and Budget Guard
 internal/tui/          Bubble Tea UI decoupled from the orchestrator via typed channels
 templates/             Embedded templates (//go:embed) for bitrail init
+evals/                 Deterministic evaluation fixtures and rubrics (evals/phases/, evals/intent/)
 ```
 
 ---

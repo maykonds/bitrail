@@ -179,7 +179,7 @@ func humanAgo(t time.Time) string {
 type ProjectItem struct {
 	ID      string
 	Config  config.ProjectConfig
-	HasKoda bool // project root contains a .bitrail/ memory directory (resolved once on load)
+	HasBitRail bool // project root contains a .bitrail/ memory directory (resolved once on load)
 }
 
 // ProjectListPane renders [2] Projetos (@).
@@ -202,7 +202,7 @@ func (p *ProjectListPane) SetProjects(pf *config.ProjectsFile) {
 	sort.Strings(ids)
 	for _, id := range ids {
 		pc := pf.Projects[id]
-		p.Items = append(p.Items, ProjectItem{ID: id, Config: pc, HasKoda: hasKodaDir(pc.Path)})
+		p.Items = append(p.Items, ProjectItem{ID: id, Config: pc, HasBitRail: hasBitRailDir(pc.Path)})
 	}
 	if p.Selected >= len(p.Items) && len(p.Items) > 0 {
 		p.Selected = len(p.Items) - 1
@@ -240,7 +240,7 @@ func (p *ProjectListPane) View(theme Theme, width, height int, focused bool) str
 			stack = "-"
 		}
 		mark := StyleOnBG(ColorDim, rowBG, true).Render("○")
-		if it.HasKoda {
+		if it.HasBitRail {
 			mark = StyleOnBG(ColorOK, rowBG, true).Render("✓")
 		}
 		right := StyleOnBG(ColorMuted, rowBG, false).Render(fmt.Sprintf("%-8s ", Truncate(stack, 8))) + mark
@@ -250,7 +250,7 @@ func (p *ProjectListPane) View(theme Theme, width, height int, focused bool) str
 	return RenderBox(width, height, paneBorder(focused), BoxTitle("2", "Projetos", focused), BoxLabel(fmt.Sprintf("%d", len(p.Items)), focused), rows)
 }
 
-func hasKodaDir(path string) bool {
+func hasBitRailDir(path string) bool {
 	if strings.TrimSpace(path) == "" {
 		return false
 	}

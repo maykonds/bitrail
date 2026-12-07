@@ -291,22 +291,22 @@ func writeProjectContext(
 
 	// Progressive disclosure: load .bitrail/{context,rules,decisions}.md and .bitrail/specs/INDEX.md ONLY.
 	// Never load body of past specs in .bitrail/specs/<run_id>.md.
-	kodaFiles := []string{
+	bitrailFiles := []string{
 		".bitrail/context.md",
 		".bitrail/rules.md",
 		".bitrail/decisions.md",
 		".bitrail/specs/INDEX.md",
 	}
-	hasKoda := false
-	for _, rel := range kodaFiles {
+	hasBitRail := false
+	for _, rel := range bitrailFiles {
 		full := filepath.Join(rp.ExpandedPath, filepath.FromSlash(rel))
 		data, err := os.ReadFile(full)
 		if err != nil {
 			continue
 		}
-		if !hasKoda {
+		if !hasBitRail {
 			b.WriteString("### Memória Arquitetural (`.bitrail/`)\n\n")
-			hasKoda = true
+			hasBitRail = true
 		}
 		fmt.Fprintf(b, "#### `%s`\n%s\n\n", rel, strings.TrimSpace(string(data)))
 		manifest.add(rel, rp.ID, "memory", string(data), "living architectural memory", "high", false)

@@ -355,7 +355,7 @@ func TestConsolidationAndDeliveryValidation(t *testing.T) {
 		},
 	}
 	if err := consBad.Validate(); err == nil {
-		t.Fatal("expected error for non-.koda target file")
+		t.Fatal("expected error for non-.bitrail target file")
 	}
 
 	deliv := &DeliveryReport{
