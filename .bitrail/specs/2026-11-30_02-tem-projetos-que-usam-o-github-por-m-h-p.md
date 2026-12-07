@@ -8,13 +8,13 @@
 Delivery opens PRs on GitHub (gh) or Gitea (tea) per project: projects.yaml gains an optional pr_provider (auto|gh|tea|none) that overrides delivery.pr_provider; 'auto' resolves deterministically from the origin remote host (github.com -> gh, host in delivery.gitea_hosts -> tea, otherwise explicit error); the required CLI binary (delivery.gh_binary / delivery.tea_binary, defaults 'gh'/'tea') is checked with exec.LookPath before any commit; tea PRs are created via `tea pr create` with a 'WIP: ' title prefix when pr_draft is true; existing configs keep working unchanged.
 
 ## NON-GOALS
-- Gitea REST API / token management in KODA (the user's existing `tea login` is reused)
+- Gitea REST API / token management in BitRail (the user's existing `tea login` is reused)
 - Configurable command templates per provider
 - Editing pr_provider in the TUI project modal (YAML-only; the modal already preserves unknown fields via BaseConfig)
 - Calling `gh auth status` / `tea login list` or any network probe to detect the forge
 - GitLab or other forges
 - Changes to the 09-delivery.json contract (pr_url stays as is)
-- Changes to .koda/ files, README.md or cmd/koda/main.go
+- Changes to .bitrail/ files, README.md or cmd/bitrail/main.go
 
 ## PRIORITIES
 - Determinism and 0 tokens in delivery (ADR-006): resolution uses only `git remote get-url origin`, config and exec.LookPath
@@ -28,10 +28,10 @@ Delivery opens PRs on GitHub (gh) or Gitea (tea) per project: projects.yaml gain
 - Subprocesses run with exec.CommandContext so cancellation still applies
 - No new Go module dependencies
 - Config.Clone / ProjectsFile.Clone are YAML round-trip based: every new field must carry a yaml tag
-- Do not touch .koda/, AGENTS.md or files outside change_plan
+- Do not touch .bitrail/, AGENTS.md or files outside change_plan
 
 ## TARGETS
-- **`koda`** — Runtime: Go 1.22+ (go.mod), Linux/macOS/Windows | Budgets: No new dependencies; go vet ./... and go test -race ./... must pass; go build ./cmd/koda must succeed
+- **`bitrail`** — Runtime: Go 1.22+ (go.mod), Linux/macOS/Windows | Budgets: No new dependencies; go vet ./... and go test -race ./... must pass; go build ./cmd/bitrail must succeed
 
 ## CONTRACTS & BEHAVIOR
 ### Interfaces
@@ -72,7 +72,7 @@ Delivery opens PRs on GitHub (gh) or Gitea (tea) per project: projects.yaml gain
 - `modify` `internal/orchestrator/fsm.go` — In the delivery phase, for commit_push_pr resolve provider + binary for every project before the delivery loop (fail fast, EventLog with resolved provider), then pass resolved PRProvider, GHBinary (deps override else config) and TeaBinary to gitops.DeliverRequest.
 - `modify` `templates/config.yaml` — Document delivery.pr_provider gh|tea|auto|none, gitea_hosts list and optional gh_binary/tea_binary (including the SSH alias note).
 - `modify` `templates/projects.yaml` — Add a commented per-project pr_provider example (auto|gh|tea|none, overrides delivery.pr_provider).
-- **Verification:** `gofmt -l internal/config internal/gitops internal/orchestrator`, `go vet ./...`, `go test -race -count=1 ./internal/config/... ./internal/gitops/... ./internal/orchestrator/...`, `go test -race ./...`, `go build ./cmd/koda`
+- **Verification:** `gofmt -l internal/config internal/gitops internal/orchestrator`, `go vet ./...`, `go test -race -count=1 ./internal/config/... ./internal/gitops/... ./internal/orchestrator/...`, `go test -race ./...`, `go build ./cmd/bitrail`
 
 ## RISKS
 - tea output format varies by version; URL extraction is heuristic (last http(s) token), so an empty pr_url is possible but not an error.
@@ -88,7 +88,7 @@ Delivery opens PRs on GitHub (gh) or Gitea (tea) per project: projects.yaml gain
 - pr_provider: auto resolves gh for github.com origins and tea for hosts listed in delivery.gitea_hosts; unknown hosts return the documented error (unit tests).
 - A missing gh/tea binary for commit_push_pr fails before any commit or push, with an error naming delivery.<provider>_binary (test).
 - Invalid pr_provider values in config.yaml or projects.yaml are rejected by validation (tests).
-- go vet ./..., go test -race ./... and go build ./cmd/koda all pass.
+- go vet ./..., go test -race ./... and go build ./cmd/bitrail all pass.
 
 ---
 
