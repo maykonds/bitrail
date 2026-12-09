@@ -16,6 +16,9 @@ from telemetry import fmt_duration, fmt_tokens
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
+# Shift/Alt+Enter as sent by terminals with CSI-u (kitty/WezTerm/foot) or xterm modifyOtherKeys
+NEWLINE_SEQS = ("\x1b[13;2u", "\x1b[13;3u", "\x1b[27;2;13~", "\x1b[27;3;13~")
+
 # Tokyo Night ANSI 256-color palette
 RESET = "\x1b[0m"
 BOLD = "\x1b[1m"
@@ -116,6 +119,7 @@ class CockpitState:
 
         self.prompt = ""
         self.cursor = 0
+        self.wrap_w = 80  # prompt soft-wrap width (updated on every render)
         self.status_msg = ""
         self.should_quit = False
 
@@ -224,18 +228,20 @@ class CockpitState:
         ordered: list[tuple[str, Path]] = []
         seen: set[str] = set()
 
-        words = self.prompt.strip().split()
-        idx = 0
-        while idx < len(words) and words[idx].startswith("@"):
-            cand = words[idx][1:].lower().replace("-", "_")
-            if cand in lower_lookup:
-                if cand not in seen:
-                    seen.add(cand)
-                    ordered.append(lower_lookup[cand])
-                idx += 1
-            else:
+        # Strip leading @project tokens only; keep the remaining text (incl. line breaks) intact
+        rest = self.prompt.lstrip()
+        while True:
+            m = re.match(r"@(\S+)(?:\s+|$)", rest)
+            if not m:
                 break
-        clean_prompt = " ".join(words[idx:]).strip()
+            cand = m.group(1).lower().replace("-", "_")
+            if cand not in lower_lookup:
+                break
+            if cand not in seen:
+                seen.add(cand)
+                ordered.append(lower_lookup[cand])
+            rest = rest[m.end() :]
+        clean_prompt = rest.strip()
 
         if ordered:
             return ordered, clean_prompt
@@ -316,6 +322,35 @@ class CockpitState:
         self.cursor += len(txt)
         self.ac_idx = 0
 
+    def _prompt_layout(self, width: int) -> tuple[list[tuple[int, int]], int, int]:
+        """Visual rows [(start, end)) of the prompt (hard `\\n` + soft-wrap at `width`), cursor (row, col)."""
+        w = max(1, width)
+        rows: list[tuple[int, int]] = []
+        cur_row, cur_col = 0, 0
+        pos = 0
+        for line in self.prompt.split("\n"):
+            le = pos + len(line)
+            starts = list(range(pos, le, w)) or [pos]
+            for k, s in enumerate(starts):
+                e = min(s + w, le)
+                if s <= self.cursor < e or (k == len(starts) - 1 and s <= self.cursor <= e):
+                    cur_row, cur_col = len(rows), self.cursor - s
+                rows.append((s, e))
+            pos = le + 1
+        return rows, cur_row, cur_col
+
+    def _move_vertical(self, delta: int) -> bool:
+        """Moves cursor one visual row up/down keeping the column. False when already at the edge."""
+        rows, r, c = self._prompt_layout(self.wrap_w)
+        nr = r + delta
+        if nr < 0 or nr >= len(rows):
+            return False
+        s, e = rows[nr]
+        soft_wrapped = nr + 1 < len(rows) and rows[nr + 1][0] == e
+        self.cursor = s + min(c, max(0, e - s - 1) if soft_wrapped else e - s)
+        self.ac_idx = 0
+        return True
+
     def handle_key(self, key: str) -> LaunchAction | None:
         if key == "CTRL_C":
             if self.prompt:
@@ -363,6 +398,10 @@ class CockpitState:
             return LaunchAction(kind="scan")
         if key in ("i", "TAB", "BACKSPACE"):
             self.focus = "prompt"
+            return None
+        if key == "NEWLINE":
+            self.focus = "prompt"
+            self._insert_text("\n")
             return None
         if key in ("@", "/"):
             self.focus = "prompt"
@@ -414,8 +453,12 @@ class CockpitState:
                 self.should_quit = True
             return None
 
+        if key == "NEWLINE":
+            self._insert_text("\n")
+            return None
+
         if view in ("at", "slash"):
-            items_len = len(self.matching_projects()) if view == "at" else len(self.matching_skills())
+            items_len =len(self.matching_projects()) if view == "at" else len(self.matching_skills())
             if key == "UP" and items_len:
                 self.ac_idx = (self.ac_idx - 1) % items_len
                 return None
@@ -435,6 +478,10 @@ class CockpitState:
                 if tok.lower() not in exact_pool:
                     self.accept_completion()
                     return None
+
+        # Multi-line prompt: UP/DOWN move between visual rows before falling back to demand/list navigation
+        if key in ("UP", "DOWN") and self.prompt and self._move_vertical(-1 if key == "UP" else 1):
+            return None
 
         # Empty prompt navigation transitions smoothly into list quick-keys on DOWN
         if not self.prompt:
@@ -482,11 +529,12 @@ class CockpitState:
             self.ac_idx = 0
             return None
         if key == "HOME":
-            self.cursor = 0
+            self.cursor = self.prompt.rfind("\n", 0, self.cursor) + 1
             self.ac_idx = 0
             return None
         if key == "END":
-            self.cursor = len(self.prompt)
+            nl = self.prompt.find("\n", self.cursor)
+            self.cursor = len(self.prompt) if nl == -1 else nl
             self.ac_idx = 0
             return None
         if key == "BACKSPACE":
@@ -508,8 +556,8 @@ class CockpitState:
         if key == "CTRL_W":
             if self.cursor > 0:
                 left = self.prompt[: self.cursor].rstrip()
-                idx = left.rfind(" ")
-                new_pos = 0 if idx == -1 else idx + 1
+                wm = re.search(r"\s\S*$", left)
+                new_pos = 0 if wm is None else wm.start() + 1
                 self.prompt = self.prompt[:new_pos] + self.prompt[self.cursor :]
                 self.cursor = new_pos
                 self.ac_idx = 0
@@ -550,15 +598,17 @@ class CockpitState:
         dash_n = max(0, inner - visible_len(title_l) - visible_len(title_r))
         lines.append(f"{FG_BORDER}╭{RESET}{title_l}{FG_BORDER}{'─' * dash_n}{RESET}{title_r}{FG_BORDER}╮{RESET}")
 
-        # Row 1: Prompt Line
-        lines.append(f"{FG_BORDER}│{RESET}{self._render_prompt_line(inner)}{FG_BORDER}│{RESET}")
+        # Row 1..N: Prompt lines (multi-line, soft-wrapped)
+        prompt_lines = self._render_prompt_lines(inner, max(1, min(8, rows // 3)))
+        for pl in prompt_lines:
+            lines.append(f"{FG_BORDER}│{RESET}{pl}{FG_BORDER}│{RESET}")
 
         # Row 2: Contextual Section Divider
         view = self.context_view()
         lines.append(self._render_section_divider(view, inner))
 
         # Body Rows: Adaptive Single List
-        body_h = rows - 4  # top(1) + prompt(1) + divider(1) + bottom_footer(1)
+        body_h = rows - 3 - len(prompt_lines)  # top(1) + prompt(N) + divider(1) + bottom_footer(1)
         if view == "at":
             body_lines = self._render_at_projects(inner, body_h)
         elif view == "slash":
@@ -583,21 +633,30 @@ class CockpitState:
                 return key
         return m[:12]
 
-    def _colorize_prompt_text(self, text: str) -> str:
-        parts: list[str] = []
-        for m in re.finditer(r"(\S+|\s+)", text):
-            tok = m.group(0)
-            if tok.startswith("@"):
-                parts.append(f"{FG_CYAN}{tok}{RESET}")
-            elif tok.startswith("/"):
-                parts.append(f"{FG_PURPLE}{tok}{RESET}")
-            else:
-                parts.append(f"{FG_TEXT}{tok}{RESET}")
-        return "".join(parts)
+    def _style_prompt_range(self, a: int, b: int) -> str:
+        """Colorizes prompt[a:b] by whole-prompt tokens (@project cyan, /skill purple) so wrapped tokens keep color."""
+        out: list[str] = []
+        pos = a
+        for m in re.finditer(r"\S+", self.prompt):
+            ts, te = m.span()
+            if te <= a:
+                continue
+            if ts >= b:
+                break
+            if ts > pos:
+                out.append(f"{FG_TEXT}{self.prompt[pos:ts]}{RESET}")
+            x, y = max(ts, a), min(te, b)
+            color = FG_CYAN if m.group(0).startswith("@") else FG_PURPLE if m.group(0).startswith("/") else FG_TEXT
+            out.append(f"{color}{self.prompt[x:y]}{RESET}")
+            pos = y
+        if pos < b:
+            out.append(f"{FG_TEXT}{self.prompt[pos:b]}{RESET}")
+        return "".join(out)
 
-    def _render_prompt_line(self, width: int) -> str:
+    def _render_prompt_lines(self, width: int, max_ph: int) -> list[str]:
         chevron = f" {BOLD}{FG_GREEN}❯{RESET} " if self.focus == "prompt" else f" {FG_MUTED}❯{RESET} "
-        avail = max(12, width - 4)
+        cont = f" {FG_MUTED}·{RESET} "
+        self.wrap_w = max(8, width - 6)  # 3 (chevron) + 1 (cursor cell) + 2 (scroll-indicator margin)
 
         if not self.prompt:
             ph = "Digite @projeto, /br-spec ou escolha uma demanda abaixo..."
@@ -607,22 +666,29 @@ class CockpitState:
                 body = f"{FG_CYAN}{BG_CURSOR}{cur_ch}{RESET}{FG_MUTED}{rest_ph}{RESET}"
             else:
                 body = f"{FG_MUTED}{ph}{RESET}"
-            return fit_cell(chevron + body, width)
+            return [fit_cell(chevron + body, width)]
 
-        start = 0
-        if self.cursor >= avail - 2:
-            start = self.cursor - (avail - 3)
-        vis_slice = self.prompt[start : start + avail]
-        rel_cur = self.cursor - start
+        rows, cur_row, cur_col = self._prompt_layout(self.wrap_w)
+        ph_n = min(len(rows), max_ph)
+        top = min(max(0, cur_row - ph_n + 1), len(rows) - ph_n)
 
-        if self.focus == "prompt":
-            left_s = self._colorize_prompt_text(vis_slice[:rel_cur])
-            cur_ch = vis_slice[rel_cur : rel_cur + 1] or " "
-            right_s = self._colorize_prompt_text(vis_slice[rel_cur + 1 :]) if rel_cur < len(vis_slice) else ""
-            styled = f"{left_s}{FG_CYAN}{BG_CURSOR}{cur_ch}{RESET}{right_s}"
-        else:
-            styled = self._colorize_prompt_text(vis_slice)
-        return fit_cell(chevron + styled, width)
+        out: list[str] = []
+        for r in range(top, top + ph_n):
+            s, e = rows[r]
+            if self.focus == "prompt" and r == cur_row:
+                cur = s + cur_col
+                cur_ch = self.prompt[cur] if cur < e else " "
+                right = self._style_prompt_range(cur + 1, e) if cur < e else ""
+                styled = f"{self._style_prompt_range(s, cur)}{FG_CYAN}{BG_CURSOR}{cur_ch}{RESET}{right}"
+            else:
+                styled = self._style_prompt_range(s, e)
+            marker = " "
+            if r == top and top > 0:
+                marker = f"{FG_MUTED}↑{RESET}"
+            elif r == top + ph_n - 1 and top + ph_n < len(rows):
+                marker = f"{FG_MUTED}↓{RESET}"
+            out.append(fit_cell((chevron if r == 0 else cont) + styled, width - 2) + marker + " ")
+        return out
 
     def _render_section_divider(self, view: str, inner: int) -> str:
         targets, _ = self.effective_target_projects()
@@ -813,8 +879,17 @@ class CockpitState:
             msg = (
                 f" {FG_GREEN}Tab{RESET} {FG_DIM}Completar{RESET} {FG_MUTED}·{RESET} "
                 f"{FG_GREEN}Enter{RESET} {FG_DIM}Iniciar{RESET} {FG_MUTED}·{RESET} "
+                f"{FG_GREEN}⇧/⌥↵{RESET} {FG_DIM}Nova linha{RESET} {FG_MUTED}·{RESET} "
+                f"{FG_CYAN}^A{RESET} {FG_DIM}Agente{RESET} {FG_MUTED}·{RESET} "
+                f"{FG_MUTED}Esc Limpar{RESET} "
+            )
+        elif self.prompt:
+            msg = (
+                f" {FG_GREEN}Enter{RESET} {FG_DIM}Iniciar{RESET} {FG_MUTED}·{RESET} "
+                f"{FG_GREEN}⇧/⌥↵ ^J{RESET} {FG_DIM}Nova linha{RESET} {FG_MUTED}·{RESET} "
                 f"{FG_CYAN}^A{RESET} {FG_DIM}Agente{RESET} {FG_MUTED}·{RESET} "
                 f"{FG_CYAN}^P{RESET} {FG_DIM}Fast/Plan{RESET} {FG_MUTED}·{RESET} "
+                f"{FG_CYAN}^X{RESET} {FG_DIM}Stay{RESET} {FG_MUTED}·{RESET} "
                 f"{FG_MUTED}Esc Limpar{RESET} "
             )
         else:
@@ -921,8 +996,20 @@ class RawTerminal:
                 nxt = msvcrt.getwch()
                 if nxt in ("\x7f", "\x08"):
                     return "CTRL_W"
+                if nxt in ("\r", "\n"):
+                    return "NEWLINE"
                 if nxt == "[" and msvcrt.kbhit():
                     c2 = msvcrt.getwch()
+                    if c2 in ("1", "2"):  # CSI-u / modifyOtherKeys Shift/Alt+Enter
+                        seq = c2
+                        while msvcrt.kbhit() and len(seq) < 10:
+                            c3 = msvcrt.getwch()
+                            seq += c3
+                            if c3 in ("u", "~"):
+                                break
+                        if ("\x1b[" + seq) in NEWLINE_SEQS:
+                            return "NEWLINE"
+                        return ""
                     if c2 == "3" and msvcrt.kbhit():
                         msvcrt.getwch()
                         return "DELETE"
@@ -958,6 +1045,16 @@ class RawTerminal:
                     keys.append("CTRL_W")
                     i += 2
                     continue
+                # Alt+Enter / Shift+Enter => newline (ESC+CR, CSI-u, xterm modifyOtherKeys)
+                if i + 1 < len(raw) and raw[i + 1] in ("\r", "\n"):
+                    keys.append("NEWLINE")
+                    i += 2
+                    continue
+                nl_seq = next((s for s in NEWLINE_SEQS if raw.startswith(s, i)), None)
+                if nl_seq:
+                    keys.append("NEWLINE")
+                    i += len(nl_seq)
+                    continue
                 if i + 2 < len(raw) and raw[i + 1] == "[":
                     c2 = raw[i + 2]
                     if c2 == "3" and i + 3 < len(raw) and raw[i + 3] == "~":
@@ -987,8 +1084,10 @@ class RawTerminal:
 
     @staticmethod
     def _map_common_char(ch: str) -> str:
-        if ch in ("\r", "\n"):
+        if ch == "\r":
             return "ENTER"
+        if ch == "\n":  # Ctrl+J (raw mode: real Enter is always \r)
+            return "NEWLINE"
         if ch == "\t":
             return "TAB"
         if ch in ("\x08", "\x7f"):
