@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
-    BitRail v2 (Agent-Native Kit) Auto-Setup for Claude Code, Antigravity (agy), and OpenAI Codex.
+    BitRail v2.1 Auto-Setup: Skills (br-*), Dual-Model Subagents, and `br @project` Launcher CLI.
 
 .EXAMPLE
-    .\setup.ps1                  # Global copy install for all detected CLIs
+    .\setup.ps1                  # Global copy install (skills + subagents + `br` CLI)
     .\setup.ps1 -Link            # Global live-link install (NTFS junctions, zero admin required)
-    .\setup.ps1 -Doctor          # Diagnose detected CLIs and installed br-* skills
+    .\setup.ps1 -Doctor          # Diagnose CLIs, `br` launcher, and installed br-* skills
     .\setup.ps1 -Project D:\app  # Bootstrap team repo (.agents/skills, .claude/, AGENTS.md, .bitrail/)
-    .\setup.ps1 -Uninstall       # Cleanly remove all br-* skills and bitrail-critic subagent
+    .\setup.ps1 -Uninstall       # Cleanly remove br-* skills, subagents, `br` shim, and profile hook
 #>
 [CmdletBinding()]
 param(
@@ -15,6 +15,7 @@ param(
     [string]$Project = "",
     [switch]$MemoryOnly,
     [string[]]$Agents = @(),
+    [switch]$NoProfileHook,
     [switch]$Force,
     [switch]$Uninstall,
     [switch]$Doctor
@@ -24,13 +25,20 @@ $ErrorActionPreference = "Stop"
 
 $KitRoot = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $SkillsSourceDir = Join-Path $KitRoot "skills"
-$ClaudeCriticSource = Join-Path $KitRoot "agents\claude\bitrail-critic.md"
+$ClaudeAgentsSourceDir = Join-Path $KitRoot "agents\claude"
 $SkeletonDir = Join-Path $KitRoot "templates\repo-skeleton"
+$BrPyPath = Join-Path $KitRoot "cli\br.py"
+$ProfileTemplatePath = Join-Path $KitRoot "cli\shims\bitrail-profile.ps1"
 
 $SkillNames = @("br-init", "br-impact", "br-spec", "br-critic", "br-ship")
+$ClaudeSubagents = @("bitrail-architect.md", "bitrail-critic.md")
 
 $UserHome = $HOME
 if (-not $UserHome) { $UserHome = $env:USERPROFILE }
+
+$LocalBinDir = Join-Path $UserHome ".local\bin"
+$BitrailConfigDir = Join-Path $UserHome ".config\bitrail"
+$InstalledProfileScript = Join-Path $BitrailConfigDir "profile.ps1"
 
 $CodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $UserHome ".codex" }
 $Targets = [ordered]@{
@@ -99,6 +107,104 @@ function Install-Directory([string]$Source, [string]$Destination, [bool]$UseLink
     }
 }
 
+function Get-PowerShellProfileCandidates {
+    $candidates = @()
+    if ($PROFILE) { $candidates += $PROFILE }
+    $docs = [Environment]::GetFolderPath("MyDocuments")
+    if ($docs) {
+        $candidates += (Join-Path $docs "WindowsPowerShell\Microsoft.PowerShell_profile.ps1")
+        $candidates += (Join-Path $docs "PowerShell\Microsoft.PowerShell_profile.ps1")
+    }
+    return ($candidates | Where-Object { $_ } | Select-Object -Unique)
+}
+
+function Install-BrLauncher {
+    if (-not (Test-Path -LiteralPath $LocalBinDir)) {
+        New-Item -ItemType Directory -Path $LocalBinDir -Force | Out-Null
+    }
+    if (-not (Test-Path -LiteralPath $BitrailConfigDir)) {
+        New-Item -ItemType Directory -Path $BitrailConfigDir -Force | Out-Null
+    }
+
+    # 1. Windows CMD shim (br.cmd) & Git Bash shim (br)
+    $brCmdPath = Join-Path $LocalBinDir "br.cmd"
+    $cmdContent = "@echo off`r`npython `"$BrPyPath`" %*`r`n"
+    [System.IO.File]::WriteAllText($brCmdPath, $cmdContent, [System.Text.UTF8Encoding]::new($false))
+
+    $brShPath = Join-Path $LocalBinDir "br"
+    $unixBrPy = $BrPyPath -replace "\\", "/"
+    $shContent = "#!/usr/bin/env bash`nexec python `"$unixBrPy`" `"`$@`"`n"
+    [System.IO.File]::WriteAllText($brShPath, $shContent, [System.Text.UTF8Encoding]::new($false))
+
+    # Ensure ~/.local/bin is in User PATH
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not $userPath) { $userPath = "" }
+    $parts = $userPath -split ";" | Where-Object { $_ }
+    $normTarget = $LocalBinDir.TrimEnd("\").ToLowerInvariant()
+    $inPath = $false
+    foreach ($p in $parts) {
+        if ($p.TrimEnd("\").ToLowerInvariant() -eq $normTarget) { $inPath = $true; break }
+    }
+    if (-not $inPath) {
+        $newPath = if ($userPath) { "$userPath;$LocalBinDir" } else { $LocalBinDir }
+        [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
+        $env:PATH = "$env:PATH;$LocalBinDir"
+        Write-Host "  [path  ] added $LocalBinDir to User PATH" -ForegroundColor Green
+    }
+    Write-Host "  [cli   ] br        -> $brCmdPath" -ForegroundColor Green
+
+    # 2. PowerShell AST wrapper & @project Tab-Completer
+    $tpl = [System.IO.File]::ReadAllText($ProfileTemplatePath, [System.Text.Encoding]::UTF8)
+    $rendered = $tpl.Replace("__BITRAIL_BR_PY__", $BrPyPath)
+    [System.IO.File]::WriteAllText($InstalledProfileScript, $rendered, [System.Text.UTF8Encoding]::new($false))
+
+    if (-not $NoProfileHook) {
+        $hookBlock = "# >>> bitrail >>>`r`nif (Test-Path `"$InstalledProfileScript`") { . `"$InstalledProfileScript`" }`r`n# <<< bitrail <<<"
+        foreach ($profPath in (Get-PowerShellProfileCandidates)) {
+            $profDir = Split-Path -Parent $profPath
+            if ((-not (Test-Path -LiteralPath $profPath)) -and (-not (Test-Path -LiteralPath $profDir))) {
+                continue
+            }
+            if (-not (Test-Path -LiteralPath $profDir)) {
+                New-Item -ItemType Directory -Path $profDir -Force | Out-Null
+            }
+            $existing = if (Test-Path -LiteralPath $profPath) {
+                [System.IO.File]::ReadAllText($profPath, [System.Text.Encoding]::UTF8)
+            } else { "" }
+
+            $pattern = "(?s)# >>> bitrail >>>.*?# <<< bitrail <<<"
+            if ($existing -match $pattern) {
+                $updated = [regex]::Replace($existing, $pattern, $hookBlock)
+            } else {
+                $sep = if ($existing -and (-not $existing.EndsWith("`n"))) { "`r`n`r`n" } elseif ($existing) { "`r`n" } else { "" }
+                $updated = $existing + $sep + $hookBlock + "`r`n"
+            }
+            if ($updated -ne $existing) {
+                [System.IO.File]::WriteAllText($profPath, $updated, [System.Text.UTF8Encoding]::new($false))
+            }
+            Write-Host "  [shell ] hooked @project AST + Tab-complete in $profPath" -ForegroundColor Green
+        }
+    }
+}
+
+function Uninstall-BrLauncher {
+    Remove-SafeTarget (Join-Path $LocalBinDir "br.cmd")
+    Remove-SafeTarget (Join-Path $LocalBinDir "br")
+    Remove-SafeTarget $InstalledProfileScript
+
+    $pattern = "(?s)\r?\n?# >>> bitrail >>>.*?# <<< bitrail <<<\r?\n?"
+    foreach ($profPath in (Get-PowerShellProfileCandidates)) {
+        if (Test-Path -LiteralPath $profPath) {
+            $existing = [System.IO.File]::ReadAllText($profPath, [System.Text.Encoding]::UTF8)
+            if ($existing -match "# >>> bitrail >>>") {
+                $cleaned = [regex]::Replace($existing, $pattern, "`r`n").TrimEnd() + "`r`n"
+                [System.IO.File]::WriteAllText($profPath, $cleaned, [System.Text.UTF8Encoding]::new($false))
+                Write-Host "  [shell ] removed BitRail hook from $profPath" -ForegroundColor Green
+            }
+        }
+    }
+}
+
 function Resolve-SelectedAgents([string[]]$Requested) {
     $parsed = @()
     foreach ($entry in $Requested) {
@@ -127,12 +233,14 @@ function Resolve-SelectedAgents([string[]]$Requested) {
 }
 
 if ($Doctor) {
-    Write-Host "=== BitRail v2 Doctor ===" -ForegroundColor Cyan
-    foreach ($tool in @("git", "python", "claude", "agy", "codex")) {
+    Write-Host "=== BitRail v2.1 Doctor ===" -ForegroundColor Cyan
+    foreach ($tool in @("git", "python", "br", "claude", "agy", "codex")) {
         $cmd = Get-Command $tool -ErrorAction SilentlyContinue
         $status = if ($cmd) { "FOUND ($($cmd.Source))" } else { "NOT FOUND" }
         Write-Host ("  Tool {0,-8}: {1}" -f $tool, $status)
     }
+    $profState = if (Test-Path -LiteralPath $InstalledProfileScript) { "INSTALLED ($InstalledProfileScript)" } else { "NOT INSTALLED" }
+    Write-Host ("  PS Hook      : {0}" -f $profState)
     Write-Host ""
     foreach ($key in $Targets.Keys) {
         $t = $Targets[$key]
@@ -142,15 +250,17 @@ if ($Doctor) {
             $skillMd = Join-Path $p "SKILL.md"
             if (Test-Path -LiteralPath $skillMd) {
                 $mode = if (Test-IsReparsePoint $p) { "INSTALLED (LINK)" } else { "INSTALLED (COPY)" }
-                Write-Host ("  - {0,-12}: {1}" -f $sk, $mode) -ForegroundColor Green
+                Write-Host ("  - {0,-16}: {1}" -f $sk, $mode) -ForegroundColor Green
             } else {
-                Write-Host ("  - {0,-12}: NOT INSTALLED" -f $sk) -ForegroundColor DarkGray
+                Write-Host ("  - {0,-16}: NOT INSTALLED" -f $sk) -ForegroundColor DarkGray
             }
         }
         if ($t.AgentsDir) {
-            $criticPath = Join-Path $t.AgentsDir "bitrail-critic.md"
-            $cState = if (Test-Path -LiteralPath $criticPath) { "INSTALLED" } else { "NOT INSTALLED" }
-            Write-Host ("  - {0,-12}: {1}" -f "critic-agent", $cState)
+            foreach ($sub in $ClaudeSubagents) {
+                $subPath = Join-Path $t.AgentsDir $sub
+                $sState = if (Test-Path -LiteralPath $subPath) { "INSTALLED" } else { "NOT INSTALLED" }
+                Write-Host ("  - {0,-16}: {1}" -f ($sub -replace '\.md$',''), $sState)
+            }
         }
     }
     exit 0
@@ -169,7 +279,9 @@ if ($Project) {
             Remove-SafeTarget (Join-Path $ProjRoot ".agents\skills\$sk")
             Remove-SafeTarget (Join-Path $ProjRoot ".claude\skills\$sk")
         }
-        Remove-SafeTarget (Join-Path $ProjRoot ".claude\agents\bitrail-critic.md")
+        foreach ($sub in $ClaudeSubagents) {
+            Remove-SafeTarget (Join-Path $ProjRoot ".claude\agents\$sub")
+        }
         Write-Host "Done. Repository memory (.bitrail/ and AGENTS.md) was preserved." -ForegroundColor Green
         exit 0
     }
@@ -179,15 +291,17 @@ if ($Project) {
         foreach ($sk in $SkillNames) {
             $src = Join-Path $SkillsSourceDir $sk
             $m1 = Install-Directory -Source $src -Destination (Join-Path $ProjRoot ".agents\skills\$sk") -UseLink ([bool]$Link)
-            $m2 = Install-Directory -Source $src -Destination (Join-Path $ProjRoot ".claude\skills\$sk") -UseLink ([bool]$Link)
+            Install-Directory -Source $src -Destination (Join-Path $ProjRoot ".claude\skills\$sk") -UseLink ([bool]$Link) | Out-Null
             Write-Host ("  [skill] {0,-10} -> .agents/skills & .claude/skills ({1})" -f $sk, $m1) -ForegroundColor Green
         }
         $projClaudeAgents = Join-Path $ProjRoot ".claude\agents"
         if (-not (Test-Path -LiteralPath $projClaudeAgents)) {
             New-Item -ItemType Directory -Path $projClaudeAgents -Force | Out-Null
         }
-        Copy-Item -LiteralPath $ClaudeCriticSource -Destination (Join-Path $projClaudeAgents "bitrail-critic.md") -Force
-        Write-Host "  [agent] bitrail-critic -> .claude/agents/bitrail-critic.md" -ForegroundColor Green
+        foreach ($sub in $ClaudeSubagents) {
+            Copy-Item -LiteralPath (Join-Path $ClaudeAgentsSourceDir $sub) -Destination (Join-Path $projClaudeAgents $sub) -Force
+            Write-Host "  [agent] $sub -> .claude/agents/$sub" -ForegroundColor Green
+        }
     }
 
     $skeletonFiles = @(
@@ -212,7 +326,7 @@ if ($Project) {
             Write-Host "  [memory] kept existing $rel" -ForegroundColor DarkGray
         }
     }
-    Write-Host "`nNext step: open claude, agy, or codex in '$ProjRoot' and run /br-init (or 'use br-init')." -ForegroundColor Cyan
+    Write-Host "`nNext step: run 'br add $(Split-Path -Leaf $ProjRoot) `"$ProjRoot`"' or open your CLI and run /br-init." -ForegroundColor Cyan
     exit 0
 }
 
@@ -224,21 +338,25 @@ if ($SelectedAgents.Count -eq 0) {
 }
 
 if ($Uninstall) {
-    Write-Host "Uninstalling global BitRail (br-*) skills..." -ForegroundColor Cyan
+    Write-Host "Uninstalling global BitRail (br-* skills, subagents, and br CLI)..." -ForegroundColor Cyan
     foreach ($ag in $SelectedAgents) {
         $t = $Targets[$ag]
         foreach ($sk in $SkillNames) {
             Remove-SafeTarget (Join-Path $t.SkillsDir $sk)
         }
         if ($t.AgentsDir) {
-            Remove-SafeTarget (Join-Path $t.AgentsDir "bitrail-critic.md")
+            foreach ($sub in $ClaudeSubagents) {
+                Remove-SafeTarget (Join-Path $t.AgentsDir $sub)
+            }
         }
         Write-Host "  [$ag] removed br-* skills from $($t.SkillsDir)" -ForegroundColor Green
     }
+    Uninstall-BrLauncher
+    Write-Host "  [cli ] removed br launcher shim (config preserved in ~/.config/bitrail/config.json)" -ForegroundColor Green
     exit 0
 }
 
-Write-Host "Installing BitRail v2 globally for: $($SelectedAgents -join ', ')" -ForegroundColor Cyan
+Write-Host "Installing BitRail v2.1 globally for: $($SelectedAgents -join ', ')" -ForegroundColor Cyan
 foreach ($ag in $SelectedAgents) {
     $t = $Targets[$ag]
     foreach ($sk in $SkillNames) {
@@ -251,10 +369,13 @@ foreach ($ag in $SelectedAgents) {
         if (-not (Test-Path -LiteralPath $t.AgentsDir)) {
             New-Item -ItemType Directory -Path $t.AgentsDir -Force | Out-Null
         }
-        $criticDst = Join-Path $t.AgentsDir "bitrail-critic.md"
-        Remove-SafeTarget $criticDst
-        Copy-Item -LiteralPath $ClaudeCriticSource -Destination $criticDst -Force
-        Write-Host ("  [{0,-6}] {1,-10} -> {2} (COPY)" -f $ag, "critic", $criticDst) -ForegroundColor Green
+        foreach ($sub in $ClaudeSubagents) {
+            $subDst = Join-Path $t.AgentsDir $sub
+            Remove-SafeTarget $subDst
+            Copy-Item -LiteralPath (Join-Path $ClaudeAgentsSourceDir $sub) -Destination $subDst -Force
+            Write-Host ("  [{0,-6}] {1,-10} -> {2} (COPY)" -f $ag, ($sub -replace 'bitrail-|\.md',''), $subDst) -ForegroundColor Green
+        }
     }
 }
-Write-Host "`nBitRail v2 ready! Available skills: br-init, br-impact, br-spec, br-critic, br-ship" -ForegroundColor Cyan
+Install-BrLauncher
+Write-Host "`nBitRail v2.1 ready! Try: 'br scan D:\Projects' and 'br @project' (reload shell or dot-source `$PROFILE for @<Tab>)." -ForegroundColor Cyan

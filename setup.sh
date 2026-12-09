@@ -1,17 +1,26 @@
 #!/usr/bin/env bash
-# BitRail v2 (Agent-Native Kit) Auto-Setup for Claude Code, Antigravity (agy), and OpenAI Codex.
+# BitRail v2.1 Auto-Setup: Skills (br-*), Dual-Model Subagents, and `br @project` Launcher CLI.
 set -euo pipefail
 
 KIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILLS_SRC="$KIT_ROOT/skills"
-CLAUDE_CRITIC_SRC="$KIT_ROOT/agents/claude/bitrail-critic.md"
+CLAUDE_AGENTS_SRC="$KIT_ROOT/agents/claude"
 SKELETON_DIR="$KIT_ROOT/templates/repo-skeleton"
+BR_PY="$KIT_ROOT/cli/br.py"
+COMPLETION_SRC="$KIT_ROOT/cli/shims/bitrail-completion.sh"
+
 SKILLS=("br-init" "br-impact" "br-spec" "br-critic" "br-ship")
+CLAUDE_SUBAGENTS=("bitrail-architect.md" "bitrail-critic.md")
+
+LOCAL_BIN="$HOME/.local/bin"
+BITRAIL_CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/bitrail"
+COMPLETION_DST="$BITRAIL_CFG_DIR/completion.sh"
 
 USE_LINK=0
 PROJECT_DIR=""
 MEMORY_ONLY=0
 AGENTS_CSV=""
+NO_PROFILE_HOOK=0
 FORCE=0
 UNINSTALL=0
 DOCTOR=0
@@ -25,9 +34,10 @@ Options:
   --project <dir>      Bootstrap a team repository (.agents/skills, .claude/, AGENTS.md, .bitrail/)
   --memory-only        With --project, create only AGENTS.md + .bitrail/ skeleton (no repo skill copies)
   --agents <csv>       Comma-separated targets: claude,agy,codex (default: auto-detect)
+  --no-profile-hook    Do not append PATH/completion block to ~/.bashrc or ~/.zshrc
   --force              With --project, overwrite existing memory skeleton files
-  --uninstall          Cleanly remove all br-* skills and bitrail-critic subagent
-  --doctor             Diagnose detected CLIs and installed br-* skills
+  --uninstall          Cleanly remove br-* skills, subagents, br shim, and shell completion hook
+  --doctor             Diagnose detected CLIs, br launcher, and installed br-* skills
   -h, --help           Show this help
 EOF
 }
@@ -38,6 +48,7 @@ while [[ $# -gt 0 ]]; do
     --project) PROJECT_DIR="$2"; shift 2 ;;
     --memory-only) MEMORY_ONLY=1; shift ;;
     --agents) AGENTS_CSV="$2"; shift 2 ;;
+    --no-profile-hook) NO_PROFILE_HOOK=1; shift ;;
     --force) FORCE=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --doctor) DOCTOR=1; shift ;;
@@ -88,9 +99,71 @@ install_dir() {
   fi
 }
 
+install_br_launcher() {
+  mkdir -p "$LOCAL_BIN" "$BITRAIL_CFG_DIR"
+  cat > "$LOCAL_BIN/br" <<EOF
+#!/usr/bin/env bash
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 "$BR_PY" "\$@"
+else
+  exec python "$BR_PY" "\$@"
+fi
+EOF
+  chmod +x "$LOCAL_BIN/br"
+  cp "$COMPLETION_SRC" "$COMPLETION_DST"
+  printf "  [cli   ] %-10s -> %s\n" "br" "$LOCAL_BIN/br"
+
+  if [[ "$NO_PROFILE_HOOK" -eq 0 ]]; then
+    local hook_block
+    hook_block=$(cat <<EOF
+# >>> bitrail >>>
+export PATH="\$HOME/.local/bin:\$PATH"
+[ -f "$COMPLETION_DST" ] && . "$COMPLETION_DST"
+# <<< bitrail <<<
+EOF
+)
+    for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+      if [[ -f "$rc" ]]; then
+        if grep -q "# >>> bitrail >>>" "$rc"; then
+          python3 -c '
+import re, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+block = sys.argv[2]
+txt = p.read_text(encoding="utf-8")
+txt = re.sub(r"(?s)# >>> bitrail >>>.*?# <<< bitrail <<<", block, txt)
+p.write_text(txt, encoding="utf-8")
+' "$rc" "$hook_block" 2>/dev/null || true
+        else
+          printf "\n%s\n" "$hook_block" >> "$rc"
+        fi
+        printf "  [shell ] hooked PATH + @project Tab-complete in %s\n" "$rc"
+      fi
+    done
+  fi
+}
+
+uninstall_br_launcher() {
+  remove_safe "$LOCAL_BIN/br"
+  remove_safe "$COMPLETION_DST"
+  for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+    if [[ -f "$rc" ]] && grep -q "# >>> bitrail >>>" "$rc"; then
+      python3 -c '
+import re, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+txt = re.sub(r"(?s)\n?# >>> bitrail >>>.*?# <<< bitrail <<<\n?", "\n", txt)
+p.write_text(txt, encoding="utf-8")
+' "$rc" 2>/dev/null || true
+      printf "  [shell ] removed BitRail hook from %s\n" "$rc"
+    fi
+  done
+}
+
 if [[ "$DOCTOR" -eq 1 ]]; then
-  echo "=== BitRail v2 Doctor ==="
-  for tool in git python3 python claude agy codex; do
+  echo "=== BitRail v2.1 Doctor ==="
+  for tool in git python3 python br claude agy codex; do
     if command -v "$tool" >/dev/null 2>&1; then
       printf "  Tool %-8s: FOUND (%s)\n" "$tool" "$(command -v "$tool")"
     else
@@ -105,17 +178,19 @@ if [[ "$DOCTOR" -eq 1 ]]; then
       p="$sdir/$sk"
       if [[ -f "$p/SKILL.md" ]]; then
         if [[ -L "$p" ]]; then mode="INSTALLED (LINK)"; else mode="INSTALLED (COPY)"; fi
-        printf "  - %-12s: %s\n" "$sk" "$mode"
+        printf "  - %-16s: %s\n" "$sk" "$mode"
       else
-        printf "  - %-12s: NOT INSTALLED\n" "$sk"
+        printf "  - %-16s: NOT INSTALLED\n" "$sk"
       fi
     done
     if [[ "$ag" == "claude" ]]; then
-      if [[ -f "$HOME/.claude/agents/bitrail-critic.md" ]]; then
-        printf "  - %-12s: INSTALLED\n" "critic-agent"
-      else
-        printf "  - %-12s: NOT INSTALLED\n" "critic-agent"
-      fi
+      for sub in "${CLAUDE_SUBAGENTS[@]}"; do
+        if [[ -f "$HOME/.claude/agents/$sub" ]]; then
+          printf "  - %-16s: INSTALLED\n" "${sub%.md}"
+        else
+          printf "  - %-16s: NOT INSTALLED\n" "${sub%.md}"
+        fi
+      done
     fi
   done
   exit 0
@@ -132,7 +207,9 @@ if [[ -n "$PROJECT_DIR" ]]; then
       remove_safe "$PROJ_ROOT/.agents/skills/$sk"
       remove_safe "$PROJ_ROOT/.claude/skills/$sk"
     done
-    remove_safe "$PROJ_ROOT/.claude/agents/bitrail-critic.md"
+    for sub in "${CLAUDE_SUBAGENTS[@]}"; do
+      remove_safe "$PROJ_ROOT/.claude/agents/$sub"
+    done
     echo "Done. Repository memory (.bitrail/ and AGENTS.md) was preserved."
     exit 0
   fi
@@ -145,8 +222,10 @@ if [[ -n "$PROJECT_DIR" ]]; then
       printf "  [skill] %-10s -> .agents/skills & .claude/skills (%s)\n" "$sk" "$m1"
     done
     mkdir -p "$PROJ_ROOT/.claude/agents"
-    cp "$CLAUDE_CRITIC_SRC" "$PROJ_ROOT/.claude/agents/bitrail-critic.md"
-    echo "  [agent] bitrail-critic -> .claude/agents/bitrail-critic.md"
+    for sub in "${CLAUDE_SUBAGENTS[@]}"; do
+      cp "$CLAUDE_AGENTS_SRC/$sub" "$PROJ_ROOT/.claude/agents/$sub"
+      echo "  [agent] $sub -> .claude/agents/$sub"
+    done
   fi
 
   for rel in "AGENTS.md" "CLAUDE.md" ".bitrail/context.md" ".bitrail/rules.md" ".bitrail/decisions.md" ".bitrail/areas/.gitkeep"; do
@@ -160,7 +239,7 @@ if [[ -n "$PROJECT_DIR" ]]; then
     fi
   done
   echo ""
-  echo "Next step: open claude, agy, or codex in '$PROJ_ROOT' and run /br-init (or 'use br-init')."
+  echo "Next step: run 'br add $(basename "$PROJ_ROOT") \"$PROJ_ROOT\"' or open your CLI and run /br-init."
   exit 0
 fi
 
@@ -187,19 +266,25 @@ if [[ "${#SELECTED[@]}" -eq 0 ]]; then
 fi
 
 if [[ "$UNINSTALL" -eq 1 ]]; then
-  echo "Uninstalling global BitRail (br-*) skills..."
+  echo "Uninstalling global BitRail (br-* skills, subagents, and br CLI)..."
   for ag in "${SELECTED[@]}"; do
     sdir="$(skills_dir_for "$ag")"
     for sk in "${SKILLS[@]}"; do
       remove_safe "$sdir/$sk"
     done
-    [[ "$ag" == "claude" ]] && remove_safe "$HOME/.claude/agents/bitrail-critic.md"
+    if [[ "$ag" == "claude" ]]; then
+      for sub in "${CLAUDE_SUBAGENTS[@]}"; do
+        remove_safe "$HOME/.claude/agents/$sub"
+      done
+    fi
     echo "  [$ag] removed br-* skills from $sdir"
   done
+  uninstall_br_launcher
+  echo "  [cli ] removed br launcher shim (config preserved in ~/.config/bitrail/config.json)"
   exit 0
 fi
 
-echo "Installing BitRail v2 globally for: ${SELECTED[*]}"
+echo "Installing BitRail v2.1 globally for: ${SELECTED[*]}"
 for ag in "${SELECTED[@]}"; do
   sdir="$(skills_dir_for "$ag")"
   for sk in "${SKILLS[@]}"; do
@@ -208,10 +293,14 @@ for ag in "${SELECTED[@]}"; do
   done
   if [[ "$ag" == "claude" ]]; then
     mkdir -p "$HOME/.claude/agents"
-    remove_safe "$HOME/.claude/agents/bitrail-critic.md"
-    cp "$CLAUDE_CRITIC_SRC" "$HOME/.claude/agents/bitrail-critic.md"
-    printf "  [%-6s] %-10s -> %s (COPY)\n" "$ag" "critic" "$HOME/.claude/agents/bitrail-critic.md"
+    for sub in "${CLAUDE_SUBAGENTS[@]}"; do
+      remove_safe "$HOME/.claude/agents/$sub"
+      cp "$CLAUDE_AGENTS_SRC/$sub" "$HOME/.claude/agents/$sub"
+      short="${sub#bitrail-}"
+      printf "  [%-6s] %-10s -> %s (COPY)\n" "$ag" "${short%.md}" "$HOME/.claude/agents/$sub"
+    done
   fi
 done
+install_br_launcher
 echo ""
-echo "BitRail v2 ready! Available skills: br-init, br-impact, br-spec, br-critic, br-ship"
+echo "BitRail v2.1 ready! Try: 'br scan ~/Projects' and 'br @project' (reload shell for @<Tab> completion)."

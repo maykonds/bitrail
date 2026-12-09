@@ -1,6 +1,7 @@
 ---
 name: bitrail-critic
 description: Isolated read-only Blind Critic. Evaluates ONLY a Spec (or acceptance criteria), git diff, legacy impact callers, and .bitrail/rules.md without implementation confirmation bias.
+model: opus
 tools: Read, Grep, Glob, Bash
 ---
 

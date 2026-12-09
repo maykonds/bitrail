@@ -1,20 +1,11 @@
-# BitRail — Lean Agent-Native Spec & Legacy Kit
+# BitRail — Cockpit TUI, `br @project` Launcher & Agent-Native Kit
 
-**BitRail** transforms **Claude Code (`claude`)**, **Antigravity (`agy`)**, and **OpenAI Codex (`codex`)** with an on-demand, zero-bloat engineering workflow: **proportional Spec-Driven development**, **deterministic Git legacy impact mapping (0 tokens)**, **isolated Blind Critic review**, **line-budgeted architectural memory (`.bitrail/`)**, and **QA-ready Pull Requests** — with **zero wrapper tax** and **zero rigid gates blocking you on messy real-world toolchains**.
+**BitRail** supercharges **Claude Code (`claude`)**, **Antigravity (`agy`)**, and **OpenAI Codex (`codex`)** with:
+1. **Ultra-Lightweight Cockpit TUI (`br`, `< 50ms` startup, 0 external deps):** Visual `@project` & `/br-*` live autocomplete popup, 1-key agent switch (`a`), Fast/Plan toggle (`m`), multi-repo selection (`Space`), and `Stay: ON` suspension — handing **100% of the real terminal** to the official agent CLI (just like `lazygit` opens `nvim`) and returning cleanly when done!
+2. **Zero-Token Demand & Stage Telemetry (`ledger.jsonl` + `br stats`):** Automatically reads native on-disk JSONL transcripts after every session to audit **how many human instructions/turns** a demand took, **exact tokens & cache hit %**, **Main (Fast) vs. Subagent (Strong) stage breakdown**, and **estimated API USD value** — with 1-key **`r` Resume** that accumulates metrics across follow-up sessions!
+3. **Automatic Dual-Model Stage Balancing:** Main interactive sessions run snappy & cheap on the **Executor** model (`sonnet`, `gemini-4-carbon-medium`, `gpt-6.2-sol` medium), while `/br-spec` and `/br-critic` **automatically burst up to Strong read-only subagents** (`opus`, `pro`) for architecture and unbiased Blind Critic review.
 
-> *"Use zero ceremony when adding a log line. Pull in surgical specs, legacy co-change maps, and an unbiased Blind Critic when changing coupled systems."*
-
----
-
-## Why Agent-Native BitRail (v2)?
-
-- **Proportional Ceremony (0s overhead on small tasks):** Trivial 1–2 file tasks run directly in your native CLI guided only by a `< 60`-line `AGENTS.md`. Invoke skills **only** when complexity warrants them.
-- **Messy-Repo Friendly:** Focused verification runs targeted module tests instead of stalling on flaky global suites, and `br-ship` automatically cleans dirty SDK/toolchain noise (`android/local.properties`, `Generated.xcconfig`, etc.) before commit.
-- **True Blind Critic (Zero Confirmation Bias):** `br-critic` spawns an isolated, strictly read-only subagent that sees **only** your Spec, `git diff`, legacy callers, and `.bitrail/rules.md` — never your implementation chat history.
-- **0-Token Legacy Impact & Memory Budgets:** Bundled zero-dependency Python stdlib helpers (`impact.py` and `check_memory.py`) uncover historical Git co-change coupling in `< 1.5s` and enforce strict line caps on `.bitrail/` memory.
-- **1-Second Auto-Setup & Clean Uninstall:** Install globally across `claude`, `agy`, and `codex` (with live-link support so `git pull` updates everything) or bootstrap a shared team repository.
-
-*(Looking for the original v1 Go/Bubble Tea FSM orchestrator? It is permanently preserved on branch `archive/v1-go-orchestrator` and tag `v0.2.0-v1-archive`.)*
+> *"Zero ceremony and fast models when adding a log line. Surgical specs, 0-token Git co-change maps, top-tier reasoning subagents, and exact token/turn visibility when changing coupled systems."*
 
 ---
 
@@ -23,97 +14,86 @@
 ### Windows (PowerShell)
 
 ```powershell
-# Recommended: Global live-link install (NTFS junctions, no Admin required — git pull updates live!)
 .\setup.ps1 -Link
-
-# Or standard global copy install
-.\setup.ps1
-
-# Check detected CLIs and installation health
-.\setup.ps1 -Doctor
+. $PROFILE                 # Reload current PowerShell tab (new tabs load automatically)
+br scan D:\Projects        # Auto-discover all your Git repositories in < 0.5s
+br                         # Launch the BitRail Cockpit TUI!
 ```
 
-### macOS / Linux (Bash)
+### macOS / Linux (Bash / Zsh)
 
 ```bash
-chmod +x setup.sh
-
-# Recommended: Global live-link install
-./setup.sh --link
-
-# Check detected CLIs and installation health
-./setup.sh --doctor
-```
-
-### Team Repository Setup (Share via Git)
-
-```powershell
-# Windows: installs skills into .agents/skills/ (agy + codex) & .claude/ (claude) + memory skeleton
-.\setup.ps1 -Project D:\Projects\my-app
-
-# Or create ONLY the AGENTS.md + .bitrail/ memory skeleton (if teammates install skills globally)
-.\setup.ps1 -Project D:\Projects\my-app -MemoryOnly
-```
-
-```bash
-# macOS / Linux
-./setup.sh --project /path/to/my-app
-./setup.sh --project /path/to/my-app --memory-only
-```
-
-### Clean Uninstall
-
-All skills use the `br-` namespace so removal never touches your other customizations:
-
-```powershell
-.\setup.ps1 -Uninstall
-.\setup.ps1 -Project D:\Projects\my-app -Uninstall
-```
-
-```bash
-./setup.sh --uninstall
-./setup.sh --project /path/to/my-app --uninstall
+chmod +x setup.sh && ./setup.sh --link
+source ~/.bashrc           # or ~/.zshrc
+br scan ~/Projects
+br                         # Launch the BitRail Cockpit TUI!
 ```
 
 ---
 
-## Daily Workflow: When to Use What
+## Spotlight Cockpit TUI (`br`) Keybindings
 
-| Situation | What to Run | What Happens |
+Launch anytime by typing **`br`** from any folder — the prompt (`❯`) opens **immediately ready to type**, while the single adaptive list below automatically switches between **Recent Demands & Stage Audit**, **`@projects`**, and **`/br-*` skills**:
+
+| Key | Action |
+| --- | --- |
+| `@<text>` / `/<text>` + `Tab` | Live filter & autocomplete `@projects` (supports multi-repo `@app @api`) or `/br-*` skills |
+| `Enter` | Launch native interactive CLI (`claude`, `agy`, or `codex`) in resolved `@project(s)` |
+| `Ctrl+A` *(or `F2`, or `a` in list)* | Cycle active CLI (`claude` -> `agy` -> `codex`) |
+| `Ctrl+P` *(or `F3`, or `m` in list)* | Toggle stage mode: **`FAST`** *(Executor + Strong Subagents)* <-> **`PLAN`** *(Full Strong Plan Mode)* |
+| `Ctrl+X` *(or `F4`, or `x` in list)* | Toggle **`Stay:ON`** *(return to Cockpit & show audit)* <-> **`Stay:OFF`** *(exit & print 1-line receipt)* |
+| `Ctrl+R` *(or `r` in list)* | **Resume** the highlighted conversation and accumulate turns + tokens into that demand |
+| `↓` *(when prompt is empty)* | Focus the Recent Demands list for single-key navigation (`a`, `m`, `x`, `r`, `s`, `q`) |
+| `Esc` | Clears typed prompt (or quits Cockpit when prompt is already empty) |
+
+---
+
+## Direct CLI Commands (`br @project` & `br stats`)
+
+Prefer launching straight from the command line? Every direct run is **also audited automatically** on exit:
+
+```bash
+# Jump straight into a quick task from any folder (prints 1-line token/turn receipt on exit)
+br @bill "add correlation_id to payment error log"
+
+# Multi-repo demand: opens in @bill and mounts @mdev_server via --add-dir
+br @bill @mdev_server "/br-spec sync invoice status payload"
+
+# Deep interactive planning session (Claude uses `opusplan`: Opus in Plan -> auto-Sonnet on edit!)
+br plan @bill "redesign offline sync queue"
+
+# View demand audit table (avg human instructions/demand, cache %, Main vs Subagent tokens, Est. USD)
+br stats
+
+# Resume the most recent audited demand from anywhere
+br resume
+
+# Switch default CLI or customize Fast / Strong model pairs
+br use agy
+br models
+br models set agy.fast_model gemini-4-hydrogen-medium
+```
+
+---
+
+## On-Demand Skills (`br-*`)
+
+| Skill | Stage Model | Purpose |
 | --- | --- | --- |
-| **First time in a repo** | `/br-init` *(or `"use br-init"`)* | Maps real manifests, targeted test commands, and toolchain noise files into `AGENTS.md` (<= 60 lines) + `.bitrail/{context,rules,decisions}.md`. |
-| **Documenting a tricky legacy module** | `/br-init area billing` | Runs `impact.py` and writes `.bitrail/areas/billing.md` (`paths:` + `## Armadilhas`), loaded progressively only when touching those files. |
-| **Trivial task** *(log variable, copy, 1-file fix)* | **Nothing!** Just ask the CLI directly | Agent reads `AGENTS.md`, edits directly, runs targeted test. Done in seconds. |
-| **Checking hidden coupling before editing** | `/br-impact lib/billing/` | Computes 500-commit co-change partners, 90-day hotspots, external `git grep` callers, test coverage gaps, and matching `.bitrail/areas/*.md` (0 LLM tokens). |
-| **Medium / complex / legacy demand** | `/br-spec <demand>` | Runs `br-impact`, asks <= 3–5 questions *only* if ambiguous, writes `.bitrail/specs/active/<slug>.md` (`Done When`, `Edge Cases`, `QA Scenarios`), pauses for `"ok"`, then implements flexibly. |
-| **Pre-PR unbiased code review** | `/br-critic` | Spawns an isolated read-only subagent (`bitrail-critic` in Claude, `research` in AGY, review subagent in Codex) to audit `Spec + git diff + callers`. |
-| **Clean commit & QA-ready PR** | `/br-ship` | Reverts dirty toolchain mutations (`local.properties`, etc.), checks `.bitrail/` line budgets, and generates/opens a structured QA PR (`gh` / `tea` / Markdown). |
+| **`/br-init`** | Fast *(+ Strong optional)* | Maps real manifests, targeted module test commands, and SDK noise files (`android/local.properties`, etc.) into `AGENTS.md` (`<= 60` lines) + `.bitrail/`. Use `/br-init area <name>` for `.bitrail/areas/<name>.md`. |
+| **`/br-impact`** | **0 Tokens** (Git plumbing) | Runs `impact.py` (`< 1.5s`): 500-commit co-change partners, 90-day hotspots, external `git grep` callers, test coverage gaps, and matching `.bitrail/areas/*.md`. |
+| **`/br-spec`** | **Strong Subagent -> Fast Dev** | Runs `br-impact`, bursts to `bitrail-architect` (`opus` / `pro`), asks `<= 3–5` questions *only* if ambiguous, writes `.bitrail/specs/active/<slug>.md`, pauses for `"ok"`, then implements on the Fast session model. |
+| **`/br-critic`** | **Strong Read-Only Subagent** | Spawns an isolated `bitrail-critic` (`opus` / `pro`) seeing **only** `Spec + git diff + callers + rules.md` (zero confirmation bias). |
+| **`/br-ship`** | Fast Session | Reverts auto-mutated toolchain noise (`local.properties`, `Generated.xcconfig`), checks `.bitrail/` line budgets (`check_memory.py`), and packages/opens a QA-ready PR (`gh` / `tea` / Markdown). |
 
 ---
 
-## Repository Structure
+## Team Sharing & Clean Uninstall
 
-```text
-setup.ps1                                 Windows auto-setup (copy, -Link junctions, -Project, -Doctor, -Uninstall)
-setup.sh                                  macOS/Linux auto-setup (copy, --link, --project, --doctor, --uninstall)
-agents/claude/bitrail-critic.md           Native read-only Blind Critic subagent for Claude Code
-skills/
-  br-init/                                Repo memory bootstrap, legacy area mapping, & scripts/check_memory.py
-  br-impact/                              Deterministic Git legacy impact map (scripts/impact.py)
-  br-spec/                                On-demand proportional Discovery + Spec workflow
-  br-critic/                              Multi-CLI isolated Blind Critic orchestrator & rubric
-  br-ship/                                Toolchain hygiene cleaner & QA-ready PR generator
-templates/repo-skeleton/                  Minimal AGENTS.md + CLAUDE.md + .bitrail/ skeleton for team repos
+```powershell
+.\setup.ps1 -Project D:\Projects\my-app
+.\setup.ps1 -Doctor
+.\setup.ps1 -Uninstall
 ```
 
----
-
-## Memory Line Budgets (Anti-Context-Bloat)
-
-Validated deterministically by `python skills/br-init/scripts/check_memory.py --strict`:
-
-- `AGENTS.md` — **<= 60 lines** (always-on entry point; `CLAUDE.md` imports `@AGENTS.md`)
-- `.bitrail/context.md` — **<= 160 lines** (modules, entrypoints, boundaries)
-- `.bitrail/rules.md` — **<= 120 lines** (invariants, targeted test commands, toolchain noise list)
-- `.bitrail/decisions.md` — **<= 150 lines** (active ADRs)
-- `.bitrail/areas/<area>.md` — **<= 100 lines each** (loaded on demand via `paths:` globs + `## Armadilhas`)
+*(Original v1 Go/Bubble Tea FSM orchestrator is archived on branch `archive/v1-go-orchestrator` and tag `v0.2.0-v1-archive`.)*
