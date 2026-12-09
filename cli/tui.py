@@ -919,6 +919,8 @@ class RawTerminal:
             time.sleep(0.005)
             if msvcrt.kbhit():
                 nxt = msvcrt.getwch()
+                if nxt in ("\x7f", "\x08"):
+                    return "CTRL_W"
                 if nxt == "[" and msvcrt.kbhit():
                     c2 = msvcrt.getwch()
                     if c2 == "3" and msvcrt.kbhit():
@@ -951,6 +953,11 @@ class RawTerminal:
         while i < len(raw):
             ch = raw[i]
             if ch == "\x1b":
+                # Alt+Backspace (ESC + DEL/BS) => delete previous word, not ESC (which clears the prompt)
+                if i + 1 < len(raw) and raw[i + 1] in ("\x7f", "\x08"):
+                    keys.append("CTRL_W")
+                    i += 2
+                    continue
                 if i + 2 < len(raw) and raw[i + 1] == "[":
                     c2 = raw[i + 2]
                     if c2 == "3" and i + 3 < len(raw) and raw[i + 3] == "~":
