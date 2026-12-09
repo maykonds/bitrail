@@ -1,12 +1,13 @@
-# Compiled binaries and build artifacts
-/koda
+# Python bytecode & OS noise
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+
+# Active scratch specs
+.bitrail/specs/active/
+
+# Legacy build artifacts (ignored if present locally)
 /bitrail
 /bitrail.exe
 *.exe
-*.test
-*.out
-coverage.txt
-
-# Local UI preview mockup & screenshots
-tui-preview.html
-tui-print.png
