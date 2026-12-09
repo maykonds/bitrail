@@ -17,6 +17,18 @@ from telemetry import fmt_duration, fmt_tokens
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 # Shift/Alt+Enter as sent by terminals with CSI-u (kitty/WezTerm/foot) or xterm modifyOtherKeys
+WORD_SEQS = {
+    "\x1b[1;5D": "WORD_LEFT",
+    "\x1b[1;3D": "WORD_LEFT",
+    "\x1b[5D": "WORD_LEFT",
+    "\x1b[1;5C": "WORD_RIGHT",
+    "\x1b[1;3C": "WORD_RIGHT",
+    "\x1b[5C": "WORD_RIGHT",
+    "\x1bOd": "WORD_LEFT",
+    "\x1bOc": "WORD_RIGHT",
+    "\x1bb": "WORD_LEFT",
+    "\x1bf": "WORD_RIGHT",
+}
 NEWLINE_SEQS = ("\x1b[13;2u", "\x1b[13;3u", "\x1b[27;2;13~", "\x1b[27;3;13~")
 
 # Tokyo Night ANSI 256-color palette
@@ -528,6 +540,16 @@ class CockpitState:
             self.cursor = min(len(self.prompt), self.cursor + 1)
             self.ac_idx = 0
             return None
+        if key == "WORD_LEFT":
+            m = re.search(r"\S+\s*$", self.prompt[: self.cursor])
+            self.cursor = m.start() if m else 0
+            self.ac_idx = 0
+            return None
+        if key == "WORD_RIGHT":
+            m = re.compile(r"\s*\S+").match(self.prompt, self.cursor)
+            self.cursor = m.end() if m else len(self.prompt)
+            self.ac_idx = 0
+            return None
         if key == "HOME":
             self.cursor = self.prompt.rfind("\n", 0, self.cursor) + 1
             self.ac_idx = 0
@@ -983,6 +1005,8 @@ class RawTerminal:
                 "P": "DOWN",
                 "K": "LEFT",
                 "M": "RIGHT",
+                "s": "WORD_LEFT",
+                "t": "WORD_RIGHT",
                 "G": "HOME",
                 "O": "END",
                 "S": "DELETE",
@@ -1000,13 +1024,15 @@ class RawTerminal:
                     return "NEWLINE"
                 if nxt == "[" and msvcrt.kbhit():
                     c2 = msvcrt.getwch()
-                    if c2 in ("1", "2"):  # CSI-u / modifyOtherKeys Shift/Alt+Enter
+                    if c2 in ("1", "2"):  # CSI-u / modifyOtherKeys Shift/Alt+Enter, or Ctrl+Arrow (CSI 1;5D)
                         seq = c2
                         while msvcrt.kbhit() and len(seq) < 10:
                             c3 = msvcrt.getwch()
                             seq += c3
-                            if c3 in ("u", "~"):
+                            if c3 in ("u", "~", "C", "D"):
                                 break
+                        if ("\x1b[" + seq) in WORD_SEQS:
+                            return WORD_SEQS["\x1b[" + seq]
                         if ("\x1b[" + seq) in NEWLINE_SEQS:
                             return "NEWLINE"
                         return ""
@@ -1054,6 +1080,12 @@ class RawTerminal:
                 if nl_seq:
                     keys.append("NEWLINE")
                     i += len(nl_seq)
+                    continue
+                # Ctrl/Alt+Left/Right => word jump (xterm CSI 1;5/1;3, rxvt ESC O d/c, readline ESC b/f)
+                word_seq = next((s for s in WORD_SEQS if raw.startswith(s, i)), None)
+                if word_seq:
+                    keys.append(WORD_SEQS[word_seq])
+                    i += len(word_seq)
                     continue
                 if i + 2 < len(raw) and raw[i + 1] == "[":
                     c2 = raw[i + 2]
