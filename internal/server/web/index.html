@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>BitRail Mission Control</title>
+  <style>
+    :root { --bg:#1a1b26; --panel:#24283b; --border:#414868; --text:#c0caf5; --dim:#565f89; --cyan:#7dcfff; --green:#9ece6a; --yellow:#e0af68; --red:#f7768e; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--text); padding:20px; }
+    .box { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:14px; margin-bottom:14px; }
+    h1 { margin:0 0 10px; font-size:16px; color:var(--cyan); }
+    .row { display:flex; gap:8px; }
+    input { flex:1; background:#16161e; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:10px; font:inherit; }
+    button { background:#3d59a1; color:#fff; border:none; border-radius:6px; padding:8px 14px; cursor:pointer; font:inherit; }
+    button.danger { background:#9d3348; }
+    button.ok { background:#3f7a4c; }
+    #preview { margin-top:8px; color:var(--cyan); font-size:13px; min-height:18px; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { text-align:left; padding:8px; border-bottom:1px solid var(--border); }
+    pre { background:#16161e; border:1px solid var(--border); border-radius:6px; padding:12px; max-height:260px; overflow:auto; font-size:12px; }
+    .badge { padding:2px 6px; border-radius:4px; font-size:11px; }
+    .phase-done { color:var(--green); } .phase-blocked, .phase-failed { color:var(--red); } .phase-awaiting_approval { color:var(--yellow); }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>BitRail Mission Control · Local HTTP + SSE</h1>
+    <div class="row">
+      <input id="prompt" placeholder="Digite @projeto e descreva o objetivo (Auto-Triage em tempo real)..." />
+      <button onclick="submitDemand()">Iniciar</button>
+    </div>
+    <div id="preview">Aguardando prompt...</div>
+  </div>
+
+  <div class="box">
+    <h1>Demandas Live</h1>
+    <table>
+      <thead><tr><th>ID</th><th>Projetos</th><th>Lane</th><th>Fase</th><th>Branch</th><th>Ações</th></tr></thead>
+      <tbody id="demands"></tbody>
+    </table>
+  </div>
+
+  <div class="box">
+    <h1 id="tailTitle">Live Tail & Event Stream (SSE)</h1>
+    <pre id="tail">Conectando ao EventBus SSE...</pre>
+  </div>
+
+  <script>
+    let selectedID = '';
+    const promptEl = document.getElementById('prompt');
+    const previewEl = document.getElementById('preview');
+    const tailEl = document.getElementById('tail');
+
+    promptEl.addEventListener('input', async () => {
+      const p = promptEl.value.trim();
+      if (!p) { previewEl.textContent = 'Aguardando prompt...'; return; }
+      const r = await fetch('/api/demands/preview', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({prompt:p}) });
+      const d = await r.json();
+      previewEl.textContent = d.summary_one_line || d.error || '';
+    });
+
+    async function submitDemand() {
+      const p = promptEl.value.trim();
+      if (!p) return;
+      const r = await fetch('/api/demands', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({prompt:p, auto_bootstrap:true}) });
+      const d = await r.json();
+      if (d.id) { promptEl.value = ''; selectedID = d.id; previewEl.textContent = 'Demanda ' + d.id + ' criada'; refresh(); }
+      else { previewEl.textContent = d.error || 'Erro ao criar demanda'; }
+    }
+
+    async function act(id, action) {
+      await fetch('/api/demands/' + encodeURIComponent(id) + '/' + action, { method:'POST' });
+      refresh();
+    }
+
+    async function selectDemand(id) {
+      selectedID = id;
+      document.getElementById('tailTitle').textContent = 'Live Tail · ' + id;
+      const r = await fetch('/api/demands/' + encodeURIComponent(id) + '/tail');
+      const d = await r.json();
+      tailEl.textContent = (d.lines || []).join('\n') || '(sem saída no ring buffer)';
+    }
+
+    async function refresh() {
+      const r = await fetch('/api/demands');
+      const list = await r.json();
+      const tbody = document.getElementById('demands');
+      tbody.innerHTML = (list || []).map(d => `
+        <tr onclick="selectDemand('${d.id}')" style="cursor:pointer">
+          <td>${d.id}</td>
+          <td>@${(d.projects||[]).join(', @')}</td>
+          <td>${d.lane}</td>
+          <td class="phase-${d.phase}">${d.phase}${d.needs_input ? ' [INPUT]' : ''}</td>
+          <td>${d.branch || '-'}</td>
+          <td>
+            ${d.phase === 'awaiting_approval' ? `<button class="ok" onclick="event.stopPropagation();act('${d.id}','approve')">Aprovar</button>` : ''}
+            <button class="danger" onclick="event.stopPropagation();act('${d.id}','cancel')">Cancelar</button>
+          </td>
+        </tr>`).join('');
+      if (selectedID) selectDemand(selectedID);
+    }
+
+    const sse = new EventSource('/api/events');
+    sse.onmessage = (e) => {
+      try {
+        const ev = JSON.parse(e.data);
+        if (!selectedID) tailEl.textContent = `[${ev.type}] ${ev.demand_id || ''} ${ev.phase || ''} ${ev.message || ''}\n` + tailEl.textContent;
+      } catch {}
+      refresh();
+    };
+    refresh();
+  </script>
+</body>
+</html>
