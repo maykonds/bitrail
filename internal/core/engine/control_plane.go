@@ -489,6 +489,20 @@ func (cp *ControlPlane) GetDemand(ctx context.Context, demandID string) (*store.
 	return cp.store.GetDemand(ctx, demandID)
 }
 
+// DeleteDemand removes an inactive demand record from SQLite (native CLI transcripts are kept).
+func (cp *ControlPlane) DeleteDemand(ctx context.Context, demandID string) (bool, error) {
+	if demandID == "" {
+		return false, nil
+	}
+	cp.mu.Lock()
+	_, isActive := cp.active[demandID]
+	cp.mu.Unlock()
+	if isActive || cp.HasLiveSession(demandID) {
+		return false, fmt.Errorf("demanda %s ainda está em execução; cancele (x) antes de remover", demandID)
+	}
+	return cp.store.DeleteDemand(ctx, demandID)
+}
+
 // CleanupWorktree removes a demand's worktree safely (blocked if uncommitted changes unless force=true).
 func (cp *ControlPlane) CleanupWorktree(ctx context.Context, demandID string, force bool) error {
 	d, err := cp.store.GetDemand(ctx, demandID)

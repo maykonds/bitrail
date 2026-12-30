@@ -344,6 +344,27 @@ func (s *Store) ListDemands(ctx context.Context, limit int) ([]*Demand, error) {
 	return out, rows.Err()
 }
 
+// DeleteDemand removes a demand and its cascaded sessions/gate runs from SQLite.
+// Native agent transcripts on disk are left untouched.
+func (s *Store) DeleteDemand(ctx context.Context, id string) (bool, error) {
+	if id == "" {
+		return false, nil
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM demands WHERE id = ?`, id)
+	if err != nil {
+		return false, fmt.Errorf("delete demand %s: %w", id, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("delete demand rows affected %s: %w", id, err)
+	}
+	if affected == 0 {
+		return false, nil
+	}
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM events WHERE demand_id = ?`, id)
+	return true, nil
+}
+
 // UpsertSession inserts or updates a CLI session record (including its native CLI session_id).
 func (s *Store) UpsertSession(ctx context.Context, sess *Session) error {
 	if sess.StartedAt.IsZero() {

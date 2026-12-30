@@ -109,4 +109,18 @@ func TestSQLiteWALAndCRUD(t *testing.T) {
 	if err != nil || reconciled.Phase != PhaseCancelled {
 		t.Fatalf("expected reconciled demand in cancelled phase, got %+v err=%v", reconciled, err)
 	}
+
+	// DeleteDemand removes the demand and cascades sessions/gate_runs.
+	if removed, err := st.DeleteDemand(ctx, "missing"); err != nil || removed {
+		t.Fatalf("expected missing demand delete to return (false, nil), got (%v, %v)", removed, err)
+	}
+	if removed, err := st.DeleteDemand(ctx, "dem-001"); err != nil || !removed {
+		t.Fatalf("expected dem-001 delete to return (true, nil), got (%v, %v)", removed, err)
+	}
+	if _, err := st.GetDemand(ctx, "dem-001"); err == nil {
+		t.Fatalf("expected dem-001 to be deleted")
+	}
+	if gatesAfter, err := st.ListGateRuns(ctx, "dem-001"); err != nil || len(gatesAfter) != 0 {
+		t.Fatalf("expected cascaded gate runs to be empty, got %+v err=%v", gatesAfter, err)
+	}
 }

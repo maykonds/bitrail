@@ -61,10 +61,11 @@ type App struct {
 	previewErr  string
 	suggestions *suggestionList
 
-	demands     []*store.Demand
-	selectedIdx int
-	statusMsg   string
-	statusIsErr bool
+	demands       []*store.Demand
+	selectedIdx   int
+	pendingDelete string
+	statusMsg     string
+	statusIsErr   bool
 }
 
 // NewApp constructs the thin-client Cockpit TUI wired to cp.
@@ -178,6 +179,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	if a.focus == focusDemands && a.pendingDelete != "" {
+		return a.confirmDelete(key)
+	}
 	if a.focus == focusPrompt && a.suggestions != nil && a.handleSuggestionKey(key) {
 		return a, nil
 	}
@@ -295,6 +299,30 @@ func (a *App) updatePrompt(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return a, cmd
 }
 
+func (a *App) confirmDelete(key string) (tea.Model, tea.Cmd) {
+	did := a.pendingDelete
+	a.pendingDelete = ""
+	if key == "d" || key == "y" || key == "delete" {
+		removed, err := a.cp.DeleteDemand(context.Background(), did)
+		if err != nil {
+			a.statusMsg = err.Error()
+			a.statusIsErr = true
+			return a, nil
+		}
+		a.refreshDemands()
+		if removed {
+			a.statusMsg = "Demanda removida."
+		} else {
+			a.statusMsg = "Demanda não encontrada."
+		}
+		a.statusIsErr = false
+		return a, nil
+	}
+	a.statusMsg = "Remoção cancelada."
+	a.statusIsErr = false
+	return a, nil
+}
+
 func (a *App) handleDemandsKey(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "q":
@@ -346,6 +374,16 @@ func (a *App) handleDemandsKey(key string) (tea.Model, tea.Cmd) {
 				a.statusMsg = "Cancelamento enviado para " + sel.ID
 				a.statusIsErr = false
 			}
+		}
+	case "d", "delete":
+		if sel := a.selectedDemand(); sel != nil {
+			a.pendingDelete = sel.ID
+			label := sel.ID
+			if len(sel.Projects) > 0 {
+				label = "@" + strings.Join(sel.Projects, ",@")
+			}
+			a.statusMsg = fmt.Sprintf("Remover demanda %s? d/y confirma · outra tecla cancela", label)
+			a.statusIsErr = false
 		}
 	case "c":
 		if sel := a.selectedDemand(); sel != nil {
@@ -599,9 +637,9 @@ func (a *App) View() string {
 			statusLine = styleErr.Render("Verificação bloqueada. Enter para retomar a sessão e revisar a falha.")
 		}
 	}
-	helpLine := styleDim.Render("Enter Attach/Resume · Tab Foco · y Aprovar · x Cancelar · c Limpar WT · ^A CLI · ^L Lane · ^B Critic · q Sair")
+	helpLine := styleDim.Render("Enter Attach/Resume · Tab Foco · y Aprovar · x Cancelar · d Remover · c Limpar WT · ^A CLI · ^L Lane · ^B Critic · q Sair")
 	if ansi.StringWidth(helpLine) > a.width-1 {
-		helpLine = styleDim.Render("Enter Attach/Resume · Tab Foco · y Aprovar · x Cancelar · q Sair")
+		helpLine = styleDim.Render("Enter Attach/Resume · Tab Foco · y Aprovar · x Cancelar · d Remover · q Sair")
 	}
 	if a.suggestions != nil {
 		helpLine = styleDim.Render("@ Projetos · / Comandos · ^A CLI · ^L Lane · ^B Critic")

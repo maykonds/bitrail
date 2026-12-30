@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"github.com/charmbracelet/lipgloss"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"bitrail/internal/core/bus"
 	"bitrail/internal/core/engine"
@@ -83,5 +84,60 @@ func TestThinClientPreviewAndOneKeyOverride(t *testing.T) {
 	app.demands[0].Phase = store.PhaseBlocked
 	if view := app.View(); strings.Contains(view, "[INPUT]") || !strings.Contains(view, "[REVISAR]") {
 		t.Fatalf("wrong blocked prompt: %s", view)
+	}
+}
+
+func TestDemandDeleteConfirmation(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "tui-del.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if err := st.CreateDemand(ctx, &store.Demand{
+		ID:       "dem-del-1",
+		Prompt:   "@api fix",
+		Projects: []string{"api"},
+		Lane:     "fast",
+		Agent:    "claude",
+		Phase:    store.PhaseDone,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	gcfg, _ := repo.LoadGlobalConfig("/nonexistent")
+	evBus := bus.New()
+	defer evBus.Close()
+	cp, err := engine.New(engine.Options{
+		GlobalConfig: gcfg,
+		Store:        st,
+		Bus:          evBus,
+		LogsDir:      t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewApp(cp)
+	defer app.unsub()
+	app.focus = focusDemands
+	app.input.Blur()
+
+	// Press 'd' to arm confirmation, then cancel with 'n'.
+	_, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if app.pendingDelete != "dem-del-1" || !strings.Contains(app.statusMsg, "Remover demanda @api?") {
+		t.Fatalf("expected pending delete prompt, got pending=%q msg=%q", app.pendingDelete, app.statusMsg)
+	}
+	_, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if app.pendingDelete != "" || app.statusMsg != "Remoção cancelada." || len(app.demands) != 1 {
+		t.Fatalf("expected cancelled delete, got pending=%q msg=%q len=%d", app.pendingDelete, app.statusMsg, len(app.demands))
+	}
+
+	// Press 'd' then 'y' to confirm deletion.
+	_, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	_, _ = app.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if app.pendingDelete != "" || app.statusMsg != "Demanda removida." || len(app.demands) != 0 {
+		t.Fatalf("expected deleted demand, got pending=%q msg=%q len=%d", app.pendingDelete, app.statusMsg, len(app.demands))
 	}
 }
