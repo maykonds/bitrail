@@ -4,8 +4,9 @@ __pycache__/
 .DS_Store
 Thumbs.db
 
-# Active scratch specs
+# Active scratch specs & local worktrees
 .bitrail/specs/active/
+.bitrail/worktrees/
 
 # Legacy build artifacts (ignored if present locally)
 /bitrail

@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# BitRail v2.1 Auto-Setup: Skills (br-*), Dual-Model Subagents, and `br @project` Launcher CLI.
+# BitRail v3 Auto-Setup: Go Control Plane binary (`bitrail` / `br`), Skills (br-*), and Dual-Model Subagents.
 set -euo pipefail
 
 KIT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILLS_SRC="$KIT_ROOT/skills"
 CLAUDE_AGENTS_SRC="$KIT_ROOT/agents/claude"
 SKELETON_DIR="$KIT_ROOT/templates/repo-skeleton"
-BR_PY="$KIT_ROOT/cli/br.py"
 COMPLETION_SRC="$KIT_ROOT/cli/shims/bitrail-completion.sh"
 
-SKILLS=("br-init" "br-impact" "br-spec" "br-critic" "br-ship")
+SKILLS=("br-init" "br-impact" "br-spec" "br-critic" "br-ship" "br-specialize")
 CLAUDE_SUBAGENTS=("bitrail-architect.md" "bitrail-critic.md")
 
 LOCAL_BIN="$HOME/.local/bin"
@@ -100,17 +99,18 @@ install_dir() {
 }
 
 install_br_launcher() {
+  if ! command -v go >/dev/null 2>&1; then
+    echo "Error: Go toolchain ('go') is required to build BitRail v3 (cmd/bitrail)." >&2
+    exit 1
+  fi
   mkdir -p "$LOCAL_BIN" "$BITRAIL_CFG_DIR"
-  cat > "$LOCAL_BIN/br" <<EOF
-#!/usr/bin/env bash
-if command -v python3 >/dev/null 2>&1; then
-  exec python3 "$BR_PY" "\$@"
-else
-  exec python "$BR_PY" "\$@"
-fi
-EOF
-  chmod +x "$LOCAL_BIN/br"
+  (cd "$KIT_ROOT" && go build -o "$LOCAL_BIN/bitrail.new" ./cmd/bitrail)
+  mv -f "$LOCAL_BIN/bitrail.new" "$LOCAL_BIN/bitrail"
+  chmod +x "$LOCAL_BIN/bitrail"
+  remove_safe "$LOCAL_BIN/br"
+  ln -s "$LOCAL_BIN/bitrail" "$LOCAL_BIN/br"
   cp "$COMPLETION_SRC" "$COMPLETION_DST"
+  printf "  [cli   ] %-10s -> %s\n" "bitrail" "$LOCAL_BIN/bitrail"
   printf "  [cli   ] %-10s -> %s\n" "br" "$LOCAL_BIN/br"
 
   if [[ "$NO_PROFILE_HOOK" -eq 0 ]]; then
@@ -144,6 +144,7 @@ p.write_text(txt, encoding="utf-8")
 }
 
 uninstall_br_launcher() {
+  remove_safe "$LOCAL_BIN/bitrail"
   remove_safe "$LOCAL_BIN/br"
   remove_safe "$COMPLETION_DST"
   for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
@@ -162,8 +163,8 @@ p.write_text(txt, encoding="utf-8")
 }
 
 if [[ "$DOCTOR" -eq 1 ]]; then
-  echo "=== BitRail v2.1 Doctor ==="
-  for tool in git python3 python br claude agy codex; do
+  echo "=== BitRail v3 Doctor ==="
+  for tool in git go python3 python bitrail br claude agy codex; do
     if command -v "$tool" >/dev/null 2>&1; then
       printf "  Tool %-8s: FOUND (%s)\n" "$tool" "$(command -v "$tool")"
     else
@@ -284,7 +285,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
   exit 0
 fi
 
-echo "Installing BitRail v2.1 globally for: ${SELECTED[*]}"
+echo "Installing BitRail v3 globally for: ${SELECTED[*]}"
 for ag in "${SELECTED[@]}"; do
   sdir="$(skills_dir_for "$ag")"
   for sk in "${SKILLS[@]}"; do
@@ -303,4 +304,4 @@ for ag in "${SELECTED[@]}"; do
 done
 install_br_launcher
 echo ""
-echo "BitRail v2.1 ready! Try: 'br scan ~/Projects' and 'br @project' (reload shell for @<Tab> completion)."
+echo "BitRail v3 ready! Run 'br' (Cockpit TUI), 'br ui' (Web UI), or 'br --help'."

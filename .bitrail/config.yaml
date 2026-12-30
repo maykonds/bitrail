@@ -1,0 +1,29 @@
+schema_version: 1
+project:
+    name: bitrail
+    stack:
+        - go
+    legacy: false
+    default_branch: master
+memory:
+    guidelines_file: AGENTS.md
+    index_dir: .bitrail/memory
+    auto_sync_on_finish: true
+gates:
+    max_retries: 2
+    commands:
+        - name: vet
+          cmd: go vet ./...
+        - name: test
+          cmd: go test ./...
+routing:
+    default_lane: auto
+    blind_critic:
+        mode: auto
+        diff_lines_threshold: 250
+    models:
+        triage: fast
+        architect: strong
+        executor: balanced
+        critic: strong
+        librarian: fast
