@@ -48,11 +48,16 @@ func run(args []string) error {
 		return cmdWorktree(args[1:])
 	case "ui", "serve":
 		return cmdUI(args[1:])
+	case "complete":
+		return cmdComplete(args[1:])
+	case "version", "-v", "--version":
+		fmt.Println("BitRail v3 (Control Plane & Live PTY Multiplexer)")
+		return nil
 	case "-h", "--help", "help":
 		printHelp()
 		return nil
 	default:
-		return fmt.Errorf("unknown subcommand %q (use: tui, ui, doctor, triage, run, demands, worktree)", args[0])
+		return fmt.Errorf("unknown subcommand %q (use: tui, ui, doctor, triage, run, demands, worktree, version)", args[0])
 	}
 }
 
@@ -284,6 +289,33 @@ func cmdUI(args []string) error {
 	defer cleanup()
 	fmt.Printf("BitRail Mission Control Web UI listening on http://%s\n", *addr)
 	return server.New(cp).ListenAndServe(context.Background(), *addr)
+}
+
+func cmdComplete(args []string) error {
+	prefix := ""
+	if len(args) > 0 {
+		prefix = strings.ToLower(strings.TrimSpace(args[0]))
+	}
+	var candidates []string
+	if !strings.HasPrefix(prefix, "@") {
+		for _, sub := range []string{"tui", "ui", "doctor", "triage", "run", "demands", "worktree", "version", "help"} {
+			if prefix == "" || strings.HasPrefix(sub, prefix) {
+				candidates = append(candidates, sub)
+			}
+		}
+	}
+	if gcfg, err := repo.LoadGlobalConfig(""); err == nil && gcfg != nil {
+		for _, alias := range gcfg.SortedAliases() {
+			tok := "@" + alias
+			if prefix == "" || strings.HasPrefix(strings.ToLower(tok), prefix) {
+				candidates = append(candidates, tok)
+			}
+		}
+	}
+	for _, c := range candidates {
+		fmt.Println(c)
+	}
+	return nil
 }
 
 func printHelp() {

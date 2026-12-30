@@ -5,3 +5,4 @@ _br_complete() {
   COMPREPLY=( $(br complete "$cur" 2>/dev/null) )
 }
 complete -F _br_complete br
+complete -F _br_complete bitrail
