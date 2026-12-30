@@ -135,6 +135,7 @@ class CockpitState:
         self.wrap_w = 80  # prompt soft-wrap width (updated on every render)
         self.status_msg = ""
         self.should_quit = False
+        self.pending_delete = ""  # demand_id awaiting delete confirmation
 
     @property
     def active_agent(self) -> str:
@@ -364,7 +365,19 @@ class CockpitState:
         self.ac_idx = 0
         return True
 
+    def _confirm_delete(self, key: str) -> LaunchAction | None:
+        """Second keystroke of a delete: `d`/`y`/Delete confirms, anything else cancels and is swallowed."""
+        did, self.pending_delete = self.pending_delete, ""
+        rec = next((d for d in self.demands if d.get("demand_id") == did), None)
+        if key in ("d", "y", "DELETE") and rec:
+            return LaunchAction(kind="delete", demand_record=rec)
+        self.status_msg = "Remoção cancelada."
+        return None
+
     def handle_key(self, key: str) -> LaunchAction | None:
+        if self.pending_delete:
+            return self._confirm_delete(key)
+
         if key == "CTRL_C":
             if self.prompt:
                 self.prompt = ""
@@ -431,6 +444,12 @@ class CockpitState:
                 self.demand_idx = min(len(self.demands) - 1, self.demand_idx + 1)
             elif key in ("r", "ENTER"):
                 return self._build_resume_action()
+            elif key in ("d", "DELETE"):
+                rec = self.demands[min(self.demand_idx, len(self.demands) - 1)]
+                self.pending_delete = str(rec.get("demand_id", ""))
+                if self.pending_delete:
+                    name = ",".join(f"@{p}" for p in rec.get("projects", [])) or Path(rec.get("cwd", ".")).name
+                    self.status_msg = f"Remover demanda {name}? d/y confirma · outra tecla cancela"
             elif key == "o":
                 targets, _ = self.effective_target_projects()
                 return LaunchAction(
@@ -520,6 +539,11 @@ class CockpitState:
 
         if key == "ENTER":
             targets, clean_p = self.effective_target_projects()
+            # A leftover leading @alias was not resolved: don't launch in a fallback project
+            unknown = re.match(r"@[\w-]+[,:;]?(?=\s|$)", clean_p)
+            if unknown:
+                self.status_msg = f"Projeto {unknown.group(0)} não encontrado. Ctrl+S para escanear ou br add"
+                return None
             action = LaunchAction(
                 kind="launch",
                 agent=self.active_agent,
@@ -895,6 +919,7 @@ class CockpitState:
                 f"{FG_CYAN}m{RESET} {FG_DIM}Fast/Plan{RESET} {FG_MUTED}·{RESET} "
                 f"{FG_CYAN}x{RESET} {FG_DIM}Stay{RESET} {FG_MUTED}·{RESET} "
                 f"{FG_YELLOW}r/Enter{RESET} {FG_DIM}Resume{RESET} {FG_MUTED}·{RESET} "
+                f"{FG_ORANGE}d{RESET} {FG_DIM}Remover{RESET} {FG_MUTED}·{RESET} "
                 f"{FG_GREEN}@//{RESET} {FG_DIM}Digitar{RESET} {FG_MUTED}·{RESET} "
                 f"{FG_MUTED}q Sair{RESET} "
             )
@@ -1052,10 +1077,9 @@ class RawTerminal:
 
         keys = [self._decode_win_one()]
         while msvcrt.kbhit():
-            k = self._decode_win_one()
-            if k:
-                keys.append(k)
-        return [k for k in keys if k]
+            keys.append(self._decode_win_one())
+        # Unmapped keys still reach handle_key, so they cancel a pending delete
+        return [k or "UNKNOWN" for k in keys]
 
     def _read_unix(self) -> list[str]:
         import select
@@ -1173,12 +1197,14 @@ def run_cockpit_tui(
                 if act is not None:
                     triggered = act
                     break
+                if state.pending_delete:  # draw the confirmation before reading any more keys
+                    break
 
             if state.active_agent != prev_agent or state.stay_after != prev_stay:
                 save_cfg_fn(state.cfg)
 
             if triggered is not None:
-                if triggered.kind == "scan":
+                if triggered.kind in ("scan", "delete"):  # in-place actions: stay in the Cockpit
                     msg = on_action_fn(triggered, state.cfg)
                     new_cfg, new_demands = load_state_fn()
                     state.reload_data(new_cfg, new_demands, flash_msg=msg)
