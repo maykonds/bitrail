@@ -79,7 +79,7 @@ func TestCommandPreviewAndCursor(t *testing.T) {
 	a := newSuggestionApp(t)
 	typePrompt(a, "ação @api /")
 	view := ansi.Strip(a.View())
-	for _, part := range []string{"Comandos do BitRail", "/br-spec", "Planejar", "/br-critic", "/br-ship", "/br-impact", "/br-init"} {
+	for _, part := range []string{"Comandos do BitRail", "/br-spec", "Planejar", "/br-critic", "/br-ship", "/br-impact", "/br-specialize"} {
 		if !strings.Contains(view, part) {
 			t.Fatalf("missing %q: %s", part, view)
 		}

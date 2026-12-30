@@ -8,7 +8,7 @@ CLAUDE_AGENTS_SRC="$KIT_ROOT/agents/claude"
 SKELETON_DIR="$KIT_ROOT/templates/repo-skeleton"
 COMPLETION_SRC="$KIT_ROOT/cli/shims/bitrail-completion.sh"
 
-SKILLS=("br-init" "br-impact" "br-spec" "br-critic" "br-ship")
+SKILLS=("br-init" "br-impact" "br-spec" "br-critic" "br-ship" "br-specialize")
 CLAUDE_SUBAGENTS=("bitrail-architect.md" "bitrail-critic.md")
 
 LOCAL_BIN="$HOME/.local/bin"

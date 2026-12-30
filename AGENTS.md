@@ -13,6 +13,9 @@ Kit minimalista Agent-Native com **Cockpit TUI ultra-leve (`br`)**, **auditoria 
 - **Mudanças triviais (1-2 arquivos, ajustes de texto/regras):** Edite diretamente e valide com os comandos acima. Não abra Spec.
 - **Mudanças estruturais (novas skills, TUI, telemetria ou instalador):** Use `br-spec` -> implementação -> `br-critic` -> `br-ship`.
 
+## Skills locais
+- Para sugestões de projetos e comandos do cockpit, consulte [.agents/skills/br-local-cockpit/SKILL.md](.agents/skills/br-local-cockpit/SKILL.md).
+
 ## Memória Arquitetural (`.bitrail/`)
 - `.bitrail/context.md` — estrutura do kit, Cockpit TUI, telemetria JSONL e destinos por CLI
 - `.bitrail/rules.md` — invariantes de zero wrapper tax, divulgação progressiva e deduplicação de tokens

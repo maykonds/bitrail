@@ -88,6 +88,23 @@ br models set agy.fast_model gemini-4-hydrogen-medium
 
 ---
 
+## Project-specific skills with /br-specialize
+
+Run `/br-specialize scan` in a project session for a read-only shortlist. Run
+`/br-specialize` for initial setup or `/br-specialize offline sync` to target one workflow.
+The local Python helper samples filenames and the last 80 Git commits. The agent reads selected
+code and tests to identify decisions, failure modes and focused checks. A scan alone never creates skills.
+
+Edit the source recipes under `.bitrail/specialists/`. Each generates a project skill under
+`.agents/skills/` and `.claude/skills/`. Clients without native discovery can follow a short
+task-specific pointer in `AGENTS.md`. See [the cockpit example](.bitrail/specialists/br-local-cockpit.json).
+The generator is installed globally. Each specialist belongs only to its repository.
+
+Use `/br-specialize check` to detect stale evidence or divergent copies. Run
+`/br-specialize refresh` after changing a workflow. Resolve manual edits before regenerating.
+Review the recipes and both copies together. In BitRail worktrees include them in the base branch
+before expecting other demands to discover them. Start a fresh agent session after installation.
+
 ## Team Sharing & Clean Uninstall
 
 ```powershell

@@ -54,6 +54,7 @@ SKILL_SUGGESTIONS: list[tuple[str, str, str]] = [
     ("/br-critic", "Blind Critic", "(Revisão cega isolada read-only no modelo Forte)"),
     ("/br-ship", "Entrega QA", "(Limpa ruído local.properties + gera PR padronizada)"),
     ("/br-impact", "Mapa de Impacto", "(0 tokens: co-change Git, hotspots, chamadores)"),
+    ("/br-specialize", "Skills do projeto", "(Mapeia fluxos reais e cria skills locais)"),
     ("/br-init", "Memória Enxuta", "(Gera AGENTS.md, .bitrail/ ou áreas de legado)"),
 ]
 

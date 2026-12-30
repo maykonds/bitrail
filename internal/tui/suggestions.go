@@ -19,6 +19,7 @@ var bitrailCommands = []suggestion{
 	{"/br-critic", "Revisar as mudanças com um agente independente"},
 	{"/br-ship", "Preparar a entrega e a descrição do PR"},
 	{"/br-impact", "Mapear dependências e impacto das mudanças"},
+	{"/br-specialize", "Mapear fluxos reais e criar skills locais do projeto"},
 	{"/br-init", "Criar AGENTS.md e a memória do projeto"},
 }
 

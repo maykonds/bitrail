@@ -29,7 +29,7 @@ $ClaudeAgentsSourceDir = Join-Path $KitRoot "agents\claude"
 $SkeletonDir = Join-Path $KitRoot "templates\repo-skeleton"
 $ProfileTemplatePath = Join-Path $KitRoot "cli\shims\bitrail-profile.ps1"
 
-$SkillNames = @("br-init", "br-impact", "br-spec", "br-critic", "br-ship")
+$SkillNames = @("br-init", "br-impact", "br-spec", "br-critic", "br-ship", "br-specialize")
 $ClaudeSubagents = @("bitrail-architect.md", "bitrail-critic.md")
 
 $UserHome = $HOME
