@@ -519,6 +519,11 @@ class CockpitState:
 
         if key == "ENTER":
             targets, clean_p = self.effective_target_projects()
+            # A leftover leading @alias was not resolved: don't launch in a fallback project
+            unknown = re.match(r"@[\w-]+[,:;]?(?=\s|$)", clean_p)
+            if unknown:
+                self.status_msg = f"Projeto {unknown.group(0)} não encontrado. Ctrl+S para escanear ou br add"
+                return None
             action = LaunchAction(
                 kind="launch",
                 agent=self.active_agent,
