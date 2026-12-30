@@ -33,7 +33,15 @@ func TestAdaptersBuildInteractiveAndResumeCommands(t *testing.T) {
 			t.Fatalf("unexpected claude spec: %+v", spec)
 		}
 
+		if slices.Contains(spec.Args, "--permission-mode") {
+			t.Fatal("writing plan forced into read-only mode")
+		}
+		inspect, err := cl.BuildCommand(LaunchRequest{Lane: router.LaneInspect, ResumeSessionID: "inspect"})
+		if err != nil || !slices.Contains(inspect.Args, "plan") {
+			t.Fatal("inspect resume lost plan permissions")
+		}
 		resSpec, err := cl.BuildCommand(LaunchRequest{
+			Lane:            router.LanePlan,
 			Role:            router.RoleExecutor,
 			ResumeSessionID: "sid-123",
 			Prompt:          "Gate test failed: fix error",
@@ -42,7 +50,7 @@ func TestAdaptersBuildInteractiveAndResumeCommands(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Contains(resSpec.Args, "-p") || !slices.Contains(resSpec.Args, "--resume") {
+		if slices.Contains(resSpec.Args, "--permission-mode") || !slices.Contains(resSpec.Args, "-p") || !slices.Contains(resSpec.Args, "--resume") {
 			t.Fatalf("expected headless resume args, got %+v", resSpec.Args)
 		}
 	})

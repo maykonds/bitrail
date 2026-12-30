@@ -318,10 +318,10 @@ func (cp *ControlPlane) CancelDemand(demandID string) error {
 	if !ok {
 		return fmt.Errorf("demand %q is not active", demandID)
 	}
-	if sess, ok := cp.sessions.LatestForDemand(demandID); ok {
-		_ = cp.sessions.Kill(sess.ID)
-	}
 	ad.cancel()
+	wait, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cp.sessions.WaitForDemand(wait, demandID)
 	return nil
 }
 
@@ -388,6 +388,7 @@ func (cp *ControlPlane) ResumeDemand(parentCtx context.Context, demandID string,
 	spec, err := adapter.BuildCommand(adapters.LaunchRequest{
 		Role:            router.RoleExecutor,
 		Lane:            router.Lane(d.Lane),
+		ReadOnly:        router.Lane(d.Lane) == router.LaneInspect,
 		WorkDir:         workDir,
 		ResumeSessionID: prevSess.NativeSessionID,
 	})
@@ -396,6 +397,7 @@ func (cp *ControlPlane) ResumeDemand(parentCtx context.Context, demandID string,
 	}
 
 	d.Phase = store.PhaseExecuting
+	d.NeedsInput = false
 	d.FinishedAt = nil
 	d.ErrorMsg = ""
 	_ = cp.store.UpdateDemand(context.Background(), d)
@@ -409,7 +411,7 @@ func (cp *ControlPlane) ResumeDemand(parentCtx context.Context, demandID string,
 	cp.active[demandID] = ad
 	cp.mu.Unlock()
 
-	sess, err := cp.sessions.Start(ctx, session.StartSpec{
+	_, err = cp.sessions.Start(ctx, session.StartSpec{
 		DemandID:    demandID,
 		Role:        string(router.RoleExecutor),
 		Agent:       d.Agent,
@@ -420,12 +422,19 @@ func (cp *ControlPlane) ResumeDemand(parentCtx context.Context, demandID string,
 		AssignedSID: prevSess.NativeSessionID,
 		Cols:        cols,
 		Rows:        rows,
-		OnExit: func(_ *session.ManagedSession, _ int, _ error) {
+		OnExit: func(sess *session.ManagedSession, _ int, _ error) {
+			switch {
+			case ctx.Err() != nil || errors.Is(sess.Result(), context.Canceled):
+				cp.finishDemand(ad, store.PhaseCancelled, "resumed session cancelled")
+			case sess.Result() != nil:
+				cp.finishDemand(ad, store.PhaseFailed, sess.Result().Error())
+			default:
+				cp.finishDemand(ad, store.PhaseDone, "resumed session exited")
+			}
 			cp.mu.Lock()
 			delete(cp.active, demandID)
 			cp.mu.Unlock()
 			cancel()
-			cp.finishDemand(ad, store.PhaseDone, "resumed session exited")
 		},
 	})
 	if err != nil {
@@ -433,9 +442,9 @@ func (cp *ControlPlane) ResumeDemand(parentCtx context.Context, demandID string,
 		delete(cp.active, demandID)
 		cp.mu.Unlock()
 		cancel()
+		cp.finishDemand(ad, store.PhaseFailed, err.Error())
 		return err
 	}
-	_ = sess
 	return nil
 }
 
@@ -462,7 +471,7 @@ func (cp *ControlPlane) ResizeSession(demandID string, cols, rows int) error {
 	return cp.sessions.Resize(sess.ID, cols, rows)
 }
 
-// TailDemand returns the last maxLines clean lines from the live session ring buffer.
+// TailDemand returns visible rows from the active or most recent terminal screen.
 func (cp *ControlPlane) TailDemand(demandID string, maxLines int) []string {
 	if sess, ok := cp.sessions.LatestForDemand(demandID); ok {
 		return sess.Tail(maxLines)
@@ -605,7 +614,7 @@ func (cp *ControlPlane) runDemand(ctx context.Context, ad *activeDemand, req Sub
 			sessionsByRepo = map[string]*session.ManagedSession{ad.primaryProj.Alias: sess}
 		}
 	}
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 			cp.finishDemand(ad, store.PhaseCancelled, "cancelled during execution")
 			return
@@ -668,13 +677,18 @@ func (cp *ControlPlane) runDemand(ctx context.Context, ad *activeDemand, req Sub
 					}
 					select {
 					case <-retrySess.Done():
-						return nil
+						return retrySess.Result()
 					case <-rctx.Done():
-						_ = cp.sessions.Kill(retrySess.ID)
+						// The PTY driver terminates the process group on context cancellation.
+						<-retrySess.Done()
 						return rctx.Err()
 					}
 				},
 			})
+			if ctx.Err() != nil || errors.Is(verr, context.Canceled) {
+				cp.finishDemand(ad, store.PhaseCancelled, "cancelled during verification")
+				return
+			}
 			if verr != nil || (outcome != nil && outcome.CircuitBroken) {
 				msg := fmt.Sprintf("verification gates on @%s exhausted circuit breaker; awaiting human intervention", tp.Alias)
 				if verr != nil {
@@ -810,9 +824,9 @@ func (cp *ControlPlane) executeSingleWorker(
 
 	select {
 	case <-sess.Done():
-		return sess, nil
+		return sess, sess.Result()
 	case <-ctx.Done():
-		_ = cp.sessions.Kill(sess.ID)
+		<-sess.Done()
 		return sess, ctx.Err()
 	}
 }

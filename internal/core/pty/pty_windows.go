@@ -209,10 +209,9 @@ func (p *winConPTY) IsConPTY() bool              { return true }
 
 func (p *winConPTY) Resize(cols, rows int) error {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	hPC := p.hPC
-	closed := p.closed
-	p.mu.Unlock()
-	if closed || hPC == 0 {
+	if p.closed || hPC == 0 {
 		return nil
 	}
 	if cols < 20 {
@@ -377,6 +376,8 @@ func createUTF16EnvBlock(env []string) *uint16 {
 // where CreatePseudoConsole is blocked.
 type pipeFallbackProcess struct {
 	cmd       *exec.Cmd
+	waitDone  chan struct{}
+	waitErr   error
 	stdin     io.WriteCloser
 	stdout    io.ReadCloser
 	jobHandle windows.Handle
@@ -412,10 +413,11 @@ func startPipeFallback(ctx context.Context, cfg StartConfig) (Process, error) {
 		_ = windows.CloseHandle(h)
 	}
 
-	p := &pipeFallbackProcess{cmd: cmd, stdin: stdin, stdout: pr, jobHandle: job}
+	p := &pipeFallbackProcess{waitDone: make(chan struct{}), cmd: cmd, stdin: stdin, stdout: pr, jobHandle: job}
 	go func() {
-		_ = cmd.Wait()
+		p.waitErr = cmd.Wait()
 		_ = pw.Close()
+		close(p.waitDone)
 	}()
 	return p, nil
 }
@@ -445,7 +447,8 @@ func (p *pipeFallbackProcess) Wait() (int, error) {
 	if p.cmd == nil {
 		return 0, nil
 	}
-	err := p.cmd.Wait()
+	<-p.waitDone
+	err := p.waitErr
 	if err == nil {
 		return 0, nil
 	}

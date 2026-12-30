@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"github.com/charmbracelet/lipgloss"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -70,5 +72,16 @@ func TestThinClientPreviewAndOneKeyOverride(t *testing.T) {
 	viewErr := app.View()
 	if !strings.Contains(viewErr, "simulated error") || !strings.Contains(viewErr, "Enter Attach/Resume") || !strings.Contains(viewErr, "q Sair") {
 		t.Fatalf("expected both error status AND persistent help palette, got:\n%s", viewErr)
+	}
+
+	app.width, app.height = 80, 24
+	app.demands = []*store.Demand{{ID: "20261230-170443-b92a", Projects: []string{"demo"}, Lane: "plan", Phase: store.PhaseExecuting, NeedsInput: true, ErrorMsg: strings.Repeat("á界", 200)}}
+	view := app.View()
+	if !strings.Contains(view, "waiting_input [INPUT]") || !strings.Contains(view, "confiança") || !utf8.ValidString(view) || lipgloss.Width(view) > 80 || lipgloss.Height(view) > 24 {
+		t.Fatalf("invalid waiting frame: %s", view)
+	}
+	app.demands[0].Phase = store.PhaseBlocked
+	if view := app.View(); strings.Contains(view, "[INPUT]") || !strings.Contains(view, "[REVISAR]") {
+		t.Fatalf("wrong blocked prompt: %s", view)
 	}
 }

@@ -85,6 +85,12 @@ func (p *unixPTY) Resize(cols, rows int) error {
 // Terminate sends SIGTERM to the entire process group (-pgid), waits up to grace,
 // then falls back to SIGKILL (RF-04).
 func (p *unixPTY) Terminate(grace time.Duration) error {
+	p.mu.Lock()
+	closed := p.closed
+	p.mu.Unlock()
+	if closed {
+		return nil
+	}
 	if p.cmd == nil || p.cmd.Process == nil {
 		return p.Close()
 	}
@@ -119,6 +125,9 @@ func (p *unixPTY) Wait() (int, error) {
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
+		if status, ok := ee.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return 128 + int(status.Signal()), nil
+		}
 		return ee.ExitCode(), nil
 	}
 	return -1, err
@@ -132,7 +141,7 @@ func (p *unixPTY) Close() error {
 	}
 	p.closed = true
 	m := p.master
-	p.master = nil
+	// Keep the file pointer stable for concurrent reads during shutdown.
 	p.mu.Unlock()
 	if m != nil {
 		return m.Close()

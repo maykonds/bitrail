@@ -225,6 +225,11 @@ func cmdRun(args []string) error {
 		if ev.Message != "" {
 			fmt.Printf("[%s] %s\n", ev.Type, ev.Message)
 		}
+		if ev.Type == bus.EventSessionNeedsInput {
+			if err := tui.AttachWaiting(cp, dem.ID); err != nil {
+				return err
+			}
+		}
 		if ev.Type == bus.EventDemandDone || ev.Type == bus.EventDemandBlocked || ev.Type == bus.EventDemandFailed || ev.Type == bus.EventDemandCancelled {
 			return nil
 		}

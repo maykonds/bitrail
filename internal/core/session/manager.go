@@ -29,7 +29,7 @@ const (
 
 // SafeTerminalReset restores normal screen, disables Win32 Input Mode (?9001l), focus reporting (?1004l),
 // mouse tracking, bracketed paste, and makes cursor visible after detaching from a child TUI.
-const SafeTerminalReset = "\x1b[?9001l\x1b[?1004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1049l\x1b[?25h\x1b[0m"
+const SafeTerminalReset = "\x1b[?2026l\x1b[?1l\x1b[?7h\x1b[r\x1b[?9001l\x1b[?1004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1049l\x1b[?25h\x1b[0m"
 
 var (
 	win32InputEnable  = []byte("\x1b[?9001h")
@@ -42,6 +42,10 @@ var (
 // forwarding to the host terminal so the host stays in standard VT100 mode and Ctrl+\ / Ctrl+]
 // detach bytes are never swallowed into 20-byte Win32 CSI records.
 func sanitizeHostPTYOutput(raw []byte) []byte {
+	// The host alternate buffer belongs to the attach, including when
+	// the child itself exits its alternate screen before printing a receipt.
+	raw = bytes.ReplaceAll(raw, []byte("\x1b[?1049h"), []byte("\x1b[2J\x1b[H"))
+	raw = bytes.ReplaceAll(raw, []byte("\x1b[?1049l"), []byte("\x1b[2J\x1b[H"))
 	if !bytes.Contains(raw, []byte("?9001")) {
 		return raw
 	}
@@ -52,36 +56,36 @@ func sanitizeHostPTYOutput(raw []byte) []byte {
 
 // StartSpec describes a PTY-managed CLI session to launch in background.
 type StartSpec struct {
-	DemandID        string
-	Role            string
-	Agent           string
-	Model           string
-	Binary          string
-	Args            []string
-	WorkDir         string
-	Env             []string
-	AssignedSID     string
-	Cols            int
-	Rows            int
-	OnExit          func(sess *ManagedSession, exitCode int, err error)
+	DemandID    string
+	Role        string
+	Agent       string
+	Model       string
+	Binary      string
+	Args        []string
+	WorkDir     string
+	Env         []string
+	AssignedSID string
+	Cols        int
+	Rows        int
+	OnExit      func(sess *ManagedSession, exitCode int, err error)
 }
 
 // ManagedSession tracks a live or completed PTY session managed by SessionManager.
 type ManagedSession struct {
-	ID              string
-	DemandID        string
-	Role            string
-	Agent           string
-	Model           string
-	WorkDir         string
-	LogPath         string
-	StartedAt       time.Time
+	ID        string
+	DemandID  string
+	Role      string
+	Agent     string
+	Model     string
+	WorkDir   string
+	LogPath   string
+	StartedAt time.Time
 
-	proc     pty.Process
-	ring     *RingBuffer
-	logFile  *os.File
-	preSnap  *PreLaunchSnapshot
-	doneCh   chan struct{}
+	proc    pty.Process
+	ring    *RingBuffer
+	logFile *os.File
+	preSnap *PreLaunchSnapshot
+	doneCh  chan struct{}
 
 	mu              sync.RWMutex
 	nativeSessionID string
@@ -89,7 +93,11 @@ type ManagedSession struct {
 	exitCode        int
 	endedAt         *time.Time
 	attachedOut     io.Writer
-	lastOutputAt    time.Time
+	screen          *terminalScreen
+	finalScreen     string
+	trustAnswered   bool
+	interruptAt     time.Time
+	result          error
 }
 
 // NativeSessionID returns the captured native CLI session identifier (for RF-05 Resume).
@@ -106,9 +114,45 @@ func (s *ManagedSession) Status() string {
 	return s.status
 }
 
-// Tail returns the last maxLines clean lines from the session ring buffer.
+// Tail returns the last visible rows, excluding erased frames and control codes.
 func (s *ManagedSession) Tail(maxLines int) []string {
-	return s.ring.TailLines(maxLines)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	visible := s.finalScreen
+	if s.screen != nil {
+		visible = s.screen.String()
+	}
+	visible = strings.TrimRight(visible, " \t\r\n")
+	if visible == "" {
+		return nil
+	}
+	lines := strings.Split(visible, "\n")
+	if maxLines > 0 && len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	return lines
+}
+
+// Result reports the process outcome after Done closes.
+func (s *ManagedSession) Result() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.result
+}
+
+// Claude may handle Ctrl+C itself and return success. Only treat it as
+// an exit if the child stops immediately, without a subsequent command.
+func (s *ManagedSession) processResult(code int, waitErr error, stopped time.Time) error {
+	switch {
+	case s.status == "killed", code == 130, uint32(code) == 0xc000013a,
+		code == 0 && !s.interruptAt.IsZero() && !stopped.Before(s.interruptAt) && stopped.Sub(s.interruptAt) <= 2*time.Second:
+		return context.Canceled
+	case waitErr != nil:
+		return waitErr
+	case code != 0:
+		return fmt.Errorf("%s exited with code %d", s.Agent, code)
+	}
+	return nil
 }
 
 // Done is closed when the underlying child process exits.
@@ -125,7 +169,7 @@ type Manager struct {
 
 	mu       sync.RWMutex
 	sessions map[string]*ManagedSession
-	byDemand map[string]string // demandID -> latest sessionID
+	byDemand map[string][]*ManagedSession
 }
 
 // NewManager creates a PTY SessionManager.
@@ -139,7 +183,7 @@ func NewManager(evBus *bus.Bus, st *store.Store, logsDir string, detachByte byte
 		logsDir:    logsDir,
 		detachByte: detachByte,
 		sessions:   make(map[string]*ManagedSession),
-		byDemand:   make(map[string]string),
+		byDemand:   make(map[string][]*ManagedSession),
 	}
 }
 
@@ -196,13 +240,13 @@ func (m *Manager) Start(ctx context.Context, spec StartSpec) (*ManagedSession, e
 		doneCh:          make(chan struct{}),
 		nativeSessionID: spec.AssignedSID,
 		status:          "running",
-		lastOutputAt:    now,
+		screen:          newTerminalScreen(spec.Cols, spec.Rows),
 	}
 
 	m.mu.Lock()
 	m.sessions[sid] = sess
 	if spec.DemandID != "" {
-		m.byDemand[spec.DemandID] = sid
+		m.byDemand[spec.DemandID] = append(m.byDemand[spec.DemandID], sess)
 	}
 	m.mu.Unlock()
 
@@ -251,15 +295,15 @@ func (m *Manager) pumpSession(sess *ManagedSession, onExit func(*ManagedSession,
 				}
 
 				sess.mu.Lock()
-				sess.lastOutputAt = time.Now().UTC()
-				out := sess.attachedOut
-				sess.mu.Unlock()
-
-				if out != nil {
-					_, _ = out.Write(sanitizeHostPTYOutput(chunk))
+				chunk = sess.screen.feed(chunk)
+				if sess.Agent == "claude" && !sess.trustAnswered && (sess.status == "waiting_input" || time.Since(sess.StartedAt) < 2*time.Minute) {
+					m.setWaiting(sess, claudeTrustPrompt(sess.screen.String()))
+				}
+				if sess.attachedOut != nil {
+					sess.screen.forward(sess.attachedOut, chunk)
+					sess.mu.Unlock()
 				} else {
-					// Answer startup terminal queries (DSR/DA) while running detached in background
-					// so interactive CLIs (Claude Code / Ink) never stall awaiting terminal replies.
+					sess.mu.Unlock()
 					if bytes.Contains(chunk, dsrCursorQuery) {
 						_, _ = sess.proc.Write([]byte("\x1b[1;1R"))
 					}
@@ -283,6 +327,7 @@ func (m *Manager) pumpSession(sess *ManagedSession, onExit func(*ManagedSession,
 	}()
 
 	exitCode, waitErr := sess.proc.Wait()
+	stopped := time.Now()
 	<-readDone
 	_ = sess.proc.Close()
 	if sess.logFile != nil {
@@ -300,6 +345,11 @@ func (m *Manager) pumpSession(sess *ManagedSession, onExit func(*ManagedSession,
 
 	ended := time.Now().UTC()
 	sess.mu.Lock()
+	sess.result = sess.processResult(exitCode, waitErr, stopped)
+	sess.finalScreen = sess.screen.String()
+	_ = sess.screen.Close()
+	sess.screen = nil
+	m.setWaiting(sess, false)
 	if sess.status != "killed" {
 		sess.status = "exited"
 	}
@@ -350,16 +400,68 @@ func (m *Manager) Get(sessionID string) (*ManagedSession, bool) {
 	return s, ok
 }
 
-// LatestForDemand returns the latest live/recent session for demandID.
+// LatestForDemand prioritizes a worker waiting for a human, then the
+// newest running worker. Keep the latest completed session for Live Tail.
 func (m *Manager) LatestForDemand(demandID string) (*ManagedSession, bool) {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	sid, ok := m.byDemand[demandID]
-	if !ok {
+	workers := m.byDemand[demandID]
+	m.mu.RUnlock()
+	var running *ManagedSession
+	for i := len(workers) - 1; i >= 0; i-- {
+		switch workers[i].Status() {
+		case "waiting_input":
+			return workers[i], true
+		case "running":
+			if running == nil {
+				running = workers[i]
+			}
+		}
+	}
+	if running != nil {
+		return running, true
+	}
+	if len(workers) == 0 {
 		return nil, false
 	}
-	s, ok := m.sessions[sid]
-	return s, ok
+	return workers[len(workers)-1], true
+}
+
+// WaitForDemand drains all PTYs after cancelling their common context.
+func (m *Manager) WaitForDemand(ctx context.Context, demandID string) {
+	m.mu.RLock()
+	workers := m.byDemand[demandID]
+	m.mu.RUnlock()
+	for _, sess := range workers {
+		select {
+		case <-sess.Done():
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// setWaiting is called under sess.mu. Only interactive startup prompts
+// participate; approval and gate failures are separate demand states.
+func (m *Manager) setWaiting(sess *ManagedSession, waiting bool) {
+	if sess.status != "running" && sess.status != "waiting_input" {
+		return
+	}
+	if (sess.status == "waiting_input") == waiting {
+		return
+	}
+	sess.status = "running"
+	event := bus.Event{Type: bus.EventSessionOutput, DemandID: sess.DemandID, SessionID: sess.ID}
+	if waiting {
+		sess.status = "waiting_input"
+		event.Type = bus.EventSessionNeedsInput
+		event.Message = "Claude aguarda a confirmação de confiança na pasta."
+	}
+	if m.store != nil && sess.DemandID != "" {
+		_ = m.store.SetSessionInput(context.Background(), sess.ID, sess.DemandID, sess.status)
+	}
+	if m.bus != nil {
+		m.bus.Publish(event)
+	}
 }
 
 // SendInput writes raw bytes to a running session's PTY stdin.
@@ -368,6 +470,19 @@ func (m *Manager) SendInput(sessionID string, data []byte) error {
 	if !ok {
 		return fmt.Errorf("session %q not found", sessionID)
 	}
+	sess.mu.Lock()
+	if len(data) > 0 {
+		if data[len(data)-1] == 0x03 {
+			sess.interruptAt = time.Now()
+		} else if data[0] != 0x1b {
+			sess.interruptAt = time.Time{}
+		}
+		if sess.status == "waiting_input" && bytes.ContainsAny(data, "\r\n") {
+			sess.trustAnswered = true
+			m.setWaiting(sess, false)
+		}
+	}
+	sess.mu.Unlock()
 	_, err := sess.proc.Write(data)
 	return err
 }
@@ -378,7 +493,16 @@ func (m *Manager) Resize(sessionID string, cols, rows int) error {
 	if !ok {
 		return fmt.Errorf("session %q not found", sessionID)
 	}
-	return sess.proc.Resize(cols, rows)
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.screen == nil || cols < 1 || rows < 1 || (sess.screen.Width() == cols && sess.screen.Height() == rows) {
+		return nil
+	}
+	if err := sess.proc.Resize(cols, rows); err != nil {
+		return err
+	}
+	sess.screen.Resize(cols, rows)
+	return nil
 }
 
 // Kill gracefully terminates the session's process group (SIGTERM -> SIGKILL / Job Object).
@@ -388,6 +512,11 @@ func (m *Manager) Kill(sessionID string) error {
 		return fmt.Errorf("session %q not found", sessionID)
 	}
 	sess.mu.Lock()
+	if sess.endedAt != nil {
+		sess.mu.Unlock()
+		return nil
+	}
+	m.setWaiting(sess, false)
 	sess.status = "killed"
 	sess.mu.Unlock()
 	return sess.proc.Terminate(1500 * time.Millisecond)
@@ -407,20 +536,15 @@ func (m *Manager) Attach(ctx context.Context, sessionID string, stdin io.Reader,
 		return fmt.Errorf("session %q not found", sessionID)
 	}
 
-	// Replay sanitized buffered terminal output so the user immediately sees live context.
-	if snap := sess.ring.Snapshot(); len(snap) > 0 {
-		_, _ = stdout.Write(sanitizeHostPTYOutput(snap))
-	}
-
-	// If session already exited, show replay and return without blocking stdin.
-	select {
-	case <-sess.doneCh:
-		_, _ = io.WriteString(stdout, SafeTerminalReset)
-		return nil
-	default:
-	}
-
+	// Serialize the snapshot and hand-off with the PTY pump. Replaying raw
+	// history would reissue old terminal queries and paint stale cursor deltas.
 	sess.mu.Lock()
+	if sess.screen == nil || sess.attachedOut != nil {
+		sess.mu.Unlock()
+		_, _ = io.WriteString(stdout, SafeTerminalReset)
+		return errors.New("session ended or already attached")
+	}
+	sess.screen.paint(stdout)
 	sess.attachedOut = stdout
 	sess.mu.Unlock()
 
@@ -434,11 +558,9 @@ func (m *Manager) Attach(ctx context.Context, sessionID string, stdin io.Reader,
 
 	defer func() {
 		sess.mu.Lock()
-		if sess.attachedOut == stdout {
-			sess.attachedOut = nil
-		}
-		sess.mu.Unlock()
+		sess.attachedOut = nil
 		_, _ = io.WriteString(stdout, SafeTerminalReset)
+		sess.mu.Unlock()
 		if m.bus != nil {
 			m.bus.Publish(bus.Event{
 				Type:      bus.EventSessionDetached,
@@ -473,13 +595,13 @@ func (m *Manager) Attach(ctx context.Context, sessionID string, stdin io.Reader,
 				for i, b := range data {
 					if b == m.detachByte || b == SecondaryDetachByte {
 						if i > 0 {
-							_, _ = sess.proc.Write(data[:i])
+							_ = m.SendInput(sessionID, data[:i])
 						}
 						close(detachCh)
 						return
 					}
 				}
-				_, _ = sess.proc.Write(data)
+				_ = m.SendInput(sessionID, data)
 			}
 			if err != nil {
 				select {

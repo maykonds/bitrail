@@ -19,7 +19,7 @@ func enableVTOutput(out *os.File) func() {
 	if err := windows.GetConsoleMode(h, &mode); err != nil {
 		return func() {}
 	}
-	want := mode | windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING | windows.ENABLE_PROCESSED_OUTPUT
+	want := mode | windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING | windows.ENABLE_PROCESSED_OUTPUT | windows.DISABLE_NEWLINE_AUTO_RETURN
 	if want == mode {
 		return func() {}
 	}

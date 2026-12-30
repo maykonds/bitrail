@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"golang.org/x/term"
@@ -27,6 +29,37 @@ func (c *ptyAttachCommand) SetStdin(r io.Reader)  { c.stdin = r }
 func (c *ptyAttachCommand) SetStdout(w io.Writer) { c.stdout = w }
 func (c *ptyAttachCommand) SetStderr(w io.Writer) { c.stderr = w }
 
+// AttachWaiting lets the foreground "run" command handle a native trust
+// prompt. A redirected command cannot safely collect a human confirmation.
+func AttachWaiting(cp *engine.ControlPlane, demandID string) error {
+	sess, ok := cp.Sessions().LatestForDemand(demandID)
+	if !ok || sess.Status() != "waiting_input" {
+		return nil
+	}
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+		return fmt.Errorf("use um terminal interativo para confirmar a pasta no Claude")
+	}
+	for {
+		if err := (&ptyAttachCommand{cp: cp, demandID: demandID}).Run(); err != nil {
+			return err
+		}
+		// Unlike the cockpit, foreground run has no list to reattach from.
+		// Do not wait for another event for the same unanswered question.
+		sess, ok = cp.Sessions().LatestForDemand(demandID)
+		if !ok || sess.Status() != "waiting_input" {
+			return nil
+		}
+		fmt.Print("Confirmação pendente. Enter para reabrir o Claude ou q para cancelar a demanda. ")
+		answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(strings.TrimSpace(answer), "q") {
+			return cp.CancelDemand(demandID)
+		}
+	}
+}
+
 func (c *ptyAttachCommand) Run() error {
 	in := c.stdin
 	if in == nil {
@@ -44,6 +77,11 @@ func (c *ptyAttachCommand) Run() error {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+
+	sess, ok := c.cp.Sessions().LatestForDemand(c.demandID)
+	if !ok || (sess.Status() != "running" && sess.Status() != "waiting_input") {
+		return fmt.Errorf("nenhuma sessão ativa para %s", c.demandID)
 	}
 
 	// On Windows, GetConsoleScreenBufferInfo only succeeds on stdout (not stdin),
@@ -68,17 +106,30 @@ func (c *ptyAttachCommand) Run() error {
 		}
 	}
 
-	_, _ = fmt.Fprintf(out, "\x1b[2J\x1b[H\x1b[38;5;117m[BitRail Attached: %s · Detach: Ctrl+\\ ou Ctrl+]]\x1b[0m\r\n", c.demandID)
+	_, _ = fmt.Fprintf(out, "\x1b[?1049h\x1b[2J\x1b[H\x1b[38;5;117m[BitRail Attached: %s · Detach: Ctrl+\\ ou Ctrl+]]\x1b[0m\r\n", c.demandID)
 
-	// Resize nudge forces interactive full-screen CLIs (Claude Code / Ink / Bubble Tea)
-	// to repaint their live screen immediately upon Attach.
-	if cols > 20 && rows > 5 {
-		_ = c.cp.ResizeSession(c.demandID, cols-1, rows)
+	if cols > 0 && rows > 0 {
+		_ = c.cp.Sessions().Resize(sess.ID, cols, rows)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if outFile, ok := out.(*os.File); ok && cols > 0 && rows > 0 {
 		go func() {
-			time.Sleep(40 * time.Millisecond)
-			_ = c.cp.ResizeSession(c.demandID, cols, rows)
+			ticker := time.NewTicker(200 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					w, h, err := term.GetSize(int(outFile.Fd()))
+					if err == nil && w > 0 && h > 0 && (w != cols || h != rows) {
+						cols, rows = w, h
+						_ = c.cp.Sessions().Resize(sess.ID, w, h)
+					}
+				}
+			}
 		}()
 	}
-
-	return c.cp.AttachSession(context.Background(), c.demandID, in, out)
+	return c.cp.Sessions().Attach(ctx, sess.ID, in, out)
 }

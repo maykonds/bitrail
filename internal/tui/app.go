@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"bitrail/internal/core/bus"
 	"bitrail/internal/core/engine"
@@ -17,15 +18,15 @@ import (
 )
 
 var (
-	styleBorder  = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("60")).Padding(0, 1)
-	styleHeader  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("111"))
-	stylePlan    = lipgloss.NewStyle().Foreground(lipgloss.Color("117"))
+	styleBorder   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("60")).Padding(0, 1)
+	styleHeader   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("111"))
+	stylePlan     = lipgloss.NewStyle().Foreground(lipgloss.Color("117"))
 	styleOverride = lipgloss.NewStyle().Foreground(lipgloss.Color("221")).Bold(true)
-	styleSel     = lipgloss.NewStyle().Background(lipgloss.Color("236")).Foreground(lipgloss.Color("255")).Bold(true)
-	styleDim     = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
-	styleWarn    = lipgloss.NewStyle().Foreground(lipgloss.Color("215")).Bold(true)
-	styleOK      = lipgloss.NewStyle().Foreground(lipgloss.Color("114")).Bold(true)
-	styleErr     = lipgloss.NewStyle().Foreground(lipgloss.Color("204")).Bold(true)
+	styleSel      = lipgloss.NewStyle().Background(lipgloss.Color("236")).Foreground(lipgloss.Color("255")).Bold(true)
+	styleDim      = lipgloss.NewStyle().Foreground(lipgloss.Color("244"))
+	styleWarn     = lipgloss.NewStyle().Foreground(lipgloss.Color("215")).Bold(true)
+	styleOK       = lipgloss.NewStyle().Foreground(lipgloss.Color("114")).Bold(true)
+	styleErr      = lipgloss.NewStyle().Foreground(lipgloss.Color("204")).Bold(true)
 )
 
 type focusMode int
@@ -44,9 +45,9 @@ type attachFinishedMsg struct {
 
 // App is a strict Thin Client in Bubble Tea consuming only ControlPlane + EventBus.
 type App struct {
-	cp     *engine.ControlPlane
-	evCh   <-chan bus.Event
-	unsub  func()
+	cp    *engine.ControlPlane
+	evCh  <-chan bus.Event
+	unsub func()
 
 	width  int
 	height int
@@ -58,6 +59,7 @@ type App struct {
 	override    *router.Override
 	preview     *engine.PlanPreview
 	previewErr  string
+	suggestions *suggestionList
 
 	demands     []*store.Demand
 	selectedIdx int
@@ -68,7 +70,8 @@ type App struct {
 // NewApp constructs the thin-client Cockpit TUI wired to cp.
 func NewApp(cp *engine.ControlPlane) *App {
 	ti := textinput.New()
-	ti.Placeholder = "Digite @projeto e descreva o problema (BitRail infere lane, skills e worktree)..."
+	ti.Prompt = ""
+	ti.Placeholder = "Digite @ para ver projetos ou / para ver comandos do BitRail..."
 	ti.Focus()
 	ti.CharLimit = 2000
 
@@ -143,7 +146,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.ev.Type == bus.EventDemandBlocked || msg.ev.Type == bus.EventDemandFailed {
 			a.statusMsg = msg.ev.Message
 			a.statusIsErr = true
-		} else if msg.ev.Type == bus.EventDemandDone || msg.ev.Type == bus.EventDemandPhase {
+		} else if msg.ev.Type == bus.EventDemandDone || msg.ev.Type == bus.EventDemandCancelled || msg.ev.Type == bus.EventDemandPhase {
 			a.statusMsg = fmt.Sprintf("[%s] %s: %s", msg.ev.DemandID, msg.ev.Phase, msg.ev.Message)
 			a.statusIsErr = false
 		}
@@ -155,7 +158,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.statusMsg = fmt.Sprintf("Attach error (%s): %v", msg.demandID, msg.err)
 			a.statusIsErr = true
 		} else {
-			a.statusMsg = fmt.Sprintf("Detached from %s (sessão continua em background)", msg.demandID)
+			if a.cp.HasLiveSession(msg.demandID) {
+				a.statusMsg = fmt.Sprintf("Detached from %s (sessão continua em background)", msg.demandID)
+			} else {
+				a.statusMsg = fmt.Sprintf("Sessão de %s encerrada", msg.demandID)
+			}
 			a.statusIsErr = false
 		}
 		return a, nil
@@ -163,11 +170,17 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		return a.handleKey(msg)
 	}
+	if a.focus == focusPrompt {
+		return a.updatePrompt(msg)
+	}
 	return a, nil
 }
 
 func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
+	if a.focus == focusPrompt && a.suggestions != nil && a.handleSuggestionKey(key) {
+		return a, nil
+	}
 	switch key {
 	case "ctrl+c":
 		if a.focus == focusPrompt && a.input.Value() != "" {
@@ -195,10 +208,7 @@ func (a *App) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "tab":
 		if a.focus == focusPrompt {
-			if a.autocompleteMention() {
-				a.refreshPreview()
-				return a, nil
-			}
+			a.suggestions = nil
 			a.focus = focusDemands
 			a.input.Blur()
 			return a, nil
@@ -270,9 +280,18 @@ func (a *App) handlePromptKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, nil
 	}
 
+	return a.updatePrompt(msg)
+}
+
+// Both key input and asynchronous paste results can change the active word.
+func (a *App) updatePrompt(msg tea.Msg) (tea.Model, tea.Cmd) {
+	before, pos := a.input.Value(), a.input.Position()
 	var cmd tea.Cmd
 	a.input, cmd = a.input.Update(msg)
-	a.refreshPreview()
+	if before != a.input.Value() || pos != a.input.Position() {
+		a.suggestions = a.promptSuggestions()
+		a.refreshPreview()
+	}
 	return a, cmd
 }
 
@@ -350,6 +369,11 @@ func (a *App) openOrResumeSelected(sel *store.Demand) tea.Cmd {
 		_ = a.cp.Approve(sel.ID)
 		return a.attachCmd(sel.ID)
 	}
+	if sel.Phase == store.PhaseVerifying || sel.Phase == store.PhaseBlindCritic || sel.Phase == store.PhaseSyncingMemory {
+		a.statusMsg = "Etapa automática em andamento, sem sessão interativa."
+		a.statusIsErr = false
+		return nil
+	}
 	if a.cp.HasLiveSession(sel.ID) || (!sel.Phase.IsTerminal() && sel.Phase != store.PhaseBlocked) {
 		return a.attachCmd(sel.ID)
 	}
@@ -400,37 +424,25 @@ func (a *App) toggleCriticOverride() {
 		a.override = &router.Override{}
 	}
 	cur := true
-	if a.preview != nil && a.preview.Plan != nil {
-		cur = a.preview.Plan.BlindCritic
+	preview := a.preview
+	if a.suggestions != nil {
+		preview, _ = a.cp.PreviewPlan(a.input.Value(), a.override)
+	}
+	if preview != nil && preview.Plan != nil {
+		cur = preview.Plan.BlindCritic
 	}
 	next := !cur
 	a.override.BlindCritic = &next
 	a.refreshPreview()
 }
 
-func (a *App) autocompleteMention() bool {
-	val := a.input.Value()
-	idx := strings.LastIndex(val, "@")
-	if idx < 0 {
-		return false
-	}
-	prefix := strings.ToLower(val[idx+1:])
-	if strings.Contains(prefix, " ") {
-		return false
-	}
-	for _, alias := range a.cp.GlobalConfig().SortedAliases() {
-		if strings.HasPrefix(strings.ToLower(alias), prefix) {
-			a.input.SetValue(val[:idx] + "@" + alias + " ")
-			a.input.CursorEnd()
-			return true
-		}
-	}
-	return false
-}
-
 func (a *App) refreshPreview() {
 	val := strings.TrimSpace(a.input.Value())
 	if val == "" {
+		a.suggestions = nil
+	}
+	// Avoid running repository checks (including git) for incomplete mentions.
+	if val == "" || a.suggestions != nil {
 		a.preview = nil
 		a.previewErr = ""
 		return
@@ -463,7 +475,8 @@ func (a *App) selectedDemand() *store.Demand {
 }
 
 func (a *App) View() string {
-	w := max(72, a.width-2)
+	w := max(4, a.width-2)
+	inner := w - 2
 
 	// 1. Header + Prompt + 1-line RF-02 Auto-Triage Preview
 	hdr := styleHeader.Render(fmt.Sprintf("BitRail Mission Control  ·  CLI: %s  ·  Detach: Ctrl+\\ ou Ctrl+]", a.agents[a.agentIdx]))
@@ -471,6 +484,8 @@ func (a *App) View() string {
 
 	var planLine string
 	switch {
+	case a.suggestions != nil:
+		planLine = stylePlan.Render(a.suggestions.hint())
 	case a.previewErr != "":
 		planLine = styleErr.Render("! " + a.previewErr)
 	case a.preview != nil:
@@ -486,38 +501,65 @@ func (a *App) View() string {
 	default:
 		planLine = styleDim.Render("[auto-triage pronto · digite @projeto + objetivo · ^A CLI · ^L override lane · ^B critic]")
 	}
-	topBox := styleBorder.Width(w).Render(hdr + "\n" + promptLine + "\n" + planLine)
+	topBox := styleBorder.Width(w).Render(truncate(hdr, inner) + "\n" + truncate(promptLine, inner) + "\n" + truncate(planLine, inner))
 
 	// 2. Live Demands Table (RF-04)
-	listH := max(5, (a.height-12)/2)
+	listH := max(1, (a.height-13)/2)
 	var rows []string
-	if len(a.demands) == 0 {
+	title := "Demandas Live"
+	if a.suggestions != nil {
+		// On short terminals prioritize the prompt and visible choices.
+		if a.height < 9 {
+			_, rows = a.suggestions.render(w, max(1, a.height-1))
+			lines := append([]string{truncate(promptLine, w)}, rows...)
+			return strings.Join(lines[:min(len(lines), max(1, a.height))], "\n")
+		}
+		if a.height < 15 {
+			listH = a.height - 8
+		}
+		title, rows = a.suggestions.render(inner, listH)
+	} else if len(a.demands) == 0 {
 		rows = append(rows, styleDim.Render("Nenhuma demanda registrada ainda. Digite @projeto e pressione Enter."))
 	} else {
-		for i, d := range a.demands {
-			if i >= listH {
+		start := max(0, a.selectedIdx-listH+1)
+		for i := start; i < len(a.demands); i++ {
+			d := a.demands[i]
+			if i-start >= listH {
 				break
 			}
 			projs := "@" + strings.Join(d.Projects, ",@")
 			elapsed := formatElapsed(d)
 			inputBadge := ""
-			if d.NeedsInput {
+			phaseStr := renderPhase(d.Phase)
+			switch {
+			case d.Phase == store.PhaseBlocked:
+				inputBadge = styleWarn.Render(" [REVISAR]")
+			case d.NeedsInput && d.Phase == store.PhaseExecuting:
+				phaseStr = styleWarn.Render("waiting_input")
+				inputBadge = styleWarn.Render(" [INPUT]")
+			case d.NeedsInput:
 				inputBadge = styleWarn.Render(" [INPUT]")
 			}
-			phaseStr := renderPhase(d.Phase)
-			line := fmt.Sprintf(" %-19s %-14s %-7s %-18s %6s%s", d.ID, truncate(projs, 14), d.Lane, phaseStr, elapsed, inputBadge)
+			line := fmt.Sprintf(" %-19s %-14s %-7s %s%s %6s", d.ID, truncate(projs, 14), d.Lane, phaseStr, inputBadge, elapsed)
+			if ansi.StringWidth(line) >= inner {
+				line = fmt.Sprintf(" %s %s%s %s", truncate(projs, 14), phaseStr, inputBadge, d.ID)
+			}
+			line = truncate(line, inner-1)
 			if i == a.selectedIdx {
-				line = styleSel.Width(w - 2).Render("▸" + line)
+				line = styleSel.Width(inner).Render("▸" + line)
 			} else {
 				line = " " + line
 			}
 			rows = append(rows, line)
 		}
 	}
-	demandsBox := styleBorder.Width(w).Render(styleHeader.Render("Demandas Live") + "\n" + strings.Join(rows, "\n"))
+	demandsBox := styleBorder.Width(w).Render(styleHeader.Render(truncate(title, inner)) + "\n" + strings.Join(rows, "\n"))
 
+	if a.suggestions != nil && a.height < 15 {
+		return topBox + "\n" + demandsBox
+	}
 	// 3. Live Session Tail Panel (RF-04)
-	tailH := max(3, a.height-15-len(rows))
+	tailH := max(1, a.height-13-len(rows))
 	var tailTitle string
 	var tailLines []string
 	if sel := a.selectedDemand(); sel != nil {
@@ -534,7 +576,10 @@ func (a *App) View() string {
 		tailTitle = "Live Tail"
 		tailLines = []string{styleDim.Render("Selecione uma demanda para acompanhar a saída em tempo real.")}
 	}
-	tailBox := styleBorder.Width(w).Render(styleHeader.Render(tailTitle) + "\n" + strings.Join(tailLines, "\n"))
+	for i, line := range tailLines {
+		tailLines[i] = truncate(line, inner)
+	}
+	tailBox := styleBorder.Width(w).Render(styleHeader.Render(truncate(tailTitle, inner)) + "\n" + strings.Join(tailLines, "\n"))
 
 	// 4. Dedicated Status Line + Persistent Key Help Palette (NEVER hidden by status/error messages)
 	statusLine := styleDim.Render("Pronto.")
@@ -546,8 +591,22 @@ func (a *App) View() string {
 			statusLine = styleOK.Render("✓ " + msg)
 		}
 	}
+	if d := a.selectedDemand(); a.suggestions == nil && d != nil && d.NeedsInput {
+		switch d.Phase {
+		case store.PhaseExecuting:
+			statusLine = styleWarn.Render("Claude aguarda confirmação de confiança na pasta. Enter para abrir.")
+		case store.PhaseBlocked:
+			statusLine = styleErr.Render("Verificação bloqueada. Enter para retomar a sessão e revisar a falha.")
+		}
+	}
 	helpLine := styleDim.Render("Enter Attach/Resume · Tab Foco · y Aprovar · x Cancelar · c Limpar WT · ^A CLI · ^L Lane · ^B Critic · q Sair")
-	return topBox + "\n" + demandsBox + "\n" + tailBox + "\n " + statusLine + "\n " + helpLine
+	if ansi.StringWidth(helpLine) > a.width-1 {
+		helpLine = styleDim.Render("Enter Attach/Resume · Tab Foco · y Aprovar · x Cancelar · q Sair")
+	}
+	if a.suggestions != nil {
+		helpLine = styleDim.Render("@ Projetos · / Comandos · ^A CLI · ^L Lane · ^B Critic")
+	}
+	return topBox + "\n" + demandsBox + "\n" + tailBox + "\n " + truncate(statusLine, a.width-1) + "\n " + truncate(helpLine, a.width-1)
 }
 
 func renderPhase(p store.DemandPhase) string {
@@ -576,11 +635,5 @@ func formatElapsed(d *store.Demand) string {
 }
 
 func truncate(s string, maxLen int) string {
-	if len(s) <= maxLen {
-		return s
-	}
-	if maxLen <= 1 {
-		return s[:maxLen]
-	}
-	return s[:maxLen-1] + "…"
+	return ansi.Truncate(strings.ReplaceAll(strings.ReplaceAll(s, "\n", " "), "\r", " "), maxLen, "…")
 }

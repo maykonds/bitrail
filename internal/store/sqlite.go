@@ -44,21 +44,21 @@ func (p DemandPhase) IsTerminal() bool {
 
 // Demand is the persisted root entity for a user demand managed by the Control Plane.
 type Demand struct {
-	ID            string      `json:"id"`
-	Prompt        string      `json:"prompt"`
-	Projects      []string    `json:"projects"`
-	Lane          string      `json:"lane"`
-	Agent         string      `json:"agent"`
-	Phase         DemandPhase `json:"phase"`
-	NeedsInput    bool        `json:"needs_input"`
-	PlanJSON      string      `json:"plan_json,omitempty"`
-	WorktreePath  string      `json:"worktree_path,omitempty"`
-	Branch        string      `json:"branch,omitempty"`
-	GateRetries   int         `json:"gate_retries"`
-	ErrorMsg      string      `json:"error_msg,omitempty"`
-	CreatedAt     time.Time   `json:"created_at"`
-	UpdatedAt     time.Time   `json:"updated_at"`
-	FinishedAt    *time.Time  `json:"finished_at,omitempty"`
+	ID           string      `json:"id"`
+	Prompt       string      `json:"prompt"`
+	Projects     []string    `json:"projects"`
+	Lane         string      `json:"lane"`
+	Agent        string      `json:"agent"`
+	Phase        DemandPhase `json:"phase"`
+	NeedsInput   bool        `json:"needs_input"`
+	PlanJSON     string      `json:"plan_json,omitempty"`
+	WorktreePath string      `json:"worktree_path,omitempty"`
+	Branch       string      `json:"branch,omitempty"`
+	GateRetries  int         `json:"gate_retries"`
+	ErrorMsg     string      `json:"error_msg,omitempty"`
+	CreatedAt    time.Time   `json:"created_at"`
+	UpdatedAt    time.Time   `json:"updated_at"`
+	FinishedAt   *time.Time  `json:"finished_at,omitempty"`
 }
 
 // Session represents a live or historical CLI process (PTY or isolated) tied to a demand.
@@ -372,6 +372,23 @@ func (s *Store) UpsertSession(ctx context.Context, sess *Session) error {
 		return fmt.Errorf("upsert session %s: %w", sess.ID, err)
 	}
 	return nil
+}
+
+// SetSessionInput aggregates concurrent workers without overwriting approval,
+// blocked or terminal demand flags with a late session event.
+func (s *Store) SetSessionInput(ctx context.Context, id, demandID, status string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "UPDATE sessions SET status = ? WHERE id = ? AND ended_at IS NULL", status, id); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE demands SET needs_input = EXISTS (SELECT 1 FROM sessions WHERE demand_id = ? AND status = 'waiting_input') WHERE id = ? AND phase = ?", demandID, demandID, PhaseExecuting); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // LatestSessionForDemand returns the most recent session for a demand (optionally filtered by role).

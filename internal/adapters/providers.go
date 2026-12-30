@@ -15,8 +15,8 @@ func NewClaudeAdapter(profile map[string]string) *ClaudeAdapter {
 	return &ClaudeAdapter{profile: profile}
 }
 
-func (a *ClaudeAdapter) Name() string               { return "claude" }
-func (a *ClaudeAdapter) Binary() string             { return "claude" }
+func (a *ClaudeAdapter) Name() string                 { return "claude" }
+func (a *ClaudeAdapter) Binary() string               { return "claude" }
 func (a *ClaudeAdapter) CheckBinary() (string, error) { return lookPath(a.Binary()) }
 
 func (a *ClaudeAdapter) BuildCommand(req LaunchRequest) (*ExecSpec, error) {
@@ -47,7 +47,9 @@ func (a *ClaudeAdapter) BuildCommand(req LaunchRequest) (*ExecSpec, error) {
 	if effort != "" {
 		args = append(args, "--effort", effort)
 	}
-	if req.ReadOnly || req.Lane == router.LanePlan {
+	// The plan lane chooses a model and has a separate BitRail approval
+	// checkpoint. Only read-only requests require Claude's plan permission.
+	if req.ReadOnly || req.Lane == router.LaneInspect {
 		args = append(args, "--permission-mode", "plan")
 	}
 	for _, dir := range req.ExtraDirs {
@@ -78,8 +80,8 @@ func NewAgyAdapter(profile map[string]string) *AgyAdapter {
 	return &AgyAdapter{profile: profile}
 }
 
-func (a *AgyAdapter) Name() string               { return "agy" }
-func (a *AgyAdapter) Binary() string             { return "agy" }
+func (a *AgyAdapter) Name() string                 { return "agy" }
+func (a *AgyAdapter) Binary() string               { return "agy" }
 func (a *AgyAdapter) CheckBinary() (string, error) { return lookPath(a.Binary()) }
 
 func (a *AgyAdapter) BuildCommand(req LaunchRequest) (*ExecSpec, error) {
@@ -133,8 +135,8 @@ func NewCodexAdapter(profile map[string]string) *CodexAdapter {
 	return &CodexAdapter{profile: profile}
 }
 
-func (a *CodexAdapter) Name() string               { return "codex" }
-func (a *CodexAdapter) Binary() string             { return "codex" }
+func (a *CodexAdapter) Name() string                 { return "codex" }
+func (a *CodexAdapter) Binary() string               { return "codex" }
 func (a *CodexAdapter) CheckBinary() (string, error) { return lookPath(a.Binary()) }
 
 func (a *CodexAdapter) BuildCommand(req LaunchRequest) (*ExecSpec, error) {
