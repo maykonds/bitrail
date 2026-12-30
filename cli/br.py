@@ -23,6 +23,7 @@ from telemetry import (  # noqa: E402
     format_audit_receipt,
     ledger_path,
     load_ledger,
+    remove_demand_record,
     render_stats_report,
     upsert_demand_record,
 )
@@ -418,6 +419,10 @@ def launch_cockpit() -> int:
             cur_cfg.setdefault("projects", {}).update(discovered)
             save_config(cur_cfg)
             return f"Scanned & updated {len(discovered)} project(s)."
+
+        if act.kind == "delete" and act.demand_record:
+            removed = remove_demand_record(lpath, str(act.demand_record.get("demand_id", "")))
+            return "Demanda removida do ledger." if removed else "Demanda não encontrada no ledger."
 
         if act.kind == "resume" and act.demand_record:
             rec = act.demand_record

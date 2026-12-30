@@ -617,6 +617,16 @@ def save_ledger(lpath: Path, entries: list[dict[str, Any]]) -> None:
     os.replace(tmp, lpath)
 
 
+def remove_demand_record(lpath: Path, demand_id: str) -> bool:
+    """Drops one demand from the ledger. The agent's native transcript is left untouched."""
+    entries = load_ledger(lpath)
+    kept = [e for e in entries if e.get("demand_id") != demand_id]
+    if not demand_id or len(kept) == len(entries):
+        return False
+    save_ledger(lpath, kept)
+    return True
+
+
 def upsert_demand_record(
     lpath: Path,
     agent: str,

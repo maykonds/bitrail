@@ -43,7 +43,8 @@ Launch anytime by typing **`br`** from any folder — the prompt (`❯`) opens *
 | `Ctrl+P` *(or `F3`, or `m` in list)* | Toggle stage mode: **`FAST`** *(Executor + Strong Subagents)* <-> **`PLAN`** *(Full Strong Plan Mode)* |
 | `Ctrl+X` *(or `F4`, or `x` in list)* | Toggle **`Stay:ON`** *(return to Cockpit & show audit)* <-> **`Stay:OFF`** *(exit & print 1-line receipt)* |
 | `Ctrl+R` *(or `r` in list)* | **Resume** the highlighted conversation and accumulate turns + tokens into that demand |
-| `↓` *(when prompt is empty)* | Focus the Recent Demands list for single-key navigation (`a`, `m`, `x`, `r`, `s`, `q`) |
+| `d` *(or `Delete`, in list)* | **Remove** the highlighted demand from the ledger (press `d`/`y` to confirm; the CLI transcript is kept) |
+| `↓` *(when prompt is empty)* | Focus the Recent Demands list for single-key navigation (`a`, `m`, `x`, `r`, `d`, `s`, `q`) |
 | `Esc` | Clears typed prompt (or quits Cockpit when prompt is already empty) |
 
 ---
