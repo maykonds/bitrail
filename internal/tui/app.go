@@ -140,6 +140,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	case tickMsg:
+		// Other instances share the store but not the event bus.
+		a.refreshDemands()
 		return a, a.tick()
 
 	case busEventMsg:
@@ -163,6 +165,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.statusMsg = fmt.Sprintf("Detached from %s (sessão continua em background)", msg.demandID)
 			} else {
 				a.statusMsg = fmt.Sprintf("Sessão de %s encerrada", msg.demandID)
+				if pending := a.cp.PendingShip(msg.demandID); pending != "" {
+					a.statusMsg += fmt.Sprintf(" · %s: retome (Enter) e rode /br-ship", pending)
+				}
 			}
 			a.statusIsErr = false
 		}
@@ -367,7 +372,11 @@ func (a *App) handleDemandsKey(key string) (tea.Model, tea.Cmd) {
 		}
 	case "x":
 		if sel := a.selectedDemand(); sel != nil {
-			if err := a.cp.CancelDemand(sel.ID); err != nil {
+			err := a.cp.CancelDemand(sel.ID)
+			if a.cp.RunsElsewhere(sel.ID) {
+				err = engine.ErrRunningElsewhere
+			}
+			if err != nil {
 				a.statusMsg = err.Error()
 				a.statusIsErr = true
 			} else {
@@ -402,6 +411,16 @@ func (a *App) handleDemandsKey(key string) (tea.Model, tea.Cmd) {
 func (a *App) openOrResumeSelected(sel *store.Demand) tea.Cmd {
 	if sel == nil {
 		return nil
+	}
+	if a.cp.RunsElsewhere(sel.ID) {
+		a.statusMsg = engine.ErrRunningElsewhere.Error()
+		a.statusIsErr = true
+		return nil
+	}
+	a.cp.ReconcileOrphans()
+	// The row may have been changed by another instance since the last refresh.
+	if fresh, err := a.cp.GetDemand(context.Background(), sel.ID); err == nil {
+		sel = fresh
 	}
 	if sel.Phase == store.PhaseAwaitingApproval {
 		_ = a.cp.Approve(sel.ID)
@@ -498,6 +517,15 @@ func (a *App) refreshPreview() {
 func (a *App) refreshDemands() {
 	list, err := a.cp.ListDemands(context.Background(), 30)
 	if err == nil {
+		// Keep the same row selected when another instance adds demands above it.
+		if sel := a.selectedDemand(); sel != nil {
+			for i, d := range list {
+				if d.ID == sel.ID {
+					a.selectedIdx = i
+					break
+				}
+			}
+		}
 		a.demands = list
 		if a.selectedIdx >= len(a.demands) {
 			a.selectedIdx = max(0, len(a.demands)-1)

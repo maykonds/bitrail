@@ -101,7 +101,7 @@ func TestSQLiteWALAndCRUD(t *testing.T) {
 	}
 
 	// Simulate reopening bitrail after crash/exit: orphaned executing demands must be reconciled.
-	n, err := st.ReconcileOrphanedDemands(ctx)
+	n, err := st.ReconcileOrphanedDemands(ctx, "")
 	if err != nil || n != 1 {
 		t.Fatalf("expected 1 reconciled orphan demand, got n=%d err=%v", n, err)
 	}

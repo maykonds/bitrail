@@ -98,8 +98,8 @@ func ShouldRun(plan *router.ExecutionPlan, cfg *repo.RepoConfig, diffLines int) 
 }
 
 // CollectEvidence extracts neutral git diff + repo rules from workDir (zero conversation history).
-func CollectEvidence(ctx context.Context, workDir, objective string, cfg *repo.RepoConfig) (*Evidence, error) {
-	changed, err := worktree.ChangedFiles(ctx, workDir)
+func CollectEvidence(ctx context.Context, workDir, base, objective string, cfg *repo.RepoConfig) (*Evidence, error) {
+	changed, err := worktree.ChangesSince(ctx, workDir, base)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +109,7 @@ func CollectEvidence(ctx context.Context, workDir, objective string, cfg *repo.R
 	}
 	kept, _ := worktree.SplitScopeExempt(changed, exempt)
 
-	diffOut, diffLines := collectGitDiff(ctx, workDir, defaultMaxDiffBytes)
+	diffOut, diffLines := collectGitDiff(ctx, workDir, base, defaultMaxDiffBytes)
 	ev := &Evidence{
 		Objective:    strings.TrimSpace(objective),
 		ChangedFiles: kept,
@@ -167,6 +167,7 @@ func ParseVerdict(raw string, diffLines int) *Verdict {
 // ReviewRequest configures an isolated Blind Critic pass.
 type ReviewRequest struct {
 	WorkDir   string
+	Base      string // diff base; empty means only uncommitted changes
 	Objective string
 	Plan      *router.ExecutionPlan
 	RepoCfg   *repo.RepoConfig
@@ -176,7 +177,7 @@ type ReviewRequest struct {
 
 // Review runs an isolated read-only Blind Critic session when triggered by policy or diff threshold.
 func Review(ctx context.Context, req ReviewRequest) (*Verdict, error) {
-	ev, err := CollectEvidence(ctx, req.WorkDir, req.Objective, req.RepoCfg)
+	ev, err := CollectEvidence(ctx, req.WorkDir, req.Base, req.Objective, req.RepoCfg)
 	if err != nil {
 		return nil, fmt.Errorf("collect critic evidence: %w", err)
 	}
@@ -221,8 +222,11 @@ func Review(ctx context.Context, req ReviewRequest) (*Verdict, error) {
 	return ParseVerdict(raw, ev.DiffLines), nil
 }
 
-func collectGitDiff(ctx context.Context, workDir string, maxBytes int) (string, int) {
-	cmd := exec.CommandContext(ctx, "git", "diff", "HEAD", "--", ".", ":!*lock*", ":!go.sum")
+func collectGitDiff(ctx context.Context, workDir, base string, maxBytes int) (string, int) {
+	if base == "" {
+		base = "HEAD"
+	}
+	cmd := exec.CommandContext(ctx, "git", "diff", base, "--", ".", ":!*lock*", ":!go.sum")
 	cmd.Dir = workDir
 	var out bytes.Buffer
 	cmd.Stdout = &out

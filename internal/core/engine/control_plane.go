@@ -19,6 +19,7 @@ import (
 	"bitrail/internal/core/critic"
 	"bitrail/internal/core/gates"
 	"bitrail/internal/core/memory"
+	"bitrail/internal/core/proc"
 	"bitrail/internal/core/repo"
 	"bitrail/internal/core/router"
 	"bitrail/internal/core/session"
@@ -79,6 +80,8 @@ type activeDemand struct {
 // ControlPlane orchestrates demands, concurrency slots, worktrees, PTY sessions,
 // verification gates, blind critic, and post-demand memory sync.
 type ControlPlane struct {
+	wg              sync.WaitGroup // demand goroutines, awaited by Shutdown
+	self            string // proc token of this instance
 	cfg             *repo.GlobalConfig
 	store           *store.Store
 	bus             *bus.Bus
@@ -141,9 +144,10 @@ func New(opts Options) (*ControlPlane, error) {
 	}
 
 	// Reconcile any non-terminal demands left over from a previous bitrail process.
-	_, _ = opts.Store.ReconcileOrphanedDemands(context.Background())
+	_, _ = opts.Store.ReconcileOrphanedDemands(context.Background(), "")
 
 	return &ControlPlane{
+		self:            proc.Self(),
 		cfg:             opts.GlobalConfig,
 		store:           opts.Store,
 		bus:             opts.Bus,
@@ -261,6 +265,7 @@ func (cp *ControlPlane) Submit(parentCtx context.Context, req SubmitRequest) (*s
 		Agent:    agentName,
 		Phase:    store.PhaseQueued,
 		PlanJSON: string(planBytes),
+		Owner:    cp.self,
 	}
 	if err := cp.store.CreateDemand(parentCtx, demand); err != nil {
 		return nil, err
@@ -290,7 +295,11 @@ func (cp *ControlPlane) Submit(parentCtx context.Context, req SubmitRequest) (*s
 		Message:  preview.SummaryOneLine,
 	})
 
-	go cp.runDemand(ctx, ad, req, preview.NeedsBootstrap)
+	cp.wg.Add(1)
+	go func() {
+		defer cp.wg.Done()
+		cp.runDemand(ctx, ad, req, preview.NeedsBootstrap)
+	}()
 	return demand, nil
 }
 
@@ -337,7 +346,16 @@ func (cp *ControlPlane) Shutdown() {
 	for _, id := range ids {
 		_ = cp.CancelDemand(id)
 	}
-	_, _ = cp.store.ReconcileOrphanedDemands(context.Background())
+	finished := make(chan struct{})
+	go func() {
+		cp.wg.Wait()
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+	}
+	_, _ = cp.store.ReconcileOrphanedDemands(context.Background(), cp.self)
 }
 
 // HasLiveSession reports whether demandID currently has a running PTY session in memory.
@@ -359,6 +377,15 @@ func (cp *ControlPlane) HasLiveSession(demandID string) bool {
 func (cp *ControlPlane) ResumeDemand(parentCtx context.Context, demandID string, cols, rows int) error {
 	if cp.HasLiveSession(demandID) {
 		return nil
+	}
+	cp.mu.RLock()
+	_, verifying := cp.active[demandID]
+	cp.mu.RUnlock()
+	if verifying {
+		return fmt.Errorf("demanda %s ainda está em verificação", demandID)
+	}
+	if cp.RunsElsewhere(demandID) {
+		return ErrRunningElsewhere
 	}
 	d, err := cp.store.GetDemand(parentCtx, demandID)
 	if err != nil {
@@ -396,6 +423,16 @@ func (cp *ControlPlane) ResumeDemand(parentCtx context.Context, demandID string,
 		return err
 	}
 
+	claimed, err := cp.store.ClaimDemand(parentCtx, demandID, cp.self)
+	if err != nil {
+		return err
+	}
+	if !claimed {
+		return ErrRunningElsewhere
+	}
+	wasBlocked := d.Phase == store.PhaseBlocked
+	worktreeGone := d.WorktreePath != "" && !dirExists(d.WorktreePath)
+
 	d.Phase = store.PhaseExecuting
 	d.NeedsInput = false
 	d.FinishedAt = nil
@@ -403,14 +440,12 @@ func (cp *ControlPlane) ResumeDemand(parentCtx context.Context, demandID string,
 	_ = cp.store.UpdateDemand(context.Background(), d)
 
 	ctx, cancel := context.WithCancel(parentCtx)
-	ad := &activeDemand{
-		demand: d,
-		cancel: cancel,
-	}
+	ad := cp.resumedDemand(d, workDir, cancel)
 	cp.mu.Lock()
 	cp.active[demandID] = ad
 	cp.mu.Unlock()
 
+	cp.wg.Add(1)
 	_, err = cp.sessions.Start(ctx, session.StartSpec{
 		DemandID:    demandID,
 		Role:        string(router.RoleExecutor),
@@ -423,21 +458,32 @@ func (cp *ControlPlane) ResumeDemand(parentCtx context.Context, demandID string,
 		Cols:        cols,
 		Rows:        rows,
 		OnExit: func(sess *session.ManagedSession, _ int, _ error) {
-			switch {
-			case ctx.Err() != nil || errors.Is(sess.Result(), context.Canceled):
-				cp.finishDemand(ad, store.PhaseCancelled, "resumed session cancelled")
-			case sess.Result() != nil:
-				cp.finishDemand(ad, store.PhaseFailed, sess.Result().Error())
-			default:
-				cp.finishDemand(ad, store.PhaseDone, "resumed session exited")
-			}
-			cp.mu.Lock()
-			delete(cp.active, demandID)
-			cp.mu.Unlock()
-			cancel()
+			// Verification is long-running and may start sessions: leave the callback.
+			go func() {
+				defer cp.wg.Done()
+				defer func() {
+					cp.mu.Lock()
+					delete(cp.active, demandID)
+					cp.mu.Unlock()
+					cancel()
+				}()
+				switch {
+				case ctx.Err() != nil || errors.Is(sess.Result(), context.Canceled):
+					cp.finishDemand(ad, store.PhaseCancelled, "resumed session cancelled")
+				case sess.Result() != nil:
+					cp.finishDemand(ad, store.PhaseFailed, sess.Result().Error())
+				case worktreeGone && wasBlocked:
+					cp.blockDemand(ad, "worktree removido: verificação não executada")
+				case worktreeGone:
+					cp.finishDemand(ad, store.PhaseDone, "resumed session exited (worktree removido)")
+				default:
+					cp.verifyResumed(ctx, ad, adapter, sess, SubmitRequest{Cols: cols, Rows: rows}, wasBlocked)
+				}
+			}()
 		},
 	})
 	if err != nil {
+		cp.wg.Done()
 		cp.mu.Lock()
 		delete(cp.active, demandID)
 		cp.mu.Unlock()
@@ -497,6 +543,9 @@ func (cp *ControlPlane) DeleteDemand(ctx context.Context, demandID string) (bool
 	cp.mu.Lock()
 	_, isActive := cp.active[demandID]
 	cp.mu.Unlock()
+	if cp.RunsElsewhere(demandID) {
+		return false, ErrRunningElsewhere
+	}
 	if isActive || cp.HasLiveSession(demandID) {
 		return false, fmt.Errorf("demanda %s ainda está em execução; cancele (x) antes de remover", demandID)
 	}
@@ -508,6 +557,15 @@ func (cp *ControlPlane) CleanupWorktree(ctx context.Context, demandID string, fo
 	d, err := cp.store.GetDemand(ctx, demandID)
 	if err != nil {
 		return err
+	}
+	if cp.RunsElsewhere(demandID) {
+		return ErrRunningElsewhere
+	}
+	cp.mu.RLock()
+	_, isActive := cp.active[demandID]
+	cp.mu.RUnlock()
+	if !force && isActive && store.RunningPhase(d.Phase) {
+		return fmt.Errorf("demanda %s ainda está em execução", demandID)
 	}
 	if d.WorktreePath == "" || len(d.Projects) == 0 {
 		return nil
@@ -613,6 +671,7 @@ func (cp *ControlPlane) runDemand(ctx context.Context, ad *activeDemand, req Sub
 			ad.workDirs[tp.Alias] = tp.Path
 		}
 	}
+	cp.recordBase(ctx, ad)
 
 	// Phase 6: RF-04 Live PTY Execution (single repo or parallel workers in cross lane)
 	var sessionsByRepo map[string]*session.ManagedSession
@@ -637,162 +696,7 @@ func (cp *ControlPlane) runDemand(ctx context.Context, ad *activeDemand, req Sub
 		return
 	}
 
-	// Phase 7: RF-05 Verification Gates with Circuit Breaker + Resume via session_id
-	if ad.plan.GatesEnabled {
-		for _, tp := range ad.projects {
-			if tp.Config == nil || len(tp.Config.Gates.Commands) == 0 {
-				continue
-			}
-			workDir := ad.workDirs[tp.Alias]
-			cp.setPhase(ad, store.PhaseVerifying, false, fmt.Sprintf("running %d gate(s) on @%s", len(tp.Config.Gates.Commands), tp.Alias))
-			var nativeSID string
-			if s := sessionsByRepo[tp.Alias]; s != nil {
-				nativeSID = s.NativeSessionID()
-			}
-
-			outcome, verr := gates.VerifyAndRetry(ctx, gates.VerifyRequest{
-				DemandID:   ad.demand.ID,
-				WorkDir:    workDir,
-				Commands:   tp.Config.Gates.Commands,
-				MaxRetries: tp.Config.Gates.MaxRetries,
-				Runner:     cp.gateRunner,
-				Store:      cp.store,
-				Bus:        cp.bus,
-				ResumeFn: func(rctx context.Context, attempt int, failureSummary string) error {
-					ad.demand.GateRetries = attempt
-					_ = cp.store.UpdateDemand(context.Background(), ad.demand)
-					resumeSpec, err := adapter.BuildCommand(adapters.LaunchRequest{
-						Role:            router.RoleExecutor,
-						TierHint:        ad.plan.RoleTiers[router.RoleExecutor],
-						Lane:            ad.plan.Lane,
-						WorkDir:         workDir,
-						ExtraDirs:       ad.extraDirs,
-						Prompt:          failureSummary,
-						ResumeSessionID: nativeSID,
-						Headless:        true,
-					})
-					if err != nil {
-						return err
-					}
-					retrySess, err := cp.sessions.Start(rctx, session.StartSpec{
-						DemandID:    ad.demand.ID,
-						Role:        string(router.RoleExecutor),
-						Agent:       ad.demand.Agent,
-						Model:       resumeSpec.Model,
-						Binary:      resumeSpec.Binary,
-						Args:        resumeSpec.Args,
-						WorkDir:     workDir,
-						AssignedSID: nativeSID,
-						Cols:        req.Cols,
-						Rows:        req.Rows,
-					})
-					if err != nil {
-						return err
-					}
-					select {
-					case <-retrySess.Done():
-						return retrySess.Result()
-					case <-rctx.Done():
-						// The PTY driver terminates the process group on context cancellation.
-						<-retrySess.Done()
-						return rctx.Err()
-					}
-				},
-			})
-			if ctx.Err() != nil || errors.Is(verr, context.Canceled) {
-				cp.finishDemand(ad, store.PhaseCancelled, "cancelled during verification")
-				return
-			}
-			if verr != nil || (outcome != nil && outcome.CircuitBroken) {
-				msg := fmt.Sprintf("verification gates on @%s exhausted circuit breaker; awaiting human intervention", tp.Alias)
-				if verr != nil {
-					msg = fmt.Sprintf("verification gate retry error on @%s: %v", tp.Alias, verr)
-				}
-				cp.blockDemand(ad, msg)
-				return
-			}
-		}
-	}
-
-	// Phase 8: RF-02 Isolated Blind Critic (policy-triggered or diff_lines_threshold)
-	if !ad.plan.ReadOnly {
-		for _, tp := range ad.projects {
-			workDir := ad.workDirs[tp.Alias]
-			verdict, cerr := critic.Review(ctx, critic.ReviewRequest{
-				WorkDir:   workDir,
-				Objective: ad.demand.Prompt,
-				Plan:      ad.plan,
-				RepoCfg:   tp.Config,
-				Adapter:   adapter,
-				Runner:    cp.criticRunner,
-			})
-			if cerr != nil {
-				cp.blockDemand(ad, fmt.Sprintf("blind critic error on @%s: %v", tp.Alias, cerr))
-				return
-			}
-			if !verdict.Skipped {
-				cp.setPhase(ad, store.PhaseBlindCritic, false, fmt.Sprintf("blind critic @%s: approved=%v (%d lines)", tp.Alias, verdict.Approved, verdict.DiffLines))
-				if !verdict.Approved {
-					detail := strings.Join(verdict.Findings, "; ")
-					if detail == "" {
-						detail = verdict.RawOutput
-					}
-					cp.blockDemand(ad, fmt.Sprintf("blind critic REJECT on @%s: %s", tp.Alias, detail))
-					return
-				}
-			}
-		}
-	}
-
-	// Phase 9: RF-06 Post-Demand Auto Memory Sync (`librarian` + cross contract propagation)
-	if ad.plan.MemorySync && !ad.plan.ReadOnly {
-		cp.setPhase(ad, store.PhaseSyncingMemory, false, "evaluating post-demand memory sync")
-		if ad.plan.Lane == router.LaneCross && sharedContract != "" {
-			cfgs := make(map[string]*repo.RepoConfig, len(ad.projects))
-			for _, tp := range ad.projects {
-				cfgs[tp.Alias] = tp.Config
-			}
-			if updated, perr := memory.PropagateCrossContract(ad.workDirs, cfgs, ad.demand.ID, ad.demand.Prompt, sharedContract); perr == nil && len(updated) > 0 {
-				cp.publishAndRecord(bus.Event{
-					Type:     bus.EventLog,
-					DemandID: ad.demand.ID,
-					Phase:    string(store.PhaseSyncingMemory),
-					Message:  fmt.Sprintf("propagated shared contract to %d repo(s)", len(updated)),
-				})
-			}
-		}
-		for _, tp := range ad.projects {
-			workDir := ad.workDirs[tp.Alias]
-			res, serr := memory.Sync(ctx, memory.SyncRequest{
-				DemandID:      ad.demand.ID,
-				Objective:     ad.demand.Prompt,
-				WorkDir:       workDir,
-				RepoCfg:       tp.Config,
-				Plan:          ad.plan,
-				Adapter:       adapter,
-				Runner:        cp.librarianRunner,
-				CrossContract: sharedContract,
-			})
-			if serr != nil {
-				cp.publishAndRecord(bus.Event{
-					Type:     bus.EventLog,
-					DemandID: ad.demand.ID,
-					Phase:    string(store.PhaseSyncingMemory),
-					Message:  fmt.Sprintf("memory sync warning on @%s: %v", tp.Alias, serr),
-				})
-			} else if res != nil && !res.Skipped {
-				cp.publishAndRecord(bus.Event{
-					Type:     bus.EventLog,
-					DemandID: ad.demand.ID,
-					Phase:    string(store.PhaseSyncingMemory),
-					Message:  fmt.Sprintf("librarian updated memory for @%s", tp.Alias),
-				})
-			}
-		}
-	}
-
-	cp.finishDemand(ad, store.PhaseDone, "demand completed")
-	cp.notify("BitRail Done", fmt.Sprintf("%s (%s) completed", ad.primaryProj.Alias, ad.demand.ID))
+	cp.verifyAndFinish(ctx, ad, adapter, req, sessionsByRepo, sharedContract)
 }
 
 func (cp *ControlPlane) executeSingleWorker(
@@ -913,6 +817,8 @@ func (cp *ControlPlane) generateCrossContract(ctx context.Context, ad *activeDem
 }
 
 func (cp *ControlPlane) blockDemand(ad *activeDemand, msg string) {
+	msg += cp.shipHint(ad.demand.ID)
+	_ = cp.store.SetVerifiedState(context.Background(), ad.demand.ID, "")
 	cp.setPhase(ad, store.PhaseBlocked, true, msg)
 	cp.publishAndRecord(bus.Event{
 		Type:     bus.EventDemandBlocked,
@@ -945,6 +851,7 @@ func (cp *ControlPlane) finishDemand(ad *activeDemand, phase store.DemandPhase, 
 	if phase == store.PhaseFailed {
 		ad.demand.ErrorMsg = msg
 	}
+	msg += cp.shipHint(ad.demand.ID)
 	_ = cp.store.UpdateDemand(context.Background(), ad.demand)
 
 	evType := bus.EventDemandDone

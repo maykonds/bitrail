@@ -147,24 +147,22 @@ func (m *Manager) SafeRemove(ctx context.Context, repoDir, worktreePath string, 
 
 // ChangedFiles parses `git status --porcelain=v1 -uall`.
 func ChangedFiles(ctx context.Context, workDir string) ([]ChangedFile, error) {
-	out, err := runGit(ctx, workDir, "status", "--porcelain=v1", "-uall")
+	out, err := runGit(ctx, workDir, "status", "--porcelain=v1", "-z", "-uall")
 	if err != nil {
 		return nil, err
 	}
 	var outFiles []ChangedFile
-	for _, line := range strings.Split(out, "\n") {
+	entries := strings.Split(out, "\x00")
+	for i := 0; i < len(entries); i++ {
+		line := entries[i]
 		if len(line) < 4 {
 			continue
 		}
-		status := strings.TrimSpace(line[:2])
-		raw := strings.TrimSpace(line[3:])
-		if idx := strings.Index(raw, " -> "); idx >= 0 {
-			raw = raw[idx+4:]
+		if strings.ContainsAny(line[:2], "RC") {
+			i++ // the next entry is the original path
 		}
-		raw = strings.Trim(raw, `"`)
-		norm := normalizeRel(raw)
-		if norm != "" {
-			outFiles = append(outFiles, ChangedFile{Path: norm, Status: status})
+		if norm := normalizeRel(line[3:]); norm != "" {
+			outFiles = append(outFiles, ChangedFile{Path: norm, Status: strings.TrimSpace(line[:2])})
 		}
 	}
 	return outFiles, nil
@@ -186,8 +184,11 @@ func SplitScopeExempt(changed []ChangedFile, globs []string) (kept, exempt []Cha
 }
 
 // DiffStat returns `git diff --stat HEAD` for memory sync / critic summaries.
-func DiffStat(ctx context.Context, workDir string) (string, error) {
-	return runGit(ctx, workDir, "diff", "--stat", "HEAD")
+func DiffStat(ctx context.Context, workDir, base string) (string, error) {
+	if base == "" {
+		base = "HEAD"
+	}
+	return runGit(ctx, workDir, "diff", "--stat", base)
 }
 
 func (m *Manager) resolveWorktreePath(absRepo, demandID string) string {

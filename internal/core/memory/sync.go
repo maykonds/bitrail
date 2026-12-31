@@ -57,9 +57,9 @@ func (r ExecLibrarianRunner) RunLibrarian(ctx context.Context, spec *adapters.Ex
 }
 
 // AnalyzeDiff computes `git diff --stat` and checks deterministic architectural triggers (0 tokens).
-func AnalyzeDiff(ctx context.Context, workDir string, cfg *repo.RepoConfig, isCross bool) (*DiffImpact, error) {
-	stat, _ := worktree.DiffStat(ctx, workDir)
-	changed, err := worktree.ChangedFiles(ctx, workDir)
+func AnalyzeDiff(ctx context.Context, workDir, base string, cfg *repo.RepoConfig, isCross bool) (*DiffImpact, error) {
+	stat, _ := worktree.DiffStat(ctx, workDir, base)
+	changed, err := worktree.ChangesSince(ctx, workDir, base)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +174,7 @@ type SyncRequest struct {
 	DemandID      string
 	Objective     string
 	WorkDir       string
+	Base          string // diff base; empty means only uncommitted changes
 	RepoCfg       *repo.RepoConfig
 	Plan          *router.ExecutionPlan
 	Adapter       adapters.AgentAdapter
@@ -194,7 +195,7 @@ func Sync(ctx context.Context, req SyncRequest) (*SyncResult, error) {
 		return &SyncResult{Skipped: true}, nil
 	}
 	isCross := req.Plan != nil && req.Plan.Lane == router.LaneCross
-	imp, err := AnalyzeDiff(ctx, req.WorkDir, req.RepoCfg, isCross)
+	imp, err := AnalyzeDiff(ctx, req.WorkDir, req.Base, req.RepoCfg, isCross)
 	if err != nil {
 		return nil, fmt.Errorf("analyze diff for memory sync: %w", err)
 	}

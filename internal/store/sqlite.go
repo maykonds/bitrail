@@ -59,6 +59,7 @@ type Demand struct {
 	CreatedAt    time.Time   `json:"created_at"`
 	UpdatedAt    time.Time   `json:"updated_at"`
 	FinishedAt   *time.Time  `json:"finished_at,omitempty"`
+	Owner        string      `json:"-"` // written on insert only; see ClaimDemand
 }
 
 // Session represents a live or historical CLI process (PTY or isolated) tied to a demand.
@@ -235,7 +236,7 @@ CREATE INDEX IF NOT EXISTS idx_events_demand ON events(demand_id, id DESC);
 	if _, err := db.Exec(ddl); err != nil {
 		return fmt.Errorf("migrate sqlite schema: %w", err)
 	}
-	return nil
+	return addColumns(db)
 }
 
 // Path returns the filesystem path of the SQLite database.
@@ -273,11 +274,11 @@ func (s *Store) CreateDemand(ctx context.Context, d *Demand) error {
 		INSERT INTO demands (
 			id, prompt, projects_json, lane, agent, phase, needs_input,
 			plan_json, worktree_path, branch, gate_retries, error_msg,
-			created_at, updated_at, finished_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			created_at, updated_at, finished_at, owner
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.ID, d.Prompt, string(projBytes), d.Lane, d.Agent, string(d.Phase),
 		boolToInt(d.NeedsInput), d.PlanJSON, d.WorktreePath, d.Branch,
-		d.GateRetries, d.ErrorMsg, formatTime(d.CreatedAt), formatTime(d.UpdatedAt), formatTimePtr(d.FinishedAt),
+		d.GateRetries, d.ErrorMsg, formatTime(d.CreatedAt), formatTime(d.UpdatedAt), formatTimePtr(d.FinishedAt), d.Owner,
 	)
 	if err != nil {
 		return fmt.Errorf("insert demand %s: %w", d.ID, err)
@@ -485,32 +486,6 @@ func (s *Store) ListGateRuns(ctx context.Context, demandID string) ([]*GateRun, 
 		out = append(out, &gr)
 	}
 	return out, rows.Err()
-}
-
-// ReconcileOrphanedDemands marks any non-terminal demands and running sessions left behind
-// by a previous bitrail process as interrupted/cancelled so a fresh launch never shows ghost
-// "executing" demands that fail Attach with "not found".
-func (s *Store) ReconcileOrphanedDemands(ctx context.Context) (int64, error) {
-	now := formatTime(time.Now().UTC())
-	res, err := s.db.ExecContext(ctx, `
-		UPDATE demands
-		SET phase = ?, needs_input = 0,
-		    error_msg = CASE WHEN error_msg = '' THEN 'interrupted: previous bitrail process exited' ELSE error_msg END,
-		    updated_at = ?, finished_at = ?
-		WHERE phase IN (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		string(PhaseCancelled), now, now,
-		string(PhaseQueued), string(PhaseBootstrapping), string(PhaseTriaging),
-		string(PhaseMapping), string(PhaseAwaitingApproval), string(PhaseExecuting),
-		string(PhaseVerifying), string(PhaseBlindCritic), string(PhaseSyncingMemory),
-	)
-	if err != nil {
-		return 0, fmt.Errorf("reconcile orphaned demands: %w", err)
-	}
-	_, _ = s.db.ExecContext(ctx, `
-		UPDATE sessions SET status = 'exited', ended_at = ?
-		WHERE status IN ('running', 'waiting_input')`, now)
-	n, _ := res.RowsAffected()
-	return n, nil
 }
 
 // AppendEvent records a domain event in SQLite for history and replay.
